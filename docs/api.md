@@ -7,12 +7,31 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 |---|---|---|
 | POST | `/auth/register` | Create account |
 | POST | `/auth/login` | Authenticate |
-| POST | `/auth/refresh` | Refresh session |
 | POST | `/auth/logout` | Revoke session |
 | GET | `/auth/me` | Current user |
 | POST | `/api-keys` | Generate key (show plaintext once) |
 | GET | `/api-keys` | List keys, never reveal secret |
 | DELETE | `/api-keys/{key_id}` | Revoke key |
+
+Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
+
+### Session auth contract (implemented, T010)
+- `POST /auth/register` `{"email","password"}` → `201` `{"id","email","created_at"}`; no cookie is set. Email is trimmed and lowercased; password 12–128 characters after NFKC normalization. Unknown fields → `422`.
+- `POST /auth/login` `{"email","password"}` → `200` user object and `Set-Cookie: <name>=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute lifetime>` (+ `Secure`, name `__Host-wg_session` in staging/production; `wg_session` in dev/test). Any session presented with the request is revoked.
+- `POST /auth/logout` → `200` `data: null`; revokes the presented session server-side and clears the cookie. Idempotent without a session.
+- `GET /auth/me` → `200` user object, or `401 NOT_AUTHENTICATED`.
+- All `/auth/*` responses send `Cache-Control: no-store`.
+- Every state-changing `/api/v1` operation requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `INVALID_CREDENTIALS` | 401 | Wrong email or password, unknown or inactive account (indistinguishable) |
+| `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
+| `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing request |
+| `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
+| `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
+| `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
+| `SERVICE_BUSY` | 503 | Password-hashing capacity exhausted; retry shortly |
 
 ## Endpoints
 | Method | Path | Purpose |

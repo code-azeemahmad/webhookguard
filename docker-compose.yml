@@ -21,6 +21,9 @@ x-backend-env: &backend-env
   APP_ENV: ${APP_ENV:-dev}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+  SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-1800}
+  SESSION_ABSOLUTE_TIMEOUT_SECONDS: ${SESSION_ABSOLUTE_TIMEOUT_SECONDS:-604800}
   # Passwords are interpolated into URLs: they must be URL-safe (see .env.example).
   DATABASE_URL: postgresql://${WG_APP_DB_USER:?}:${WG_APP_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
   REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0

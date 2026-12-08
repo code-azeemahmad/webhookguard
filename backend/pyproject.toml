@@ -5,10 +5,11 @@ description = "WebhookGuard backend: API, ingestion, delivery workers"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "argon2-cffi>=25.1.0",
     "asyncpg>=0.32.0",
     "fastapi>=0.165.2",
     "psycopg[binary]>=3.3.9",
-    "pydantic>=2",
+    "pydantic[email]>=2",
     "pydantic-settings>=2.16.4",
     "redis>=8.2.0",
     "sqlalchemy[asyncio]>=2.1.10",
@@ -34,7 +35,8 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B", "S", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+# S105/S106: test fixtures use literal passwords; app code stays checked.
+"tests/**" = ["S101", "S105", "S106"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -58,6 +60,8 @@ markers = [
 [tool.coverage.run]
 source = ["app"]
 branch = true
+# SQLAlchemy asyncio runs ORM code in greenlets; without this, lines after awaits go untraced.
+concurrency = ["greenlet", "thread"]
 
 [tool.coverage.report]
 fail_under = 80
