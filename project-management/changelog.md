@@ -2,6 +2,17 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — Local stack (T004)
+### Added
+- Backend Docker image (multi-stage uv build, non-root), Docker Compose stack (PostgreSQL, Redis, one-shot migrations, API, Nginx), `.env.example`, `scripts/compose-smoke.sh`.
+- Redis client and Redis readiness check; `/health/ready` reports database and Redis.
+
+### Security
+- Edge: only Nginx is published; forged forwarding/Host headers neutralized; capture tokens and query strings kept out of access and error logs; bodies never buffered to disk; readiness internal-only.
+- Separate schema-owner and DML-only database roles; app role cannot alter schema or migration state.
+- API has no internet egress; read-only, capability-dropped, non-root containers; Redis password never on a command line.
+- Staging/production reject placeholder (`change-me`) secrets. ADR-013.
+
 ## 2026-12-08 — Database foundation (T003)
 ### Added
 - Async (asyncpg) and sync (psycopg) SQLAlchemy engines, request-scoped session dependency, declarative base with constraint naming convention, model registry.

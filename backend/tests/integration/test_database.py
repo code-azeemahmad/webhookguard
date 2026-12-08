@@ -21,8 +21,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def db_app(db_settings: Settings) -> FastAPI:
-    app = create_app(db_settings)
+def db_app(service_settings: Settings) -> FastAPI:
+    app = create_app(service_settings)
 
     async def tenant_lookup(
         session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -58,13 +58,13 @@ async def db_client(db_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
             yield c
 
 
-async def test_readiness_ok_with_reachable_database(db_client: httpx.AsyncClient) -> None:
+async def test_readiness_ok_with_reachable_dependencies(db_client: httpx.AsyncClient) -> None:
     response = await db_client.get("/health/ready")
 
     assert response.status_code == 200
     assert response.json() == {
         "success": True,
-        "data": {"status": "ready", "checks": {"database": "ok"}},
+        "data": {"status": "ready", "checks": {"database": "ok", "redis": "ok"}},
     }
 
 

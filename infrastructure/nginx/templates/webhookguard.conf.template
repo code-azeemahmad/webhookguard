@@ -1,0 +1,40 @@
+# Rendered by the nginx image's envsubst step. Only ${MAX_REQUEST_SIZE} and ${WG_SERVER_NAMES}
+# are substituted (NGINX_ENVSUBST_FILTER); nginx's own $variables are left untouched.
+
+upstream wg_api {
+    server api:8000;
+    keepalive 16;
+}
+
+# Unknown Host headers: drop the connection (prevents host-header poisoning, ADR-013).
+server {
+    listen 8080 default_server;
+    return 444;
+}
+
+server {
+    listen 8080;
+    server_name ${WG_SERVER_NAMES};
+
+    # Same limit as the application's MAX_REQUEST_SIZE; buffers sized so bodies are kept
+    # in memory and never written to disk.
+    client_max_body_size    ${MAX_REQUEST_SIZE};
+    client_body_buffer_size ${MAX_REQUEST_SIZE};
+
+    # Readiness exposes dependency state and holds a DB connection: internal only.
+    location = /health/ready {
+        deny all;
+    }
+
+    location ^~ /webhooks/in/ {
+        # 413s, upstream failures, etc. would otherwise log the token-bearing request line.
+        error_log /dev/stderr crit;
+        proxy_pass http://wg_api;
+        include /etc/nginx/wg_proxy_headers.conf;
+    }
+
+    location / {
+        proxy_pass http://wg_api;
+        include /etc/nginx/wg_proxy_headers.conf;
+    }
+}

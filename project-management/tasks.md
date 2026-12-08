@@ -6,7 +6,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T001 Inspect repository baseline and reconcile target structure. `done` — see `docs/reconnaissance.md`.
 - [x] T002 Initialize backend project, settings, logging, liveness `/health`. `done` (`/health/ready` moved to T003)
 - [x] T003 Configure PostgreSQL, SQLAlchemy (async API + sync worker engines, ADR-010), Alembic, migrations, `/health/ready`. `done` (ADR-012)
-- [ ] T004 Add Docker Compose, Nginx development routing, `.env.example`. Add Redis readiness check; restrict `/health/ready` to internal callers at Nginx; run migrations as a one-shot job with a separate DB role.
+- [x] T004 Add Docker Compose, Nginx development routing, `.env.example`, Redis readiness check, internal-only readiness, one-shot migrations with separate DB roles. `done` (ADR-013; `scripts/compose-smoke.sh`)
 - [ ] T005 Configure Ruff, Mypy, Pytest, CI baseline.
 - [ ] T006 Allow `uv run pytest|ruff|mypy` and `uv sync` in `.claude/settings.json`; fix README "Fastapi" casing.
 
@@ -14,7 +14,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults.
 - [ ] T011 Implement API key generation, hashing, listing, revocation.
 - [ ] T012 Add tenant-scoped repository/service patterns and isolation tests.
-- [ ] T013 Implement endpoint model, capture token generation/hash lookup.
+- [ ] T013 Implement endpoint model, capture token generation/hash lookup. Build capture URLs from a configured `PUBLIC_BASE_URL`, never the request Host (ADR-013).
 - [ ] T014 Implement endpoint CRUD, pause/resume, audit records.
 
 ## Ingestion and asynchronous processing
@@ -22,12 +22,12 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T021 Implement provider signature adapter interface and initial provider(s).
 - [ ] T022 Implement configurable dedupe key and uniqueness enforcement.
 - [ ] T023 Persist event and outbox in one transaction; acknowledge after commit.
-- [ ] T024 Configure Celery/Redis and ID-only task payloads.
+- [ ] T024 Configure Celery/Redis and ID-only task payloads. Replace `requirepass` with a Redis ACL user lacking `@dangerous` (disable `default`); worker containers get no `--proxy-headers` and no egress (ADR-013).
 - [ ] T025 Implement idempotent outbox dispatcher and recovery.
 
 ## Delivery and reliability
 - [ ] T030 Define event state machine, generation model (add `webhook_events.current_generation`, see reconnaissance #1), atomic claims.
-- [ ] T031 Implement SSRF-safe outbound HTTP transport.
+- [ ] T031 Implement SSRF-safe outbound HTTP transport. Dedicated egress network/proxy for the dispatcher; denylist includes Docker subnets and `127.0.0.11` (ADR-013).
 - [ ] T032 Implement delivery attempt persistence and response bounds.
 - [ ] T033 Implement retry classification, exponential backoff, jitter, Retry-After.
 - [ ] T034 Implement dead-letter state and replay generation.
@@ -39,7 +39,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T041 Implement inbound signature verification and timestamp tolerance.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
-- [ ] T044 Implement distributed rate limits and quotas.
+- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` (values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees.
 - [ ] T045 Complete tenant isolation and security test matrix.
 
 ## Frontend
@@ -56,7 +56,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production.
 - [ ] T062 Add k6 load tests and establish baseline.
 - [ ] T063 Add CI Docker build and staging smoke tests.
-- [ ] T064 Configure production deployment, TLS, private networks.
+- [ ] T064 Configure production deployment, TLS, private networks. File-based secrets (`*_FILE`), images pinned by digest, readiness on an internal-only port, `real_ip` handling if a load balancer fronts Nginx, migration/app roles via secret store.
 - [ ] T065 Configure encrypted backups, restore drill, retention.
 - [ ] T066 Verify end-to-end Definition of Done.
 

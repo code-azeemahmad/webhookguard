@@ -9,6 +9,7 @@ from app.api import health
 from app.api.v1.router import router as api_v1_router
 from app.common.config import Settings, get_settings
 from app.common.errors import register_exception_handlers
+from app.common.redis_client import create_redis_client
 from app.db.engine import create_async_db_engine, create_async_session_factory
 
 Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
@@ -22,9 +23,13 @@ def _build_lifespan(settings: Settings) -> Lifespan:
         engine = create_async_db_engine(settings) if settings.database_url else None
         app.state.db_engine = engine
         app.state.db_session_factory = create_async_session_factory(engine) if engine else None
+        redis = create_redis_client(settings) if settings.redis_url else None
+        app.state.redis = redis
         try:
             yield
         finally:
+            if redis is not None:
+                await redis.aclose()
             if engine is not None:
                 await engine.dispose()
 
@@ -49,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Populated by lifespan; None until then so readiness/session deps fail cleanly (503).
     app.state.db_engine = None
     app.state.db_session_factory = None
+    app.state.redis = None
 
     register_exception_handlers(app)
     app.include_router(health.router)

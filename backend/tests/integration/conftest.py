@@ -7,6 +7,7 @@ postgres:16-alpine container via testcontainers. Requires Docker in that case.
 import os
 import uuid
 from collections.abc import Iterator
+from urllib.parse import urlsplit
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -16,6 +17,8 @@ from app.common.config import AppEnv, Settings
 from app.db.engine import SYNC_DRIVER, to_driver_url
 
 POSTGRES_IMAGE = "postgres:16-alpine"
+REDIS_IMAGE = "redis:7-alpine"
+TEST_REDIS_ENV = "TEST_REDIS_URL"
 TEST_DATABASE_ENV = "TEST_DATABASE_URL"
 
 
@@ -41,9 +44,39 @@ def postgres_url() -> Iterator[str]:
         yield container.get_connection_url()
 
 
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _assert_is_test_redis(url: str) -> None:
+    """Tests may flush keys; only allow a local Redis (CI service containers are local)."""
+    if urlsplit(url).hostname not in LOOPBACK_HOSTS:
+        raise RuntimeError(f"{TEST_REDIS_ENV} must point at a loopback host")
+
+
+@pytest.fixture(scope="session")
+def redis_url() -> Iterator[str]:
+    configured = os.environ.get(TEST_REDIS_ENV)
+    if configured:
+        _assert_is_test_redis(configured)
+        yield configured
+        return
+
+    from testcontainers.community.redis import RedisContainer
+
+    with RedisContainer(REDIS_IMAGE) as container:
+        host = container.get_container_host_ip()
+        port = container.get_exposed_port(container.port)
+        yield f"redis://{host}:{port}/0"
+
+
 @pytest.fixture
 def db_settings(postgres_url: str) -> Settings:
     return Settings(app_env=AppEnv.TEST, database_url=postgres_url)
+
+
+@pytest.fixture
+def service_settings(postgres_url: str, redis_url: str) -> Settings:
+    return Settings(app_env=AppEnv.TEST, database_url=postgres_url, redis_url=redis_url)
 
 
 @pytest.fixture

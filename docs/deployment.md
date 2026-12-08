@@ -11,6 +11,13 @@
 - `redis`: private broker/rate-limit store.
 - `prometheus`, `grafana`: operational monitoring.
 
+## Local development stack (implemented, T004)
+`docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013.
+
+- Passwords are interpolated into connection URLs and must be URL-safe (`secrets.token_urlsafe`).
+- Database roles are created by `infrastructure/postgres/init/01-roles.sh` only when the data volume is first initialized. Changing role passwords in `.env` later requires `ALTER ROLE` or recreating the volume (`docker compose down -v`, which deletes data).
+- Secrets are passed as environment variables in this local stack; production must use file-based secrets (T064).
+
 ## Network boundaries
 Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer.
 

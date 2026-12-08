@@ -123,3 +123,24 @@ def test_log_level_is_normalized_and_validated() -> None:
 
     with pytest.raises(ValidationError):
         Settings(app_env=AppEnv.DEV, log_level="verbose")
+
+
+@pytest.mark.parametrize("field", ["secret_key", "database_url", "redis_url"])
+def test_deployed_environments_reject_placeholder_secrets(field: str) -> None:
+    placeholder = {
+        "secret_key": "change-me-to-a-long-random-value-at-least-32-chars",
+        "database_url": "postgresql://u:change-me-app@db/wg",
+        "redis_url": "redis://:change-me-redis@redis:6379/0",
+    }[field]
+    values: dict[str, Any] = {**PRODUCTION_REQUIRED, field: placeholder}
+
+    with pytest.raises(ValidationError, match=field.upper()) as exc_info:
+        Settings(app_env=AppEnv.PRODUCTION, **values)
+
+    assert "change-me-app" not in str(exc_info.value)
+
+
+def test_dev_allows_placeholder_secrets() -> None:
+    settings = Settings(app_env=AppEnv.DEV, secret_key="change-me-anything")  # noqa: S106
+
+    assert settings.secret_key is not None

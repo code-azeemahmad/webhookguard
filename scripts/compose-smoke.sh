@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# End-to-end smoke test of the Docker Compose stack (T004).
+# Starts an isolated project (own image tag, subnet, port, random secrets), verifies
+# security properties, and always tears everything down.
+# Usage: scripts/compose-smoke.sh   (requires Docker with Compose v2)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROJECT="wg-smoke-$$"
+PORT="${SMOKE_HTTP_PORT:-18080}"
+OCTET=$(( (RANDOM % 200) + 20 ))
+SUBNET="10.243.${OCTET}.0/24"
+NGINX_IP="10.243.${OCTET}.10"
+IMAGE_TAG="smoke-$$"
+WORK="$(mktemp -d)"
+ENV_FILE="$WORK/.env"
+BASE="http://127.0.0.1:${PORT}"
+
+rand() { python3 -c "import secrets; print(secrets.token_urlsafe(32))"; }
+
+sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
+    -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(rand)|" \
+    -e "s|^WG_OWNER_DB_PASSWORD=.*|WG_OWNER_DB_PASSWORD=$(rand)|" \
+    -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
+    -e "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(rand)|" \
+    -e "s|^NGINX_HTTP_PORT=.*|NGINX_HTTP_PORT=${PORT}|" \
+    -e "s|^WG_PROXY_SUBNET=.*|WG_PROXY_SUBNET=${SUBNET}|" \
+    -e "s|^WG_NGINX_PROXY_IP=.*|WG_NGINX_PROXY_IP=${NGINX_IP}|" \
+    -e "s|^BACKEND_IMAGE_TAG=.*|BACKEND_IMAGE_TAG=${IMAGE_TAG}|" \
+    "$ROOT/.env.example" > "$ENV_FILE"
+
+env_value() { grep "^$1=" "$ENV_FILE" | cut -d= -f2-; }
+DB_NAME="$(env_value POSTGRES_DB)"
+APP_USER="$(env_value WG_APP_DB_USER)"
+REDIS_PASSWORD="$(env_value REDIS_PASSWORD)"
+
+dc() { docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" "$@"; }
+
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "--- smoke test failed; recent logs:" >&2
+    dc logs --no-color --tail 40 >&2 || true
+  fi
+  dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+  docker image rm "webhookguard-backend:${IMAGE_TAG}" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+  exit "$status"
+}
+trap cleanup EXIT
+
+pass() { echo "PASS  $1"; }
+fail() { echo "FAIL  $1" >&2; exit 1; }
+http_status() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
+# Here-strings, not pipes: avoids SIGPIPE turning a match into a failure under pipefail.
+contains() { grep -qF -- "$2" <<<"$1"; }
+
+echo "Starting stack (project $PROJECT, port $PORT, subnet $SUBNET)..."
+dc up --build --detach --wait --wait-timeout 180 >/dev/null
+
+# --- HTTP edge -------------------------------------------------------------------------
+body="$(curl -sf "$BASE/health")" || fail "GET /health via nginx"
+[ "$body" = '{"success":true,"data":{"status":"ok"}}' ] || fail "liveness body: $body"
+pass "liveness through nginx"
+
+[ "$(http_status "$BASE/health/ready")" = "403" ] || fail "/health/ready must be 403 via nginx"
+pass "readiness denied at nginx"
+
+[ "$(http_status -H 'Host: evil.example' "$BASE/health")" = "000" ] \
+  || fail "unknown Host header must be dropped"
+pass "unknown Host header dropped (444)"
+
+ready="$(dc exec -T api python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health/ready').read().decode())")"
+[ "$ready" = '{"success":true,"data":{"status":"ready","checks":{"database":"ok","redis":"ok"}}}' ] \
+  || fail "internal readiness: $ready"
+pass "internal readiness: database and redis ok"
+
+# --- Proxy trust (client IP spoofing) ---------------------------------------------------
+rendered="$(dc exec -T nginx cat /etc/nginx/wg_proxy_headers.conf)"
+contains "$rendered" 'proxy_set_header X-Forwarded-For $remote_addr;' \
+  || fail "nginx must overwrite X-Forwarded-For"
+trusted="$(dc exec -T api printenv FORWARDED_ALLOW_IPS)"
+[ "$trusted" = "$NGINX_IP" ] || fail "api must trust only nginx ($NGINX_IP), got '$trusted'"
+pass "forwarding headers trusted only from nginx; XFF overwritten"
+
+# --- Network boundaries ------------------------------------------------------------------
+published="$(dc ps --format json | python3 -c '
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    rows = json.loads(line)
+    for row in rows if isinstance(rows, list) else [rows]:
+        for pub in row.get("Publishers") or []:
+            if pub.get("PublishedPort"):
+                print(row["Service"])
+' | sort -u | tr '\n' ' ')"
+[ "$published" = "nginx " ] || fail "only nginx may publish ports; published: '$published'"
+pass "only nginx publishes ports"
+
+if dc exec -T api python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" >/dev/null 2>&1; then
+  fail "api must not have internet egress"
+fi
+pass "api has no internet egress"
+
+# --- Database roles ----------------------------------------------------------------------
+[ "$(dc ps --all --format '{{.Service}} {{.ExitCode}}' | awk '$1=="migrate"{print $2}')" = "0" ] \
+  || fail "migrate job exit code"
+pass "migration job completed"
+
+export PGPASSWORD
+PGPASSWORD="$(env_value WG_APP_DB_PASSWORD)"
+app_psql() {
+  # -e NAME without a value inherits it: the password never appears in a command line.
+  dc exec -T -e PGPASSWORD postgres \
+    psql -h 127.0.0.1 -U "$APP_USER" -d "${2:-$DB_NAME}" -v ON_ERROR_STOP=1 -tAc "$1"
+}
+[ -n "$(app_psql 'SELECT version_num FROM alembic_version')" ] || fail "app role cannot read tables"
+pass "app role can read migrated tables"
+for denied in 'CREATE TABLE smoke_should_fail (i int)' \
+              'CREATE TEMP TABLE smoke_should_fail (i int)' \
+              "UPDATE alembic_version SET version_num = 'x'"; do
+  if app_psql "$denied" >/dev/null 2>&1; then fail "app role must not be able to: $denied"; fi
+done
+if app_psql 'SELECT 1' postgres >/dev/null 2>&1; then fail "app role must not connect to 'postgres'"; fi
+pass "app role cannot create tables/temp tables, rewrite alembic_version, or reach other DBs"
+
+# --- Process hardening -------------------------------------------------------------------
+[ "$(dc exec -T api id -u)" = "10001" ] || fail "api must run as uid 10001"
+[ "$(dc exec -T nginx id -u)" = "101" ] || fail "nginx must run as uid 101"
+pass "api and nginx run as non-root"
+
+for svc in api nginx; do
+  if dc exec -T "$svc" sh -c 'touch /smoke-write-test' >/dev/null 2>&1; then
+    fail "$svc root filesystem must be read-only"
+  fi
+done
+pass "api and nginx root filesystems are read-only"
+
+noauth="$(dc exec -T redis redis-cli ping 2>&1 || true)"
+contains "$noauth" "NOAUTH" || fail "redis accepted unauthenticated command: $noauth"
+cmdline="$(dc exec -T redis sh -c 'tr "\0" " " < /proc/1/cmdline')"
+contains "$cmdline" "$REDIS_PASSWORD" && fail "redis password visible in process command line"
+pass "redis requires auth; password not on command line"
+
+# --- Request limits and log redaction --------------------------------------------------
+token="smoke-capture-token-$(rand)"
+http_status -X POST "$BASE/webhooks/in/$token?sig=query-secret" -d '{}' >/dev/null
+# 32 KiB: exceeds nginx's default body buffer, which would otherwise log at warn + spill to disk.
+http_status -X POST "$BASE/webhooks/in/$token?sig=query-secret" \
+  -H 'Content-Type: application/octet-stream' --data-binary @<(head -c 32768 /dev/zero) >/dev/null
+big="$(http_status -X POST "$BASE/webhooks/in/$token?sig=query-secret" \
+  -H 'Content-Type: application/octet-stream' --data-binary @<(head -c 1100000 /dev/zero))"
+[ "$big" = "413" ] || fail "oversized body returned $big, expected 413"
+pass "oversized body rejected (413)"
+
+api_logs="$(dc logs --no-color --no-log-prefix api)"
+contains "$api_logs" "$token" && fail "token leaked to api logs"
+python3 -c '
+import json, sys
+for n, line in enumerate(sys.stdin, 1):
+    if line.strip():
+        json.loads(line)
+' <<<"$api_logs" || fail "api logs contain non-JSON lines"
+pass "api logs are all JSON and contain no capture token"
+
+# Force an upstream failure (502) on the capture path, then inspect all nginx output.
+dc stop api >/dev/null
+# A stopped container's address may refuse (502) or time out (504); both log upstream errors.
+upstream_status="$(http_status -X POST "$BASE/webhooks/in/$token?sig=query-secret" -d '{}')"
+case "$upstream_status" in 502|504) ;; *) fail "expected 502/504 with api stopped, got $upstream_status" ;; esac
+sleep 1
+nginx_logs="$(dc logs --no-color nginx 2>&1)"
+contains "$nginx_logs" '/webhooks/in/[REDACTED]' || fail "nginx did not log redacted path"
+contains "$nginx_logs" "$token" && fail "capture token leaked to nginx logs"
+contains "$nginx_logs" "query-secret" && fail "query string leaked to nginx logs"
+pass "capture token and query string absent from nginx access+error logs (incl. 413/5xx)"
+
+echo "All smoke checks passed."

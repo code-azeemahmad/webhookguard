@@ -63,6 +63,17 @@
 - Integration tests use real PostgreSQL: `TEST_DATABASE_URL` when set (CI), otherwise `testcontainers` (dev dependency) with `postgres:16-alpine`. `TEST_DATABASE_URL` must name a `test`/`*_test` database. Schema-changing tests run in a throwaway database. Tests clear all settings env vars. Non-Docker runs use `pytest -m "not integration"`.  
 **Reason:** T003 implementation and review (2026-12-08); testing.md requires real PostgreSQL for transaction/concurrency coverage.
 
+### ADR-013: Local Compose topology, edge proxy trust, and container hardening
+**Decision:**
+- Networks: `public` (Nginx's published port only), `proxy` (internal; Nginx → API), `backend` (internal; API/migrations → PostgreSQL/Redis). The API has no internet egress. Only Nginx publishes a port.
+- Proxy trust: Nginx overwrites `X-Forwarded-For`/`X-Real-IP` with `$remote_addr` and strips `Forwarded`/`X-Forwarded-Host`. Uvicorn trusts forwarding headers only from Nginx's fixed proxy-network address (`FORWARDED_ALLOW_IPS`), never `*`. If a load balancer is added in front (T064), the trusted hop changes and must be re-evaluated.
+- Unknown `Host` headers are dropped (444). Public URLs (e.g. capture URLs, T013) must be built from configuration, never from the request Host.
+- Nginx: body limit and in-memory body buffer both equal `MAX_REQUEST_SIZE` (single source, envsubst template), so bodies are never written to disk. Error-log level is `error` globally and `crit` for `/webhooks/in/` because error lines embed the token-bearing request line. Access log is JSON with masked capture paths and no query strings. `underscores_in_headers on` so provider headers are captured transparently.
+- Database roles: schema-owner role for migrations, DML-only app role; the app role cannot create tables or temp tables, cannot connect to other databases, gets no default EXECUTE on new functions, and cannot write `alembic_version` (revoked after each migration via `MIGRATION_APP_ROLE`).
+- Containers: API, migrations, and Nginx run non-root with read-only root filesystems, `cap_drop: ALL`, and `no-new-privileges`; Redis gets its password via a tmpfs config file (never argv) with `maxmemory-policy noeviction` and no persistence.
+- **Constraint for T024/T025/T031/T040:** workers that make outbound requests must not sit on `backend` and an unrestricted egress network simultaneously. Route delivery traffic through an egress proxy on its own network, and include Docker subnets and `127.0.0.11` in the private-range denylist.  
+**Reason:** T004 implementation and security review (2026-12-08).
+
 ## Decisions requiring confirmation
 - Session/JWT/cookie model and CSRF strategy.
 - Multi-tenant identity model: individual users only for MVP or organization/workspace abstraction from day one.

@@ -101,3 +101,53 @@ def test_concurrent_migration_waits_on_advisory_lock_and_times_out(
                 command.upgrade(config, "head")
     finally:
         holder.dispose()
+
+
+def test_migrations_revoke_app_role_writes_on_alembic_version(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    import uuid
+
+    role = f"wg_app_{uuid.uuid4().hex[:8]}"
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_APP_ROLE", role)
+    engine = create_migration_engine(scratch_database_url)
+    try:
+        with engine.connect() as conn, conn.begin():
+            conn.execute(text(f'CREATE ROLE "{role}"'))
+            # Mirrors the default privileges from infrastructure/postgres/init/01-roles.sh.
+            grant = "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES"
+            conn.execute(text(f'ALTER DEFAULT PRIVILEGES {grant} TO "{role}"'))
+
+        command.upgrade(config, "head")
+
+        with engine.connect() as conn:
+            privileges = {
+                p: conn.execute(
+                    text("SELECT has_table_privilege(:r, 'alembic_version', :p)"),
+                    {"r": role, "p": p},
+                ).scalar_one()
+                for p in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
+            }
+        assert privileges == {
+            "SELECT": True,
+            "INSERT": False,
+            "UPDATE": False,
+            "DELETE": False,
+            "TRUNCATE": False,
+        }
+    finally:
+        with engine.connect() as conn, conn.begin():
+            conn.execute(text(f'DROP OWNED BY "{role}"'))
+            conn.execute(text(f'DROP ROLE "{role}"'))
+        engine.dispose()
+
+
+def test_migrations_reject_invalid_app_role_name(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_APP_ROLE", 'x"; DROP TABLE alembic_version; --')
+
+    with pytest.raises(ValueError, match="MIGRATION_APP_ROLE"):
+        command.upgrade(config, "head")

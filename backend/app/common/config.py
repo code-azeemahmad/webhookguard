@@ -11,6 +11,7 @@ DEFAULT_MAX_REQUEST_SIZE = 1_048_576  # 1 MiB starting value; see assumptions #9
 DEFAULT_RETRY_LIMIT = 8  # provisional default; per-endpoint override arrives in T013
 DEFAULT_DELIVERY_TIMEOUT_SECONDS = 10.0
 MIN_SECRET_KEY_LENGTH = 32
+PLACEHOLDER_MARKER = "change-me"  # values from .env.example
 DEFAULT_DB_POOL_SIZE = 5
 DEFAULT_DB_MAX_OVERFLOW = 5
 DEFAULT_DB_POOL_TIMEOUT_SECONDS = 10.0
@@ -81,6 +82,13 @@ class Settings(BaseSettings):
         missing = [name for name, value in required.items() if _is_blank(value)]
         if missing:
             raise ValueError(f"Missing required settings for {self.app_env}: {', '.join(missing)}")
+        placeholders = [
+            name
+            for name, value in required.items()
+            if value is not None and PLACEHOLDER_MARKER in value.get_secret_value().lower()
+        ]
+        if placeholders:
+            raise ValueError(f"Placeholder values are not allowed for: {', '.join(placeholders)}")
         assert self.secret_key is not None  # narrowed by the check above  # noqa: S101
         if len(self.secret_key.get_secret_value()) < MIN_SECRET_KEY_LENGTH:
             raise ValueError(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters")
