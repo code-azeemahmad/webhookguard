@@ -14,12 +14,12 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults. `done` (ADR-015; migration `0002`)
 - [x] T011 Implement API key generation, hashing, listing, revocation. Must resolve to the same `CurrentUser`; define cookie+Bearer precedence and keep CSRF for cookie credentials (ADR-015 constraints). `done` (ADR-016; migration `0003`)
 - [x] T012 Add tenant-scoped repository/service patterns and isolation tests. `done` (ADR-017)
-- [ ] T013 Implement endpoint model, capture token generation/hash lookup. Use `TenantOwned` + `TenantScopedRepository`, add `UNIQUE (id, user_id)` for child FKs, register the family in `RESOURCE_FAMILIES` (ADR-017). Build capture URLs from a configured `PUBLIC_BASE_URL`, never the request Host (ADR-013).
+- [x] T013 Implement endpoint model, capture token generation/hash lookup. `done` (ADR-018; domain layer only, routes in T014)
 - [ ] T014 Implement endpoint CRUD, pause/resume, audit records.
 - [ ] T015 Purge expired/revoked `user_sessions` rows periodically (scheduler/sweeper process) with an `expires_at` index; consider a per-user active-session cap, a partial index `api_keys (user_id) WHERE revoked_at IS NULL` plus retention for revoked keys, "log out other sessions", and revoking all sessions on deactivation.
 
 ## Ingestion and asynchronous processing
-- [ ] T020 Implement bounded raw request capture and metadata preservation.
+- [ ] T020 Implement bounded raw request capture and metadata preservation. Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question).
 - [ ] T021 Implement provider signature adapter interface and initial provider(s).
 - [ ] T022 Implement configurable dedupe key and uniqueness enforcement.
 - [ ] T023 Persist event and outbox in one transaction; acknowledge after commit.
@@ -36,7 +36,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T036 Add failure-injection and concurrency integration tests.
 
 ## Security
-- [ ] T040 Implement destination SSRF/DNS rebinding/redirect defenses.
+- [ ] T040 Implement destination SSRF/DNS rebinding/redirect defenses. Apply `is_public_address` (`app/modules/endpoints/destinations.py`) to every resolved address, connect to the checked IP, and enforce the destination port policy (open question; ADR-018).
 - [ ] T041 Implement inbound signature verification and timestamp tolerance.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.

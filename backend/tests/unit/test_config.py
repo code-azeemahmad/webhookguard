@@ -208,3 +208,19 @@ def test_deployed_environments_require_https_public_base_url() -> None:
 
     with pytest.raises(ValidationError, match="PUBLIC_BASE_URL"):
         Settings(app_env=AppEnv.PRODUCTION, **values)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"default_retry_limit": 21},
+        {"default_retry_limit": 0},
+        {"default_delivery_timeout": 31},
+        {"default_delivery_timeout": 0},
+    ],
+)
+def test_delivery_defaults_are_bounded_like_endpoint_settings(
+    overrides: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        Settings(app_env=AppEnv.DEV, **overrides)  # type: ignore[arg-type]

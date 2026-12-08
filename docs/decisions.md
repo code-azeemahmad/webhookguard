@@ -157,13 +157,43 @@
 - **PostgreSQL row-level security** is deferred to a design review in T045. It would need policy bypass for the system roles, and every connection path would need to set the tenant variable.  
 **Reason:** NFR-03 and security.md. These checks turn "remember to filter" into structure and failing tests before the first customer-facing resources (endpoints, T013) arrive.
 
+### ADR-018: Webhook endpoints, capture tokens, and lifecycle semantics
+**Decision (product owner confirmed the first four bullets, 2026-12-08):**
+- **Capture URL shown once.** The capture token is `wgc_` plus 256 random bits. Only its SHA-256 digest and a 12-character display prefix are stored (FR-04). The full capture URL, `{PUBLIC_BASE_URL}/webhooks/in/{token}`, built from configuration and never from the request Host (ADR-013), is returned only on creation and on token rotation. A lost URL is recovered by rotating (`POST /endpoints/{id}/rotate-token`, T014); the old token stops working immediately.
+- **HTTPS-only destinations.** `http://` and every other scheme are rejected.
+- **Pause holds deliveries.** A paused endpoint rejects new captures (FR-05). Captured events not yet delivered are not dispatched while it is paused and continue on resume. An attempt already in flight finishes. The worker-side enforcement belongs to T030–T034.
+- **Delete is soft.**
+  - `deleted_at` is set and the capture token stops working at once.
+  - Pending deliveries are cancelled (worker-side, T030–T034).
+  - The endpoint disappears from listings and reads (`404`).
+  - Its events and attempts remain until a retention purge; retention periods are still TBD (NFR-10).
+  - Deleted endpoints cannot be resumed, rotated, or updated.
+- **Save-time destination validation** (syntactic only; ADR-008 keeps the real SSRF defence at the outbound connection, T040). A destination must be:
+  - an absolute `https` URL of at most 2048 characters, with a host and no fragment;
+  - free of userinfo (credentials in URLs leak into logs and UIs; provisional);
+  - printable ASCII only: spaces, control characters (tab, CR, LF, NUL), DEL and non-ASCII are rejected (IDNs must be punycode; paths percent-encoded), because parsers disagree on them;
+  - not an IP literal that is not globally routable unicast (`is_public_address`): IPv4/IPv6, multicast, IPv6 zone IDs, and any IPv4 address embedded in IPv6 (mapped, IPv4-compatible, 6to4, Teredo, NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`);
+  - not a host whose last label is numeric or hex (`127.1`, `0x7f.0.0.1`, `0177.0.0.1`): WHATWG and `inet_aton` treat these as IPv4 addresses, so only canonical dotted-quad literals are accepted;
+  - not `localhost`/`*.localhost`, and not a single-label host (e.g. `postgres`, `redis`, which are Docker service names).
+
+  The stored URL is re-serialised from the validated parts (scheme and host lowercased), so the string T040's client parses is exactly the one that was checked. DNS is not resolved at save time: resolution there cannot prevent rebinding. T040 must apply `is_public_address` to every *resolved* address and also decide a destination port policy (all ports 1–65535 are accepted today; open question).
+- **Delivery settings per endpoint:**
+  - `max_attempts` (1–20) and `timeout_seconds` (1–30) are stored on the endpoint, defaulting from `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT` (the settings are bounded to the same ranges);
+  - at most 100 non-deleted endpoints per user (provisional; serialized with `lock_tenant()`);
+  - the endpoint name is 1–100 printable characters (no control, format, line/paragraph separator, private-use, surrogate or unassigned code points; the same `DisplayName` rule as API keys) and the database requires non-blank names;
+  - `EndpointService` validates the name, destination and settings itself (422 `INVALID_ENDPOINT_SETTINGS` / `INVALID_DESTINATION`), so callers that bypass the API schema cannot reach a database constraint error.
+- **Data model:**
+  - `webhook_endpoints` is `TenantOwned`, with `UNIQUE (id, user_id)` so events can use composite FKs (ADR-017);
+  - no `is_active` column: state derives from `paused_at` / `deleted_at`;
+  - outbound signing secrets arrive with T042.
+- **Ingestion lookup:** `CaptureTokenLookup` is the named unscoped class (ADR-017, category 2). It resolves a token hash to a non-deleted endpoint, and the ingestion path (T020) decides on paused endpoints. Whether captures for a deactivated user are refused (as ADR-016 refuses their API keys) is open and must be decided in T020.  
+**Reason:** FR-03/04/05, security.md (show secrets once; HTTPS by default; destination URLs are secret-bearing), and consistency with ADR-016's show-once/rotate model.
+
 ## Decisions requiring confirmation
 - Provider signature adapters included in MVP and first supported providers.
 - Exact dedupe behavior when provider event ID is absent.
-- Endpoint pause/delete semantics for queued and in-flight events.
 - Replay data model and cancellation semantics.
 - Redirect policy (recommended: disabled).
-- HTTP destinations policy (HTTPS-only vs opt-in HTTP).
 - Payload encryption and retention defaults.
 - Numeric SLOs, quotas, rate limits, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.

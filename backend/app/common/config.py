@@ -9,7 +9,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_MAX_REQUEST_SIZE = 1_048_576  # 1 MiB starting value; see assumptions #9
-DEFAULT_RETRY_LIMIT = 8  # provisional default; per-endpoint override arrives in T013
+DEFAULT_RETRY_LIMIT = 8  # provisional default; endpoints may override (ADR-018)
 DEFAULT_DELIVERY_TIMEOUT_SECONDS = 10.0
 MIN_SECRET_KEY_LENGTH = 32
 PLACEHOLDER_MARKER = "change-me"  # values from .env.example
@@ -72,8 +72,9 @@ class Settings(BaseSettings):
     secret_key: SecretStr | None = None
 
     max_request_size: int = Field(default=DEFAULT_MAX_REQUEST_SIZE, gt=0)
-    default_retry_limit: int = Field(default=DEFAULT_RETRY_LIMIT, gt=0)
-    default_delivery_timeout: float = Field(default=DEFAULT_DELIVERY_TIMEOUT_SECONDS, gt=0)
+    # Bounded like per-endpoint settings (ADR-018).
+    default_retry_limit: int = Field(default=DEFAULT_RETRY_LIMIT, ge=1, le=20)
+    default_delivery_timeout: float = Field(default=DEFAULT_DELIVERY_TIMEOUT_SECONDS, ge=1, le=30)
 
     # Bounded per-process pool (architecture.md: "Use bounded DB pools").
     db_pool_size: int = Field(default=DEFAULT_DB_POOL_SIZE, gt=0)

@@ -2,6 +2,20 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — Endpoint domain model (T013)
+### Added
+- `webhook_endpoints` table (migration `0004`): tenant-owned, soft delete (`deleted_at`), pause (`paused_at`), per-endpoint `max_attempts` (1–20) and `timeout_seconds` (1–30) defaulting from settings. ADR-018.
+- Capture tokens `wgc_…` (256-bit) with capture URLs built from `PUBLIC_BASE_URL`; `CaptureTokenLookup` for ingestion.
+- At most 100 non-deleted endpoints per user (provisional).
+
+### Changed
+- `DEFAULT_RETRY_LIMIT` bounded to 1–20 and `DEFAULT_DELIVERY_TIMEOUT` to 1–30 s.
+- API key and endpoint names share one display-name rule (`app/common/text.py`).
+
+### Security
+- Capture tokens stored only as SHA-256 hashes; shown only at creation (and on rotation, T014).
+- Save-time destination checks: https only; printable ASCII only; no credentials, fragments, localhost or single-label hosts; no non-public IP literals, including non-canonical IPv4 spellings, multicast, zone IDs and IPv4 embedded in IPv6. The stored URL is the normalised, validated one. Error messages never echo the URL. Connection-time SSRF controls remain T040.
+
 ## 2026-12-08 — Tenant scoping (T012)
 ### Added
 - Tenant model (user = tenant) and tenant-scoped data access: `TenantOwned` mixin, `TenantScopedRepository`, `CurrentTenant`/`SessionTenant` dependencies. ADR-017.
