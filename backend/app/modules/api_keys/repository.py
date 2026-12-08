@@ -28,10 +28,12 @@ class ApiKeyRepository(TenantScopedRepository[ApiKey]):
             ApiKey.revoked_at.is_(None), order_by=(ApiKey.created_at.desc(), ApiKey.id)
         )
 
-    async def revoke(self, key_id: uuid.UUID, now: datetime) -> bool:
-        return await self._update_one(
-            key_id, ApiKey.revoked_at.is_(None), values={"revoked_at": now}
-        )
+    async def revoke(self, key_id: uuid.UUID, now: datetime) -> ApiKey | None:
+        """Revoke an unrevoked key of this tenant; None if there is none."""
+        key = await self._get_for_update(key_id, ApiKey.revoked_at.is_(None))
+        if key is not None:
+            key.revoked_at = now
+        return key
 
 
 class ApiKeyCredentialLookup:

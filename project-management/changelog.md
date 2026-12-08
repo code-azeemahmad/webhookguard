@@ -2,6 +2,19 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-09 — Endpoint API and audit records (T014)
+### Added
+- `POST/GET /api/v1/endpoints`, `GET/PATCH/DELETE /api/v1/endpoints/{id}`, `POST /api/v1/endpoints/{id}/pause`, `/resume`, `/rotate-token`, using a session or an API key. ADR-018.
+- `audit_logs` table (migration `0005`): endpoint create/update/delete/pause/resume/token rotation and API key create/revoke, with actor (session or API key) and changed fields. ADR-019.
+
+### Changed
+- API key authentication now identifies the key, so audit records name it; key revocation locks the key row.
+
+### Security
+- Audit records never contain destination URL values or tokens, and are written in the same transaction as the change. The application role cannot update, delete or truncate them (also checked in the Compose smoke test).
+- Capture token shown only on creation and rotation; rotation invalidates the old token immediately. Endpoint responses are `no-store`. Foreign, deleted and unknown endpoints get the same `404`.
+- Endpoint changes are validated before any row lock and serialized by it, so concurrent edits keep a complete audit trail.
+
 ## 2026-12-08 — Endpoint domain model (T013)
 ### Added
 - `webhook_endpoints` table (migration `0004`): tenant-owned, soft delete (`deleted_at`), pause (`paused_at`), per-endpoint `max_attempts` (1–20) and `timeout_seconds` (1–30) defaulting from settings. ADR-018.

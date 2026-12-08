@@ -189,6 +189,35 @@
 - **Ingestion lookup:** `CaptureTokenLookup` is the named unscoped class (ADR-017, category 2). It resolves a token hash to a non-deleted endpoint, and the ingestion path (T020) decides on paused endpoints. Whether captures for a deactivated user are refused (as ADR-016 refuses their API keys) is open and must be decided in T020.  
 **Reason:** FR-03/04/05, security.md (show secrets once; HTTPS by default; destination URLs are secret-bearing), and consistency with ADR-016's show-once/rotate model.
 
+**T014 API semantics (implementation defaults, not product decisions):**
+- Endpoint routes accept a session or an API key (ADR-016: keys have full access except key management).
+- `PATCH /endpoints/{id}` takes any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`; `null` is rejected (no "reset to default"), and unknown fields are rejected. Input is validated before any lock is taken. Changes are applied under a row lock (`SELECT ... FOR NO KEY UPDATE`, refreshing any cached copy) so concurrent edits serialize and each audit diff starts from the previous writer's result. A request that changes nothing after normalisation returns `200`, leaves `updated_at` alone and records nothing. Editing a paused endpoint keeps it paused.
+- `pause` and `resume` are idempotent: repeating one returns `200` with the current state and records no audit entry. Deleted endpoints return `404` (`ENDPOINT_NOT_FOUND`) for every operation, as do other tenants' endpoints.
+- `POST /endpoints/{id}/rotate-token` issues a new token and returns the capture URL once; the old token stops resolving for every lookup that starts after the rotation commits. Rotation and delete are not idempotent (a second delete is `404`; each rotation issues a new token).
+- **Requirement for T020:** a capture that resolved the old token (or a just-deleted endpoint) before a rotation or delete committed must not insert its event afterwards. The endpoint row lock is `FOR NO KEY UPDATE`, which does not conflict with the `KEY SHARE` lock an FK insert takes, so ingestion must re-read the endpoint `FOR SHARE` by token hash and `deleted_at IS NULL` in its own transaction (PostgreSQL re-checks the condition after waiting), with a test that interleaves rotation/delete and capture.
+- The owner can read the endpoint's full `destination_url` (they set it and need it to edit); it is still never logged or written to audit records. Responses carry `Cache-Control: no-store`.
+- No pagination: listings are bounded by the 100-endpoint limit.
+
+### ADR-019: Audit records
+**Decision (product owner confirmed the first three bullets, 2026-12-09):**
+- **Lifetime:** `audit_logs` is an ordinary tenant-owned table: rows cascade when their user is deleted. Revisit with account deletion and retention periods (NFR-10).
+- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins come with rate limiting (T044). Replay comes with T03x.
+- **Content:**
+  - actor: `session` or `api_key`, with the key's ID and display prefix (never the key);
+  - action, resource type and resource ID;
+  - `details`: for updates, changed field names with old and new values for non-secret fields (`name`, `max_attempts`, `timeout_seconds`). For the destination, only that it changed and the new host: destination URLs can carry credentials in the path or query, so their values are never stored;
+  - no client IP or user agent.
+- **Consistency:** the audit row is written in the same transaction as the change, so a change is never committed without its record (and no-op requests record nothing).
+- **Append-only:** after migrations, the application role loses `UPDATE`, `DELETE` and `TRUNCATE` on `audit_logs` (`migrations/privileges.py`). Cascades from `users` still run, because referential actions execute with the table owner's privileges.
+- There is no read API yet; one is added with the dashboard's audit view.
+- **Accepted limits (documented, not prevented):**
+  - Append-only applies to `audit_logs` itself. The application role can still delete a user, which cascades that user's audit history (a consequence of the cascade decision above), and it can insert records with any timestamp or actor. Protecting history from a compromised application needs an external log sink (T061/T064).
+  - `destination_host` is stored, so a secret placed in a hostname label would be kept; the owner chose host-level detail knowingly.
+  - An API key revoked while one of its requests is in flight can complete that request; revocation applies to requests that authenticate afterwards.
+  - The restriction is applied only when `MIGRATION_APP_ROLE` is set; failing closed in deployed environments is tracked in T064, and the Compose smoke test asserts the privileges.
+
+**Reason:** FR-23, security.md ("audit endpoint changes, pause/resume, replay, and key revocation"), ADR-017 (tenant ownership), and the rule that secret-bearing data is never logged.
+
 ## Decisions requiring confirmation
 - Provider signature adapters included in MVP and first supported providers.
 - Exact dedupe behavior when provider event ID is absent.

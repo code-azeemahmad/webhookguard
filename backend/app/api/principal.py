@@ -23,6 +23,8 @@ from app.common.errors import AppError
 from app.db.tenancy import TenantContext
 from app.modules.api_keys.dependencies import ApiKeyServiceDep
 from app.modules.api_keys.keys import parse_bearer
+from app.modules.api_keys.service import AuthenticatedKey
+from app.modules.audit.trail import Actor
 from app.modules.auth.csrf import verify_same_origin
 from app.modules.auth.dependencies import AuthServiceDep, SessionToken
 from app.modules.auth.models import User
@@ -39,6 +41,7 @@ class Credential(StrEnum):
 class Principal:
     user: User
     credential: Credential
+    api_key: AuthenticatedKey | None = None  # set when credential is API_KEY
 
 
 @dataclass(frozen=True)
@@ -91,9 +94,11 @@ async def get_principal(
     if presented.token is None:
         raise not_authenticated(presented.kind)
     if presented.kind is Credential.API_KEY:
-        user = await key_service.authenticate(presented.token)
-    else:
-        user = await auth_service.authenticate(presented.token)
+        key = await key_service.authenticate(presented.token)
+        if key is None:
+            raise not_authenticated(presented.kind)
+        return Principal(user=key.user, credential=presented.kind, api_key=key)
+    user = await auth_service.authenticate(presented.token)
     if user is None:
         raise not_authenticated(presented.kind)
     return Principal(user=user, credential=presented.kind)
@@ -136,3 +141,13 @@ async def require_session_tenant(user: SessionUser) -> TenantContext:
 
 
 SessionTenant = Annotated[TenantContext, Depends(require_session_tenant)]
+
+
+async def get_actor(principal: CurrentPrincipal) -> Actor:
+    """Who to name in audit records (ADR-019)."""
+    if principal.api_key is not None:
+        return Actor.api_key(principal.api_key.key_id, principal.api_key.key_prefix)
+    return Actor.session()
+
+
+CurrentActor = Annotated[Actor, Depends(get_actor)]

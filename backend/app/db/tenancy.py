@@ -94,6 +94,23 @@ class TenantScopedRepository[ModelT: TenantOwned]:
         result = await self._session.execute(self._select().where(self.model.id == resource_id))
         return result.scalar_one_or_none()
 
+    async def _get_for_update(
+        self, resource_id: uuid.UUID, *criteria: ColumnElement[bool]
+    ) -> ModelT | None:
+        """Load one owned row and lock it until the transaction ends.
+
+        FOR NO KEY UPDATE (keys never change here): blocks concurrent writers of the row,
+        not FK inserts that reference it. ``populate_existing`` refreshes an instance this
+        session already holds, so callers never act on values read before the lock.
+        """
+        result = await self._session.execute(
+            self._select()
+            .where(self.model.id == resource_id, *criteria)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
     async def _all(
         self, *criteria: ColumnElement[bool], order_by: Sequence[Any] = ()
     ) -> Sequence[ModelT]:
@@ -109,7 +126,11 @@ class TenantScopedRepository[ModelT: TenantOwned]:
     async def _update_one(
         self, resource_id: uuid.UUID, *criteria: ColumnElement[bool], values: dict[str, Any]
     ) -> bool:
-        """Update one owned row; False if it does not exist for this tenant (or criteria fail)."""
+        """Update one owned row; False if it does not exist for this tenant (or criteria fail).
+
+        For bulk-style updates that need no loaded instance. Writes that must read the row
+        first (e.g. to audit a diff) use ``_get_for_update`` instead.
+        """
         if IMMUTABLE_COLUMNS & values.keys():
             raise TenantMismatchError("id and tenant columns cannot be updated")
         result = await self._session.execute(

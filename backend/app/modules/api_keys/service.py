@@ -14,12 +14,32 @@ from app.db.tenancy import TenantContext
 from app.modules.api_keys.keys import generate_api_key, looks_like_api_key
 from app.modules.api_keys.models import ApiKey
 from app.modules.api_keys.repository import ApiKeyCredentialLookup, ApiKeyRepository
+from app.modules.audit.models import ActorType, AuditAction
+from app.modules.audit.trail import Actor, AuditTrail
 from app.modules.auth.models import User
 from app.modules.auth.tokens import hash_token
 
 # Provisional (ADR-016): bounds listing size and blast radius; revoke keys to free slots.
 MAX_UNREVOKED_KEYS_PER_USER = 25
 LAST_USED_WRITE_INTERVAL = timedelta(seconds=60)
+
+
+class SessionActorRequired(RuntimeError):
+    """Key management was called with a non-session actor: a wiring bug, never user input."""
+
+
+def _require_session(actor: Actor) -> None:
+    # Key management is session-only (ADR-016); the route enforces it, this backs it up so
+    # audit records can never misattribute a key-management action.
+    if actor.type is not ActorType.SESSION:
+        raise SessionActorRequired("API key management requires a dashboard session")
+
+
+@dataclass(frozen=True)
+class AuthenticatedKey:
+    user: User
+    key_id: uuid.UUID
+    key_prefix: str
 
 
 @dataclass(frozen=True)
@@ -50,8 +70,9 @@ class ApiKeyService:
         return ApiKeyRepository(self._session, tenant)
 
     async def create(
-        self, tenant: TenantContext, name: str, expires_in_days: int | None
+        self, tenant: TenantContext, actor: Actor, name: str, expires_in_days: int | None
     ) -> CreatedKey:
+        _require_session(actor)
         # The row lock is released on commit, or by session teardown (rollback) on error.
         # No explicit rollback here: it would expire every loaded instance, including the
         # principal's User (lazy loads raise MissingGreenlet under asyncio).
@@ -69,18 +90,40 @@ class ApiKeyService:
             expires_at=now + timedelta(days=expires_in_days) if expires_in_days else None,
         )
         keys.add(api_key)
+        await self._session.flush()  # assigns api_key.id for the audit record
+        AuditTrail(self._session, tenant).record(
+            actor,
+            AuditAction.API_KEY_CREATED,
+            api_key.id,
+            at=now,
+            details={
+                "name": api_key.name,
+                "key_prefix": api_key.key_prefix,
+                "expires_at": api_key.expires_at.isoformat() if api_key.expires_at else None,
+            },
+        )
         await self._session.commit()
         return CreatedKey(api_key=api_key, plaintext=issued.plaintext)
 
     async def list_keys(self, tenant: TenantContext) -> Sequence[ApiKey]:
         return await self._keys(tenant).list_unrevoked()
 
-    async def revoke(self, tenant: TenantContext, key_id: uuid.UUID) -> None:
-        if not await self._keys(tenant).revoke(key_id, self._clock()):
+    async def revoke(self, tenant: TenantContext, actor: Actor, key_id: uuid.UUID) -> None:
+        _require_session(actor)
+        now = self._clock()
+        key = await self._keys(tenant).revoke(key_id, now)
+        if key is None:
             raise key_not_found()  # unknown, already revoked, or another user's key
+        AuditTrail(self._session, tenant).record(
+            actor,
+            AuditAction.API_KEY_REVOKED,
+            key.id,
+            at=now,
+            details={"key_prefix": key.key_prefix},
+        )
         await self._session.commit()
 
-    async def authenticate(self, token: str) -> User | None:
+    async def authenticate(self, token: str) -> AuthenticatedKey | None:
         if not looks_like_api_key(token):
             return None
         found = await self._credentials.get_with_user(hash_token(token))
@@ -98,4 +141,4 @@ class ApiKeyService:
             # Runs inside the CurrentUser dependency before handler work (see database.md).
             await self._credentials.touch(api_key.id, now)
             await self._session.commit()
-        return user
+        return AuthenticatedKey(user=user, key_id=api_key.id, key_prefix=api_key.key_prefix)

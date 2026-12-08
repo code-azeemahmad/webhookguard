@@ -6,6 +6,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import ProgrammingError
 
 from app.db.engine import create_migration_engine
 
@@ -103,7 +104,7 @@ def test_concurrent_migration_waits_on_advisory_lock_and_times_out(
         holder.dispose()
 
 
-def test_migrations_revoke_app_role_writes_on_alembic_version(
+def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
     monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
 ) -> None:
     import uuid
@@ -123,19 +124,51 @@ def test_migrations_revoke_app_role_writes_on_alembic_version(
 
         with engine.connect() as conn:
             privileges = {
-                p: conn.execute(
-                    text("SELECT has_table_privilege(:r, 'alembic_version', :p)"),
-                    {"r": role, "p": p},
+                (table, p): conn.execute(
+                    text("SELECT has_table_privilege(:r, :t, :p)"),
+                    {"r": role, "t": table, "p": p},
                 ).scalar_one()
+                for table in ("alembic_version", "audit_logs", "webhook_endpoints")
                 for p in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
             }
-        assert privileges == {
-            "SELECT": True,
-            "INSERT": False,
-            "UPDATE": False,
-            "DELETE": False,
-            "TRUNCATE": False,
+        granted = {key for key, allowed in privileges.items() if allowed}
+        assert granted == {
+            ("alembic_version", "SELECT"),
+            # Append-only audit log (ADR-019).
+            ("audit_logs", "SELECT"),
+            ("audit_logs", "INSERT"),
+            # Ordinary tables keep DML (TRUNCATE is never granted by default privileges).
+            ("webhook_endpoints", "SELECT"),
+            ("webhook_endpoints", "INSERT"),
+            ("webhook_endpoints", "UPDATE"),
+            ("webhook_endpoints", "DELETE"),
         }
+
+        # As the app role: audit rows cannot be changed, yet still cascade with their user
+        # (referential actions run with the table owner's privileges, ADR-019).
+        with engine.connect() as conn, conn.begin():
+            user_id = conn.execute(
+                text(
+                    "INSERT INTO users (id, email, password_hash, is_active, created_at) "
+                    "VALUES (gen_random_uuid(), 'cascade@example.com', 'x', true, now()) "
+                    "RETURNING id"
+                )
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO audit_logs (id, user_id, action, resource_type, resource_id, "
+                    "actor_type, details, created_at) VALUES (gen_random_uuid(), :u, "
+                    "'endpoint.created', 'endpoint', gen_random_uuid(), 'session', '{}', now())"
+                ),
+                {"u": user_id},
+            )
+            conn.execute(text(f'SET LOCAL ROLE "{role}"'))
+            with pytest.raises(ProgrammingError, match="permission denied"):
+                with conn.begin_nested():
+                    conn.execute(text("UPDATE audit_logs SET action = 'forged'"))
+            conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": user_id})
+            remaining = conn.execute(text("SELECT count(*) FROM audit_logs")).scalar_one()
+        assert remaining == 0
     finally:
         with engine.connect() as conn, conn.begin():
             conn.execute(text(f'DROP OWNED BY "{role}"'))
