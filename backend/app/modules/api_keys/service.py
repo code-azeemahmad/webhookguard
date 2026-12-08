@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.clock import Clock, utc_now
 from app.common.errors import AppError
+from app.db.tenancy import TenantContext
 from app.modules.api_keys.keys import generate_api_key, looks_like_api_key
 from app.modules.api_keys.models import ApiKey
-from app.modules.api_keys.repository import ApiKeyRepository
+from app.modules.api_keys.repository import ApiKeyCredentialLookup, ApiKeyRepository
 from app.modules.auth.models import User
 from app.modules.auth.tokens import hash_token
 
@@ -42,42 +43,47 @@ def key_not_found() -> AppError:
 class ApiKeyService:
     def __init__(self, session: AsyncSession, clock: Clock = utc_now) -> None:
         self._session = session
-        self._keys = ApiKeyRepository(session)
+        self._credentials = ApiKeyCredentialLookup(session)
         self._clock = clock
 
-    async def create(self, owner: User, name: str, expires_in_days: int | None) -> CreatedKey:
+    def _keys(self, tenant: TenantContext) -> ApiKeyRepository:
+        return ApiKeyRepository(self._session, tenant)
+
+    async def create(
+        self, tenant: TenantContext, name: str, expires_in_days: int | None
+    ) -> CreatedKey:
         # The row lock is released on commit, or by session teardown (rollback) on error.
         # No explicit rollback here: it would expire every loaded instance, including the
         # principal's User (lazy loads raise MissingGreenlet under asyncio).
-        await self._keys.lock_owner(owner.id)
-        if await self._keys.count_unrevoked(owner.id) >= MAX_UNREVOKED_KEYS_PER_USER:
+        keys = self._keys(tenant)
+        await keys.lock_tenant()
+        if await keys.count_unrevoked() >= MAX_UNREVOKED_KEYS_PER_USER:
             raise key_limit_reached()
         now = self._clock()
         issued = generate_api_key()
         api_key = ApiKey(
-            user_id=owner.id,
             name=name,
             key_prefix=issued.display_prefix,
             key_hash=issued.key_hash,
             created_at=now,
             expires_at=now + timedelta(days=expires_in_days) if expires_in_days else None,
         )
-        self._keys.add(api_key)
+        keys.add(api_key)
         await self._session.commit()
         return CreatedKey(api_key=api_key, plaintext=issued.plaintext)
 
-    async def list_keys(self, owner: User) -> Sequence[ApiKey]:
-        return await self._keys.list_unrevoked(owner.id)
+    async def list_keys(self, tenant: TenantContext) -> Sequence[ApiKey]:
+        return await self._keys(tenant).list_unrevoked()
 
-    async def revoke(self, owner: User, key_id: uuid.UUID) -> None:
-        if not await self._keys.revoke(owner.id, key_id, self._clock()):
+    async def revoke(self, tenant: TenantContext, key_id: uuid.UUID) -> None:
+        if not await self._keys(tenant).revoke(key_id, self._clock()):
             raise key_not_found()  # unknown, already revoked, or another user's key
         await self._session.commit()
 
     async def authenticate(self, token: str) -> User | None:
         if not looks_like_api_key(token):
             return None
-        found = await self._keys.get_with_user(hash_token(token))
+        found = await self._credentials.get_with_user(hash_token(token))
         if found is None:
             return None
         api_key, user = found
@@ -90,6 +96,6 @@ class ApiKeyService:
             return None
         if api_key.last_used_at is None or now - api_key.last_used_at >= LAST_USED_WRITE_INTERVAL:
             # Runs inside the CurrentUser dependency before handler work (see database.md).
-            await self._keys.touch(api_key.id, now)
+            await self._credentials.touch(api_key.id, now)
             await self._session.commit()
         return user

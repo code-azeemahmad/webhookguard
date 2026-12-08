@@ -16,7 +16,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 10. Time estimates and load scenarios in the source plan are planning inputs, not service-level commitments.
 
 ## Decisions needed before production
-- Are organizations/workspaces required from first release, or is one user the tenant?
+- ~~Are organizations/workspaces required from first release, or is one user the tenant?~~ Resolved: the user is the tenant for the MVP (ADR-017).
 - Which providers must have built-in signature verification at launch?
 - What is the policy for unsigned providers and missing provider event IDs?
 - Should HTTP destinations be prohibited, or allowed only by explicit opt-in?
@@ -30,6 +30,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - Is billing part of the initial commercial MVP?
 - Will any environment (e.g. staging) sit behind HTTP Basic or SSO at the edge? If so, the edge must strip `Authorization` before the API (ADR-016), or ADR-016's rule that any `Authorization` header is the credential must be revisited.
 - Confirm the provisional limit of 25 unrevoked API keys per user (ADR-016).
+- Should audit records survive deletion of their user? ADR-017's schema guard requires `ON DELETE CASCADE` on tenant-owned tables; audit retention (T014) may need an explicit "owned, not cascading" exception.
 
 ## Claude Code instruction
 Do not silently resolve these questions. For implementation blockers, propose a small set of options with trade-offs and ask for approval. For non-blocking defaults, document the assumption in `docs/decisions.md`.

@@ -19,16 +19,19 @@ PostgreSQL is the source of truth. Use SQLAlchemy 2.x models, Alembic migrations
 `id UUID PK`, `user_id UUID FK`, `name VARCHAR`, `public_token_hash VARCHAR UNIQUE`, `destination_url TEXT`, `is_active BOOLEAN`, `paused_at TIMESTAMPTZ NULL`, `max_attempts INTEGER`, `timeout_seconds INTEGER`, `signing_secret_encrypted BYTEA NULL`, `created_at`, `updated_at`. Capture token is high-entropy; only hash stored. Destination URL may itself contain credentials and must be treated as secret-bearing data.
 
 ### webhook_events
-`id UUID PK`, `endpoint_id UUID FK`, `provider_event_id VARCHAR NULL`, `dedupe_key VARCHAR`, `method VARCHAR`, `path TEXT`, `query_params JSONB`, `headers JSONB`, `body BYTEA`, `content_type VARCHAR NULL`, `status VARCHAR`, `attempt_count INTEGER`, `next_attempt_at TIMESTAMPTZ NULL`, `processing_started_at TIMESTAMPTZ NULL`, `lease_expires_at TIMESTAMPTZ NULL`, `last_error TEXT NULL`, `received_at TIMESTAMPTZ`, `delivered_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ`. Exact body bytes must be retained. Consider payload encryption and retention controls.
+`id UUID PK`, `user_id UUID FK` (tenant, ADR-017), `endpoint_id UUID` (composite FK `(endpoint_id, user_id)` → endpoints), `provider_event_id VARCHAR NULL`, `dedupe_key VARCHAR`, `method VARCHAR`, `path TEXT`, `query_params JSONB`, `headers JSONB`, `body BYTEA`, `content_type VARCHAR NULL`, `status VARCHAR`, `attempt_count INTEGER`, `next_attempt_at TIMESTAMPTZ NULL`, `processing_started_at TIMESTAMPTZ NULL`, `lease_expires_at TIMESTAMPTZ NULL`, `last_error TEXT NULL`, `received_at TIMESTAMPTZ`, `delivered_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ`. Exact body bytes must be retained. Consider payload encryption and retention controls.
 
 ### delivery_attempts
-`id UUID PK`, `event_id UUID FK`, `generation INTEGER`, `attempt_number INTEGER`, `status VARCHAR`, `http_status_code INTEGER NULL`, `duration_ms INTEGER NULL`, `response_headers JSONB NULL`, `response_body_excerpt TEXT NULL`, `error_type VARCHAR NULL`, `error_message TEXT NULL`, `started_at TIMESTAMPTZ`, `completed_at TIMESTAMPTZ NULL`. Unique `(event_id, generation, attempt_number)`.
+`id UUID PK`, `user_id UUID FK` (tenant, ADR-017), `event_id UUID` (composite FK `(event_id, user_id)` → events), `generation INTEGER`, `attempt_number INTEGER`, `status VARCHAR`, `http_status_code INTEGER NULL`, `duration_ms INTEGER NULL`, `response_headers JSONB NULL`, `response_body_excerpt TEXT NULL`, `error_type VARCHAR NULL`, `error_message TEXT NULL`, `started_at TIMESTAMPTZ`, `completed_at TIMESTAMPTZ NULL`. Unique `(event_id, generation, attempt_number)`.
 
 ### outbox_records
-`id UUID PK`, `event_id UUID FK`, `task_type VARCHAR`, `status VARCHAR`, `created_at TIMESTAMPTZ`, `published_at TIMESTAMPTZ NULL`. Event and outbox inserted in one transaction. Add claim/lease fields if dispatcher concurrency requires them.
+`id UUID PK`, `event_id UUID FK` (tenant ownership TBD in T023: either `user_id` + composite FK, or a schema-guard exemption as a system queue reached only by claim), `task_type VARCHAR`, `status VARCHAR`, `created_at TIMESTAMPTZ`, `published_at TIMESTAMPTZ NULL`. Event and outbox inserted in one transaction. Add claim/lease fields if dispatcher concurrency requires them.
 
 ### audit_logs
 `id UUID PK`, `user_id UUID FK`, `action VARCHAR`, `resource_type VARCHAR`, `resource_id UUID`, `metadata JSONB`, `created_at TIMESTAMPTZ`.
+
+## Tenant ownership (ADR-017)
+The tenant is the user. Every tenant-owned table, including children such as `webhook_events` and `delivery_attempts`, declares `id UUID PK` and `user_id UUID NOT NULL REFERENCES users ON DELETE CASCADE` (indexed) through the `TenantOwned` mixin (`app/db/tenancy.py`). Parents with tenant-owned children add `UNIQUE (id, user_id)`, and children reference them with composite FKs `(parent_id, user_id)`, so a child can never point at another tenant's parent. Lead indexes with `user_id` (e.g. `(user_id, endpoint_id, received_at DESC)`). Tables without an owner (`users`, `user_sessions`) are listed with a reason in the schema guard test. Per-tenant invariants serialize on `SELECT ... FOR NO KEY UPDATE` of the tenant's `users` row (`lock_tenant()`), which does not block FK inserts.
 
 ## Relationships
 - User 1:N API keys and endpoints.

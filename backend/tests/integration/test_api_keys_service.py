@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.common.config import AppEnv, Settings
 from app.common.errors import AppError
 from app.db.engine import create_async_db_engine, create_async_session_factory
+from app.db.tenancy import TenantContext
 from app.modules.api_keys.models import ApiKey
 from app.modules.api_keys.service import MAX_UNREVOKED_KEYS_PER_USER, ApiKeyService
 from app.modules.auth.models import User
@@ -38,16 +39,16 @@ async def factory(clean_database: str) -> AsyncIterator[async_sessionmaker[Async
 
 
 @pytest.fixture
-async def owner(factory: async_sessionmaker[AsyncSession]) -> User:
+async def owner(factory: async_sessionmaker[AsyncSession]) -> TenantContext:
     async with factory() as session:
         user = User(email="owner@example.com", password_hash="unused")
         session.add(user)
         await session.commit()
-        return user
+        return TenantContext(user.id)
 
 
 async def test_key_is_valid_until_the_instant_it_expires(
-    factory: async_sessionmaker[AsyncSession], owner: User
+    factory: async_sessionmaker[AsyncSession], owner: TenantContext
 ) -> None:
     clock = SteppingClock(T0)
     async with factory() as session:
@@ -65,7 +66,7 @@ async def test_key_is_valid_until_the_instant_it_expires(
 
 
 async def test_last_used_at_is_rewritten_only_after_the_interval(
-    factory: async_sessionmaker[AsyncSession], owner: User
+    factory: async_sessionmaker[AsyncSession], owner: TenantContext
 ) -> None:
     clock = SteppingClock(T0)
     async with factory() as session:
@@ -84,7 +85,7 @@ async def test_last_used_at_is_rewritten_only_after_the_interval(
 
 
 async def test_concurrent_creates_cannot_exceed_the_limit(
-    factory: async_sessionmaker[AsyncSession], owner: User
+    factory: async_sessionmaker[AsyncSession], owner: TenantContext
 ) -> None:
     async with factory() as session:
         service = ApiKeyService(session)

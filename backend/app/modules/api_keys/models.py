@@ -1,19 +1,19 @@
 """API key table (docs/database.md, ADR-016)."""
 
-import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, LargeBinary, String
+from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.db.tenancy import TenantOwned
 from app.modules.auth.models import TOKEN_HASH_BYTES
 
 API_KEY_NAME_MAX_LENGTH = 100
 KEY_PREFIX_MAX_LENGTH = 16
 
 
-class ApiKey(Base):
+class ApiKey(TenantOwned, Base):
     __tablename__ = "api_keys"
     __table_args__ = (
         CheckConstraint(f"octet_length(key_hash) = {TOKEN_HASH_BYTES}", name="key_hash_sha256"),
@@ -23,10 +23,7 @@ class ApiKey(Base):
         CheckConstraint("length(name) > 0", name="name_not_empty"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True
-    )
+    # id and user_id (tenant owner) come from TenantOwned.
     name: Mapped[str] = mapped_column(String(API_KEY_NAME_MAX_LENGTH))
     # Non-secret display prefix ("wgk_" + 8 chars) so users can tell keys apart.
     key_prefix: Mapped[str] = mapped_column(String(KEY_PREFIX_MAX_LENGTH))

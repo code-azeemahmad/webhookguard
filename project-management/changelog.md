@@ -2,6 +2,17 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — Tenant scoping (T012)
+### Added
+- Tenant model (user = tenant) and tenant-scoped data access: `TenantOwned` mixin, `TenantScopedRepository`, `CurrentTenant`/`SessionTenant` dependencies. ADR-017.
+- CI guards: schema guard (every table tenant-owned or exempt; composite FKs between tenant tables), code guard (no unscoped queries on tenant models), cross-tenant harness and operation coverage guard.
+
+### Changed
+- API keys use the tenant-scoped repository; authentication lookup is a separately named unscoped class.
+
+### Security
+- Ownership (`user_id`) and IDs are immutable on loaded rows; scoped updates cannot change them; other tenants' IDs get the same 404 as missing IDs.
+
 ## 2026-12-08 — API keys (T011)
 ### Added
 - `POST /api/v1/api-keys`, `GET /api/v1/api-keys`, `DELETE /api/v1/api-keys/{key_id}` (session-only), and `Authorization: Bearer wgk_…` authentication for API routes (`api_keys` table; migration `0003`).

@@ -129,8 +129,35 @@
 - **Edge authentication constraint:** because any `Authorization` header is treated as the credential, HTTP Basic (or SSO/Negotiate) in front of the app must not forward `Authorization` to the API. Otherwise every dashboard request gets `400`. Whether to support such deployments is an open question (`assumptions-and-open-questions.md`).  
 **Reason:** Least privilege for the credential most likely to leak (stored in scripts and CI). It is consistent with ADR-015's session design, and avoids inventing a scope taxonomy before resource routes exist.
 
+### ADR-017: Tenant model and tenant-scoped data access
+**Decision (tenant model and enforcement layer confirmed by product owner 2026-12-08; details from the T012 reviews):**
+- **Tenant = user** for the MVP (PRD §8 excludes team and organization RBAC; team workspaces are FR-26, P2).
+- **Every tenant-owned table carries `user_id`**, including deep children (events, attempts, replays): `user_id UUID NOT NULL REFERENCES users ON DELETE CASCADE`, indexed, declared through the `TenantOwned` mixin (`app/db/tenancy.py`). This keeps the guard, predicates, indexes, and any future RLS policy uniform (no joins), and lets workers derive the tenant from a claimed row.
+- **Parent and child tenants must match, enforced by the database:**
+  - a parent that has tenant-owned children adds `UNIQUE (id, user_id)`;
+  - a child references it with a composite FK `(parent_id, user_id) REFERENCES parent (id, user_id)`;
+  - every parent ID taken from a request (path, query, or body) is first resolved through the caller's scoped repository.
+- **One seam for scoping:** request code obtains a `TenantContext` only from `CurrentTenant` / `SessionTenant` (`app/api/principal.py`). Tenant-owned data is loaded only through `TenantScopedRepository` subclasses:
+  - every statement they build carries the tenant predicate;
+  - ORM flushes of objects loaded that way are addressed by primary key;
+  - `add()` accepts only new objects and stamps the tenant;
+  - `_update_one()` refuses `id`/`user_id`;
+  - a flush-time check makes `id` and `user_id` immutable on loaded rows;
+  - per-tenant invariants serialize on `lock_tenant()` (`SELECT … FOR NO KEY UPDATE` on the user row, which does not block foreign-key inserts).
+- **Unscoped access is explicit, named, and narrow.** There are three categories, each a separately named class documented at its definition and allowlisted in the code guard:
+  1. credential lookups by secret hash (sessions, `ApiKeyCredentialLookup`);
+  2. capture-token ingestion (T020);
+  3. system processes (worker, dispatcher, sweeper) that claim rows by lease. These derive a `TenantContext` from the claimed row and load related tenant data through scoped repositories, so a corrupted reference fails closed. The worker-side `TenantContext` factory is added to the guard's allowlist when it is first needed.
+- **Other tenants' resources are indistinguishable from missing ones:** another tenant's resource ID gets the identical response to a nonexistent ID (`404`), for reads and mutations. Never "load by ID, then check owner".
+- **Enforced by tests:**
+  - **Schema guard:** every table is tenant-owned (mixin, NOT NULL, cascading FK, leading index) or exempt with a reason, and FKs between tenant-owned tables must be composite with `user_id`.
+  - **Code guard (AST):** no `select`/`update`/`delete`/`insert`/`session.get`/`merge` on a tenant-owned model outside scoped repositories or allowlisted unscoped classes; no `TenantContext(...)` outside `principal.py`.
+  - **Cross-tenant harness:** listings; identical 404 for foreign and missing IDs, via session and API key; the owner's view unchanged after foreign probes; a positive control.
+  - **Operation guard:** every API operation belongs to a resource family or is exempt with a reason.
+- **PostgreSQL row-level security** is deferred to a design review in T045. It would need policy bypass for the system roles, and every connection path would need to set the tenant variable.  
+**Reason:** NFR-03 and security.md. These checks turn "remember to filter" into structure and failing tests before the first customer-facing resources (endpoints, T013) arrive.
+
 ## Decisions requiring confirmation
-- Multi-tenant identity model: individual users only for MVP or organization/workspace abstraction from day one.
 - Provider signature adapters included in MVP and first supported providers.
 - Exact dedupe behavior when provider event ID is absent.
 - Endpoint pause/delete semantics for queued and in-flight events.

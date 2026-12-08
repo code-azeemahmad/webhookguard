@@ -19,6 +19,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Never authorize based only on a client-supplied resource ID.
 - Add cross-tenant integration tests for every resource family.
 - Consider PostgreSQL row-level security as defense in depth only after design review.
+- Implemented (T012, ADR-017): tenant = user; `TenantScopedRepository` adds the tenant predicate to every statement; other tenants' resource IDs get the same `404` as nonexistent IDs; a schema guard, a cross-tenant harness, and a route coverage guard enforce this in CI. RLS review is part of T045.
 
 ### SSRF and outbound networking
 - Permit only explicitly supported URL schemes (normally HTTPS; HTTP only if explicitly enabled).

@@ -20,6 +20,7 @@ from fastapi import Depends, Request
 
 from app.api.dependencies import AppSettings
 from app.common.errors import AppError
+from app.db.tenancy import TenantContext
 from app.modules.api_keys.dependencies import ApiKeyServiceDep
 from app.modules.api_keys.keys import parse_bearer
 from app.modules.auth.csrf import verify_same_origin
@@ -120,3 +121,18 @@ async def require_session_user(principal: CurrentPrincipal) -> User:
 
 
 SessionUser = Annotated[User, Depends(require_session_user)]
+
+
+async def get_current_tenant(principal: CurrentPrincipal) -> TenantContext:
+    return TenantContext(principal.user.id)
+
+
+# Use for tenant-owned resources: the only way request code obtains a TenantContext.
+CurrentTenant = Annotated[TenantContext, Depends(get_current_tenant)]
+
+
+async def require_session_tenant(user: SessionUser) -> TenantContext:
+    return TenantContext(user.id)
+
+
+SessionTenant = Annotated[TenantContext, Depends(require_session_tenant)]

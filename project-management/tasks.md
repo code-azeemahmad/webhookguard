@@ -13,8 +13,8 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 ## Identity and endpoints
 - [x] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults. `done` (ADR-015; migration `0002`)
 - [x] T011 Implement API key generation, hashing, listing, revocation. Must resolve to the same `CurrentUser`; define cookie+Bearer precedence and keep CSRF for cookie credentials (ADR-015 constraints). `done` (ADR-016; migration `0003`)
-- [ ] T012 Add tenant-scoped repository/service patterns and isolation tests.
-- [ ] T013 Implement endpoint model, capture token generation/hash lookup. Build capture URLs from a configured `PUBLIC_BASE_URL`, never the request Host (ADR-013).
+- [x] T012 Add tenant-scoped repository/service patterns and isolation tests. `done` (ADR-017)
+- [ ] T013 Implement endpoint model, capture token generation/hash lookup. Use `TenantOwned` + `TenantScopedRepository`, add `UNIQUE (id, user_id)` for child FKs, register the family in `RESOURCE_FAMILIES` (ADR-017). Build capture URLs from a configured `PUBLIC_BASE_URL`, never the request Host (ADR-013).
 - [ ] T014 Implement endpoint CRUD, pause/resume, audit records.
 - [ ] T015 Purge expired/revoked `user_sessions` rows periodically (scheduler/sweeper process) with an `expires_at` index; consider a per-user active-session cap, a partial index `api_keys (user_id) WHERE revoked_at IS NULL` plus retention for revoked keys, "log out other sessions", and revoking all sessions on deactivation.
 
@@ -41,7 +41,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
 - [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees.
-- [ ] T045 Complete tenant isolation and security test matrix.
+- [ ] T045 Complete tenant isolation and security test matrix. Includes the PostgreSQL row-level security design review deferred by ADR-017 (worker/dispatcher/sweeper bypass, per-transaction tenant setting).
 
 ## Frontend
 - [ ] T050 Build auth pages and authenticated dashboard shell.
