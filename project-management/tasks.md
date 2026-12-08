@@ -12,11 +12,11 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Identity and endpoints
 - [x] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults. `done` (ADR-015; migration `0002`)
-- [ ] T011 Implement API key generation, hashing, listing, revocation. Must resolve to the same `CurrentUser`; define cookie+Bearer precedence and keep CSRF for cookie credentials (ADR-015 constraints).
+- [x] T011 Implement API key generation, hashing, listing, revocation. Must resolve to the same `CurrentUser`; define cookie+Bearer precedence and keep CSRF for cookie credentials (ADR-015 constraints). `done` (ADR-016; migration `0003`)
 - [ ] T012 Add tenant-scoped repository/service patterns and isolation tests.
 - [ ] T013 Implement endpoint model, capture token generation/hash lookup. Build capture URLs from a configured `PUBLIC_BASE_URL`, never the request Host (ADR-013).
 - [ ] T014 Implement endpoint CRUD, pause/resume, audit records.
-- [ ] T015 Purge expired/revoked `user_sessions` rows periodically (scheduler/sweeper process) with an `expires_at` index; consider a per-user active-session cap, "log out other sessions", and revoking all sessions on deactivation.
+- [ ] T015 Purge expired/revoked `user_sessions` rows periodically (scheduler/sweeper process) with an `expires_at` index; consider a per-user active-session cap, a partial index `api_keys (user_id) WHERE revoked_at IS NULL` plus retention for revoked keys, "log out other sessions", and revoking all sessions on deactivation.
 
 ## Ingestion and asynchronous processing
 - [ ] T020 Implement bounded raw request capture and metadata preservation.

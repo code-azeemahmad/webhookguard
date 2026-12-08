@@ -99,9 +99,35 @@
 - Passwords are NFKC-normalized before length checks and hashing (register and login).
 - `last_seen_at` is written at most every `min(60s, idle_timeout/4)`. The `CurrentUser` dependency may commit that update, so it must be resolved before handlers write.
 - The request `Origin` must be a bare serialized origin (no userinfo/path/query; no surrounding whitespace). `PUBLIC_BASE_URL` may not contain userinfo.
-- Every state-changing `/api/v1` operation must reject cross-site requests (test over all OpenAPI operations). For T011: CSRF applies whenever the cookie is the credential; a request presenting both a cookie and a Bearer key must be handled explicitly (reject, or authenticate by the key alone with no cookie fallback).
+- Every state-changing `/api/v1` operation must reject cross-site requests (test over all OpenAPI operations). Cookie and Bearer credential handling for API keys is defined in ADR-016.
 - Rehashing outdated hashes on login adds one hash to that successful login (accepted timing difference). The cookie `Max-Age` equals the absolute lifetime (survives browser restarts; the server enforces idle expiry).  
 **Reason:** Same-origin dashboard, PostgreSQL already consulted per request, immediate revocation required; least security-critical code. See the options analysis in the 2026-12-08 session notes (`project-management/progress.md`).
+
+### ADR-016: API keys for programmatic access
+**Decision (confirmed by product owner 2026-12-08):**
+- **Scopes:** none in the MVP. A key acts with its user's full API access, except key management (below). Scopes can be added later as an additive column; existing keys would default to full access.
+- **Expiry and rotation:** expiry is optional and chosen at creation as `expires_in_days` (1–365) or never. Rotation is manual: create a new key, move clients over, revoke the old one. There is no automatic rotation.
+- **Credential conflict:** a request carrying both the session cookie and `Authorization` is rejected with `400 AMBIGUOUS_CREDENTIALS`. There is never a silent choice between credentials, and never a fallback from an invalid key to the cookie.
+- **Key management is session-only:** creating, listing, and revoking keys requires a dashboard session. A key gets `403 SESSION_REQUIRED`, so a leaked key cannot mint replacement keys that outlive its revocation.
+- **Format and storage:**
+  - The key is `wgk_` followed by 256 bits from `secrets.token_urlsafe(32)`. Only its SHA-256 digest is stored, the same as session tokens.
+  - The first 12 characters (`key_prefix`) are stored for display.
+  - The plaintext is returned once, in the creation response.
+- **Authentication:**
+  - `Authorization: Bearer <key>` (scheme case-insensitive). Any other scheme, a malformed value, or an unknown, revoked, or expired key, or a key whose user is inactive, gives `401 NOT_AUTHENTICATED`.
+  - CSRF origin checks apply to cookie credentials only: a header credential cannot be sent cross-site by a browser.
+  - `last_used_at` is written at most once per minute.
+- **Limits:** at most 25 unrevoked keys per user (provisional; revoke keys to free slots); otherwise `409 API_KEY_LIMIT_REACHED`. Listing returns only unrevoked keys (active and expired), so it is bounded. Revoked keys are hidden; their audit trail belongs to audit records (T014).
+- **Tenant isolation:** every key query filters by the owning user. Another user's key id gets `404`, never `403`.
+
+**Implementation constraints (T011 review, 2026-12-08):**
+- Credential resolution lives in `app/api/principal.py`, so `auth` and `api_keys` never import each other. It runs before any database query: repeated `Authorization` headers, or a cookie together with `Authorization`, give `400 AMBIGUOUS_CREDENTIALS`. Anonymous cross-site writes give `403`.
+- Bearer parsing is strict (RFC 6750): `Bearer`, ASCII space(s), then the token. Tabs and other whitespace are rejected. A key must exactly match `wgk_` plus 43 base64url characters before it is hashed. A 401 on the header path carries `WWW-Authenticate: Bearer`.
+- `last_used_at` is recorded on successful authentication, including when the operation itself is then refused (e.g. `403 SESSION_REQUIRED`).
+- Key names reject control and format characters (Unicode `Cc`/`Cf`, including bidi overrides).
+- Future account-level actions (password change, account deletion, session listing) must use `SessionUser`, like key management. Reactivating a deactivated user re-enables their unrevoked keys.
+- **Edge authentication constraint:** because any `Authorization` header is treated as the credential, HTTP Basic (or SSO/Negotiate) in front of the app must not forward `Authorization` to the API. Otherwise every dashboard request gets `400`. Whether to support such deployments is an open question (`assumptions-and-open-questions.md`).  
+**Reason:** Least privilege for the credential most likely to leak (stored in scripts and CI). It is consistent with ADR-015's session design, and avoids inventing a scope taxonomy before resource routes exist.
 
 ## Decisions requiring confirmation
 - Multi-tenant identity model: individual users only for MVP or organization/workspace abstraction from day one.
@@ -112,6 +138,5 @@
 - Redirect policy (recommended: disabled).
 - HTTP destinations policy (HTTPS-only vs opt-in HTTP).
 - Payload encryption and retention defaults.
-- API key authentication scopes and rotation policy.
 - Numeric SLOs, quotas, rate limits, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.

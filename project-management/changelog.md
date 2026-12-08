@@ -2,6 +2,15 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — API keys (T011)
+### Added
+- `POST /api/v1/api-keys`, `GET /api/v1/api-keys`, `DELETE /api/v1/api-keys/{key_id}` (session-only), and `Authorization: Bearer wgk_…` authentication for API routes (`api_keys` table; migration `0003`).
+- Optional key expiry (1–365 days); `last_used_at` tracking; at most 25 unrevoked keys per user (provisional).
+
+### Security
+- Keys (256-bit) stored only as SHA-256 hashes; plaintext shown once. Keys cannot manage keys.
+- Ambiguous credentials (cookie plus `Authorization`, or repeated `Authorization`) are rejected; invalid keys never fall back to the session. Strict Bearer parsing; `WWW-Authenticate: Bearer` on 401. ADR-016.
+
 ## 2026-12-08 — Dashboard authentication (T010)
 ### Added
 - `POST /api/v1/auth/register`, `/login`, `/logout`, `GET /api/v1/auth/me` with server-side sessions (`users`, `user_sessions`; migration `0002`).
