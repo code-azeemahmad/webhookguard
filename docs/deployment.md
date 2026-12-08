@@ -32,6 +32,8 @@ Use a managed secret store or secure environment injection in production. Rotate
 ## CI/CD
 GitHub Actions: install dependencies → Ruff → Mypy → unit tests → integration tests → Docker build → staging deploy → smoke tests → production deploy with approval. Use backward-compatible migrations for overlapping app versions.
 
+Implemented (T005, ADR-014): lint/types, unit + integration tests with an 80% coverage gate, dependency audit and workflow lint, image build with Compose smoke test. Not yet implemented: image publish/scan/attestation and migration compatibility checks (T063), staging/production deploy with GitHub Environments (T064), branch protection (T067).
+
 ## Operations
 - Structured JSON logs with correlation IDs; redact secrets and payloads.
 - Prometheus metrics: received events, attempts, successes/failures, delivery duration, pending/dead events, pending outbox, active workers, expired leases.

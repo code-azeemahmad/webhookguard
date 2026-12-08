@@ -1,0 +1,33 @@
+# Local equivalents of the CI jobs (.github/workflows/ci.yml).
+.PHONY: help sync lint format typecheck test test-unit smoke check
+
+BACKEND := backend
+UV := cd $(BACKEND) && uv run --locked
+
+help: ## List targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+
+sync: ## Install locked backend dependencies
+	cd $(BACKEND) && uv sync --locked
+
+lint: ## Ruff format check + lint
+	$(UV) ruff format --check .
+	$(UV) ruff check .
+
+format: ## Apply Ruff formatting and safe fixes
+	$(UV) ruff format .
+	$(UV) ruff check --fix .
+
+typecheck: ## Mypy (strict)
+	$(UV) mypy
+
+test-unit: ## Tests that need no Docker
+	$(UV) pytest -m "not integration" -q
+
+test: ## All tests with coverage (Docker or TEST_DATABASE_URL/TEST_REDIS_URL)
+	$(UV) pytest -q --cov --cov-report=term-missing
+
+smoke: ## Build image, start isolated Compose stack, run security checks
+	scripts/compose-smoke.sh
+
+check: lint typecheck test ## Everything CI runs before the smoke job

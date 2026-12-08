@@ -2,6 +2,14 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — CI baseline (T005)
+### Added
+- GitHub Actions CI: lint/format/types, unit + integration tests on PostgreSQL/Redis with an 80% coverage gate, dependency audit (pip-audit) and workflow lint (zizmor), Docker image + Compose smoke test.
+- Dependabot for actions, uv, Dockerfile, and Compose images; root `Makefile` mirroring CI.
+
+### Security
+- Actions pinned by SHA; images pinned by digest; locked dependencies enforced; read-only token; cache writes only from trusted runs. ADR-014.
+
 ## 2026-12-08 — Local stack (T004)
 ### Added
 - Backend Docker image (multi-stage uv build, non-root), Docker Compose stack (PostgreSQL, Redis, one-shot migrations, API, Nginx), `.env.example`, `scripts/compose-smoke.sh`.

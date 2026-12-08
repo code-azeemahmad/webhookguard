@@ -7,7 +7,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T002 Initialize backend project, settings, logging, liveness `/health`. `done` (`/health/ready` moved to T003)
 - [x] T003 Configure PostgreSQL, SQLAlchemy (async API + sync worker engines, ADR-010), Alembic, migrations, `/health/ready`. `done` (ADR-012)
 - [x] T004 Add Docker Compose, Nginx development routing, `.env.example`, Redis readiness check, internal-only readiness, one-shot migrations with separate DB roles. `done` (ADR-013; `scripts/compose-smoke.sh`)
-- [ ] T005 Configure Ruff, Mypy, Pytest, CI baseline.
+- [x] T005 Configure Ruff, Mypy, Pytest, CI baseline. `done` (ADR-014; `.github/workflows/ci.yml`, `Makefile`)
 - [ ] T006 Allow `uv run pytest|ruff|mypy` and `uv sync` in `.claude/settings.json`; fix README "Fastapi" casing.
 
 ## Identity and endpoints
@@ -55,10 +55,12 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T060 Add Prometheus metrics, Grafana dashboards, alerts.
 - [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production.
 - [ ] T062 Add k6 load tests and establish baseline.
-- [ ] T063 Add CI Docker build and staging smoke tests.
+- [ ] T063 Add CI Docker build and staging smoke tests. Publish to GHCR by digest on `main` only (`packages: write` scoped to that job); Trivy/Grype scan with fail threshold; SBOM + provenance attestation (`id-token`/`attestations: write` scoped); migration backward-compatibility and upgrade-from-previous-head tests; consider authenticated/mirrored image pulls if Docker Hub rate limits bite.
 - [ ] T064 Configure production deployment, TLS, private networks. File-based secrets (`*_FILE`), images pinned by digest, readiness on an internal-only port, `real_ip` handling if a load balancer fronts Nginx, migration/app roles via secret store.
 - [ ] T065 Configure encrypted backups, restore drill, retention.
 - [ ] T066 Verify end-to-end Definition of Done.
+- [ ] T067 Enable branch protection on `main` requiring `lint`, `test`, `security`, `smoke` checks (repository settings; needs owner action).
+- [ ] T068 Decide whether to pin the exact Python patch version (CI uses uv-selected 3.12.x; image uses `python:3.12-slim` digest, currently 3.12.16).
 
 ## Task execution rule
 Before marking a task done, record implementation references, tests run, and any follow-up work in `progress.md`. Split tasks that exceed a focused reviewable change.

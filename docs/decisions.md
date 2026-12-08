@@ -74,6 +74,14 @@
 - **Constraint for T024/T025/T031/T040:** workers that make outbound requests must not sit on `backend` and an unrestricted egress network simultaneously. Route delivery traffic through an egress proxy on its own network, and include Docker subnets and `127.0.0.11` in the private-range denylist.  
 **Reason:** T004 implementation and security review (2026-12-08).
 
+### ADR-014: CI baseline and supply-chain policy
+**Decision:**
+- GitHub Actions (`.github/workflows/ci.yml`): `lint` (Ruff format/lint, mypy strict), `test` (unit, then integration against PostgreSQL/Redis service containers; combined coverage gate 80%), `security` (pip-audit on the exported lock, zizmor workflow lint), then `smoke` (image build + `scripts/compose-smoke.sh`). `make check` / `make smoke` run the same steps locally.
+- Default token `contents: read`; `persist-credentials: false`; only `pull_request`/`push` triggers (never `pull_request_target`/`workflow_run`); GitHub-hosted runners only. The uv cache is written only by trusted `push` runs.
+- Actions are pinned by full commit SHA; uv, pip-audit, and zizmor by exact version; all container images (Dockerfile bases, Compose, CI services) by digest. `uv.lock` is enforced (`UV_LOCKED=1`).
+- Dependabot covers actions, uv, Dockerfile, and Compose images with a 7-day cooldown (14 for majors); majors arrive as individual PRs. CI service images are updated manually alongside Compose.  
+**Reason:** T005 implementation and security review (2026-12-08).
+
 ## Decisions requiring confirmation
 - Session/JWT/cookie model and CSRF strategy.
 - Multi-tenant identity model: individual users only for MVP or organization/workspace abstraction from day one.

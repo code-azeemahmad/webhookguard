@@ -5,6 +5,7 @@
 #   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
 # The API has no internet egress. Workers needing egress (T031) get a separate egress path.
 # Usage: cp .env.example .env && docker compose up --build --wait
+# Third-party images are pinned by digest; Dependabot (docker-compose ecosystem) updates them.
 name: webhookguard
 
 x-hardening: &hardening
@@ -36,7 +37,7 @@ x-backend-env: &backend-env
 services:
   postgres:
     <<: *hardening
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:5f667e716d3899b935aa34bea216fafc64aab6aa26636dae2db76881b526e614
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?}
       POSTGRES_USER: ${POSTGRES_USER:?}
@@ -58,7 +59,7 @@ services:
 
   redis:
     <<: *hardening
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
     # Password goes into a tmpfs config file, never onto the command line.
@@ -114,7 +115,7 @@ services:
   nginx:
     <<: *app-hardening
     # Unprivileged image: runs as uid 101, no root master process.
-    image: nginxinc/nginx-unprivileged:1.28-alpine
+    image: nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
     environment:
       MAX_REQUEST_SIZE: ${MAX_REQUEST_SIZE:-1048576}
       WG_SERVER_NAMES: ${WG_SERVER_NAMES:-localhost 127.0.0.1}
