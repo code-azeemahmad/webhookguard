@@ -16,7 +16,9 @@ Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on priva
 
 ## Configuration
 Provide `.env.example` with names, never real secrets:
-`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `ENCRYPTION_KEY`, token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`.
+`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `ENCRYPTION_KEY`, token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`.
+
+Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`. Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
 
 Use a managed secret store or secure environment injection in production. Rotate credentials and encryption keys deliberately.
 

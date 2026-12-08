@@ -5,13 +5,13 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 ## Foundation
 - [x] T001 Inspect repository baseline and reconcile target structure. `done` — see `docs/reconnaissance.md`.
 - [x] T002 Initialize backend project, settings, logging, liveness `/health`. `done` (`/health/ready` moved to T003)
-- [ ] T003 Configure PostgreSQL, SQLAlchemy (async API + sync worker engines, ADR-010), Alembic, migrations, `/health/ready`. Create engines with `hide_parameters=True` (SQL params must not reach exception text/logs).
-- [ ] T004 Add Docker Compose, Nginx development routing, `.env.example`.
+- [x] T003 Configure PostgreSQL, SQLAlchemy (async API + sync worker engines, ADR-010), Alembic, migrations, `/health/ready`. `done` (ADR-012)
+- [ ] T004 Add Docker Compose, Nginx development routing, `.env.example`. Add Redis readiness check; restrict `/health/ready` to internal callers at Nginx; run migrations as a one-shot job with a separate DB role.
 - [ ] T005 Configure Ruff, Mypy, Pytest, CI baseline.
 - [ ] T006 Allow `uv run pytest|ruff|mypy` and `uv sync` in `.claude/settings.json`; fix README "Fastapi" casing.
 
 ## Identity and endpoints
-- [ ] T010 Implement users, password hashing, authentication/session lifecycle.
+- [ ] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults.
 - [ ] T011 Implement API key generation, hashing, listing, revocation.
 - [ ] T012 Add tenant-scoped repository/service patterns and isolation tests.
 - [ ] T013 Implement endpoint model, capture token generation/hash lookup.

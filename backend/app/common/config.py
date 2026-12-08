@@ -11,6 +11,12 @@ DEFAULT_MAX_REQUEST_SIZE = 1_048_576  # 1 MiB starting value; see assumptions #9
 DEFAULT_RETRY_LIMIT = 8  # provisional default; per-endpoint override arrives in T013
 DEFAULT_DELIVERY_TIMEOUT_SECONDS = 10.0
 MIN_SECRET_KEY_LENGTH = 32
+DEFAULT_DB_POOL_SIZE = 5
+DEFAULT_DB_MAX_OVERFLOW = 5
+DEFAULT_DB_POOL_TIMEOUT_SECONDS = 10.0
+DEFAULT_DB_CONNECT_TIMEOUT_SECONDS = 5.0
+DEFAULT_DB_STATEMENT_TIMEOUT_MS = 30_000
+DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000
 
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -42,6 +48,17 @@ class Settings(BaseSettings):
     max_request_size: int = Field(default=DEFAULT_MAX_REQUEST_SIZE, gt=0)
     default_retry_limit: int = Field(default=DEFAULT_RETRY_LIMIT, gt=0)
     default_delivery_timeout: float = Field(default=DEFAULT_DELIVERY_TIMEOUT_SECONDS, gt=0)
+
+    # Bounded per-process pool (architecture.md: "Use bounded DB pools").
+    db_pool_size: int = Field(default=DEFAULT_DB_POOL_SIZE, gt=0)
+    db_max_overflow: int = Field(default=DEFAULT_DB_MAX_OVERFLOW, ge=0)
+    db_pool_timeout: float = Field(default=DEFAULT_DB_POOL_TIMEOUT_SECONDS, gt=0)
+    db_connect_timeout: float = Field(default=DEFAULT_DB_CONNECT_TIMEOUT_SECONDS, gt=0)
+    # Server-side guards so a stuck statement/transaction cannot hold row locks indefinitely.
+    db_statement_timeout_ms: int = Field(default=DEFAULT_DB_STATEMENT_TIMEOUT_MS, ge=0)
+    db_idle_in_transaction_timeout_ms: int = Field(
+        default=DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS, ge=0
+    )
 
     @property
     def is_production(self) -> bool:

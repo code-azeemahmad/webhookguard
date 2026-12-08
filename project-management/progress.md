@@ -5,7 +5,7 @@
 - Milestone 1 started: backend skeleton (T002) implemented with tests.
 
 ## Current milestone
-**Milestone 1 — Backend foundation** (T002 done; next T003).
+**Milestone 1 — Backend foundation** (T001–T003 done; next T004).
 
 ## Session log
 | Date | Work | Verification |
@@ -15,11 +15,18 @@
 | 2026-12-08 | **T002** backend skeleton: `backend/pyproject.toml` + `uv.lock`; `app/main.py` factory; `app/common/{config,logging,errors,envelope}.py`; `GET /health`; empty `/api/v1` router; root `.gitignore`. No migrations or API contract changes beyond `/health`. | `uv run ruff format --check .`, `ruff check .`, `mypy` (strict) clean; `pytest --cov`: 38 passed, 98% coverage; uvicorn smoke test `/health` → 200 envelope |
 | 2026-12-08 | **T002 review fixes** (code-reviewer: 3 HIGH, 6 MEDIUM, 6 LOW). Fixed: settings errors leaked raw env values (`hide_input_in_errors`); redaction missed Starlette `Headers`, raw ASGI header pairs, pydantic models and secret-like keys (now substring match on normalized keys); 500 path re-raised to uvicorn → duplicate unredacted traceback (now `UnhandledErrorMiddleware`); uvicorn loggers bypassed JSON formatter and access log would record capture tokens (rerouted / disabled); 500 log used concrete path (now route template); `create_app` replaced root handlers (moved to `app/asgi.py`); `APP_ENV` defaulted to dev (now required); blank secrets accepted; error codes depended on `HTTPStatus` names; log extras could spoof core fields; non-standard status crashed handler. Deferred with tracking: exception-message redaction (T003/T061), correlation middleware ordering (T061). ADR-011 added. | ruff/format/mypy clean; `pytest --cov`: 69 passed, 95% coverage; `uvicorn app.asgi:app --no-access-log` smoke: `/health` 200, uvicorn logs emitted as JSON; startup without `APP_ENV` fails; production startup with partial secrets fails without printing values |
 
+| 2026-12-08 | **T003** database foundation: `app/db/{base,engine,session,health}.py`, `app/models/` registry, lifespan-managed async engine, `GET /health/ready` (DB check, 503 `NOT_READY`), Alembic (`alembic.ini`, `migrations/env.py`, `migrations/locking.py`, empty baseline `0001`). Found during implementation: PostgreSQL echoes rejected values in error text despite `hide_parameters` → log formatter now withholds exception messages outside dev/test. | ruff/mypy clean; 97 tests pass against real PostgreSQL 16 (testcontainers) |
+| 2026-12-08 | **T003 review fixes** (code-reviewer: 2 HIGH, 5 MEDIUM, 8 LOW). Fixed: tests read ambient env (autouse isolation + `get_settings.cache_clear`); migration tests downgraded the shared DB (now throwaway per-test DB; `TEST_DATABASE_URL` must be a `*_test` DB); transaction convention conflicted with autobegin (documented commit-explicitly rule + test); no migration lock (advisory lock + `lock_timeout`); `sslmode` broke asyncpg (translated to `ssl`); missing connect/statement/idle-in-transaction timeouts; migrations required all app secrets (`MIGRATION_DATABASE_URL`, no secret validation); offline mode received the password; dead ini logging; readiness 500 without lifespan; async error-log coverage. Deferred: readiness ingress restriction (T004), schema-at-head fixture and server-default comparison (T010). | ruff/mypy clean; `pytest --cov`: 117 passed, 97% coverage; suite also passes with `DATABASE_URL`/`APP_ENV=production` exported; `pytest -m "not integration"`: 103 passed without Docker; `alembic upgrade head --sql` emits JSON logs and no credentials |
+
 ### T002 notes
 - Security: secrets (`DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`) are `SecretStr`; staging/production fail fast if missing or `SECRET_KEY` < 32 chars; validation errors never echo input; 500s return a generic message; OpenAPI/docs disabled in production; log formatter redacts Authorization/Cookie/Set-Cookie/X-API-Key/Proxy-Authorization.
 - Provisional default: `DEFAULT_RETRY_LIMIT=8` (no value specified in docs; revisit in T013/T033).
 - Run locally: `cd backend && APP_ENV=dev uv run uvicorn app.asgi:app --no-access-log`.
-- Next: T003 (SQLAlchemy async+sync engines, Alembic, `/health/ready`).
+- Next: T004 (Compose with PostgreSQL/Redis, Nginx, `.env.example`).
+
+### T003 notes
+- Integration tests: `cd backend && uv run pytest` (needs Docker or `TEST_DATABASE_URL` naming a `*_test` DB); unit only: `uv run pytest -m "not integration"`.
+- Migrations: `MIGRATION_DATABASE_URL=... uv run alembic upgrade head`.
 
 ## Update protocol
 For each completed task, record:

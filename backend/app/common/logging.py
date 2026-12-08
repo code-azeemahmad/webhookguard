@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+import traceback
 from collections.abc import Mapping, Set
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -78,7 +79,40 @@ def redact(value: Any) -> Any:
     return value
 
 
+MAX_EXCEPTION_CHAIN = 10
+
+
+def _sqlstate(exc: BaseException) -> str | None:
+    """PostgreSQL SQLSTATE from a SQLAlchemy DBAPIError (psycopg or asyncpg), if any."""
+    original = getattr(exc, "orig", None)
+    for candidate in (original, getattr(original, "__cause__", None)):
+        code = getattr(candidate, "sqlstate", None)
+        if isinstance(code, str):
+            return code
+    return None
+
+
+def format_exception_without_messages(exc: BaseException) -> str:
+    """Traceback frames and exception types for the whole chain, with messages withheld.
+
+    Exception text can carry payload data or secrets (e.g. PostgreSQL echoes rejected values).
+    """
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(parts) < MAX_EXCEPTION_CHAIN:
+        seen.add(id(current))
+        frames = "".join(traceback.format_tb(current.__traceback__))
+        parts.append(f"{type(current).__qualname__}: <message withheld>\n{frames}")
+        current = current.__cause__ or current.__context__
+    return "\n-- caused by --\n".join(parts)
+
+
 class JsonFormatter(logging.Formatter):
+    def __init__(self, *, include_exception_messages: bool = False) -> None:
+        super().__init__()
+        self.include_exception_messages = include_exception_messages
+
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
@@ -92,22 +126,31 @@ class JsonFormatter(logging.Formatter):
         extras = redact({k: v for k, v in vars(record).items() if k not in _STANDARD_RECORD_ATTRS})
         # Extras may not overwrite core fields (prevents log spoofing).
         payload.update({k: v for k, v in extras.items() if k not in payload})
-        if record.exc_info and record.exc_info[0] is not None:
-            payload["exc_type"] = record.exc_info[0].__name__
-            payload["exc_info"] = self.formatException(record.exc_info)
+        if record.exc_info and record.exc_info[1] is not None:
+            exc = record.exc_info[1]
+            payload["exc_type"] = type(exc).__name__
+            sqlstate = _sqlstate(exc)
+            if sqlstate is not None:
+                payload["sqlstate"] = sqlstate
+            payload["exc_info"] = (
+                self.formatException(record.exc_info)
+                if self.include_exception_messages
+                else format_exception_without_messages(exc)
+            )
         return json.dumps(payload, default=str)
 
 
-def configure_logging(level: str = "INFO") -> None:
+def configure_logging(level: str = "INFO", *, include_exception_messages: bool = False) -> None:
     """Install the JSON handler on the root logger. Idempotent; keeps foreign handlers.
 
-    Call from the process entry point, not from the app factory.
+    Call from the process entry point, not from the app factory. Exception messages are
+    withheld unless explicitly enabled (local development and tests only).
     """
     root = logging.getLogger()
     for existing in [h for h in root.handlers if isinstance(h.formatter, JsonFormatter)]:
         root.removeHandler(existing)
     handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonFormatter())
+    handler.setFormatter(JsonFormatter(include_exception_messages=include_exception_messages))
     root.addHandler(handler)
     root.setLevel(level.upper())
 

@@ -2,6 +2,18 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — Database foundation (T003)
+### Added
+- Async (asyncpg) and sync (psycopg) SQLAlchemy engines, request-scoped session dependency, declarative base with constraint naming convention, model registry.
+- `GET /health/ready` (PostgreSQL check; 503 `NOT_READY` envelope).
+- Alembic with empty baseline revision, advisory-lock-serialized online migrations, credential-free offline mode.
+- Real-PostgreSQL integration tests via testcontainers (or `TEST_DATABASE_URL`).
+
+### Security
+- `hide_parameters` on all engines; log exception messages withheld outside dev/test because PostgreSQL error text can echo rejected values.
+- Connect, statement, and idle-in-transaction timeouts; migrations use a separate `MIGRATION_DATABASE_URL` without app secrets.
+- ADR-012.
+
 ## 2026-12-08 — Milestone 0 and backend skeleton
 ### Added
 - `docs/reconnaissance.md`: repository baseline, gap matrix, spec inconsistencies, blockers.

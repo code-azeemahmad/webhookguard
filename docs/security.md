@@ -50,7 +50,8 @@ Apply distributed rate limits and account quotas to login, registration, ingesti
 - Keep PostgreSQL and Redis private; expose only Nginx publicly.
 - Store secrets in environment/secret manager, never source control.
 - Encrypt backups; test restoration.
-- Use least-privilege service accounts and container permissions.
+- Use least-privilege service accounts and container permissions. Use a separate schema-owner database role for migrations (`MIGRATION_DATABASE_URL`) and a DML-only role for the application.
+- Restrict `/health/ready` to internal callers at the ingress (it uses a pooled DB connection).
 - Audit endpoint changes, pause/resume, replay, and key revocation.
 
 ## Security test matrix

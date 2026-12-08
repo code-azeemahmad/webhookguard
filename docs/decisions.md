@@ -52,6 +52,17 @@
 - `/health` lives outside `/api/v1` and uses the standard success envelope. OpenAPI docs are disabled only in production (available in staging for testing).  
 **Reason:** Findings from the T002 code review (2026-12-08).
 
+### ADR-012: Database access foundation and test infrastructure
+**Decision:**
+- Engines are created from `DATABASE_URL` via `app/db/engine.py`; any `postgres://`/`postgresql[+driver]://` URL is normalized to `postgresql+asyncpg` (API) or `postgresql+psycopg` (worker, Alembic). Engines use `hide_parameters=True`, `pool_pre_ping`, and bounded pools (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`).
+- PostgreSQL error text can echo rejected values even with `hide_parameters`, so logs withhold exception messages (types, frames, and `sqlstate` only) in staging/production; full messages only in dev/test.
+- `/health/ready` checks PostgreSQL now; the Redis check is added with the Redis client.
+- Engines set connect timeouts and server-side `statement_timeout` / `idle_in_transaction_session_timeout` (`DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`). A libpq `sslmode` in the URL is translated to asyncpg's `ssl` argument.
+- Request sessions autobegin; services `commit()` explicitly before returning; never `session.begin()` on the request session and never commit in dependency teardown (see `database.md`).
+- Alembic reads only `MIGRATION_DATABASE_URL` (fallback `DATABASE_URL`), without the app's deployed-secret validation, so the DDL role can differ from the app's DML role. Online migrations take a transaction-scoped advisory lock with `lock_timeout` (`MIGRATION_LOCK_TIMEOUT`, default 5s). Offline (`--sql`) mode never receives credentials. All models are registered via `app/models/__init__.py`; a constraint naming convention is mandatory.
+- Integration tests use real PostgreSQL: `TEST_DATABASE_URL` when set (CI), otherwise `testcontainers` (dev dependency) with `postgres:16-alpine`. `TEST_DATABASE_URL` must name a `test`/`*_test` database. Schema-changing tests run in a throwaway database. Tests clear all settings env vars. Non-Docker runs use `pytest -m "not integration"`.  
+**Reason:** T003 implementation and review (2026-12-08); testing.md requires real PostgreSQL for transaction/concurrency coverage.
+
 ## Decisions requiring confirmation
 - Session/JWT/cookie model and CSRF strategy.
 - Multi-tenant identity model: individual users only for MVP or organization/workspace abstraction from day one.

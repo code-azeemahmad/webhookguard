@@ -87,7 +87,7 @@ def test_formatter_includes_exception_info() -> None:
 
         record = logging.LogRecord("wg", logging.ERROR, __file__, 1, "failed", None, sys.exc_info())
 
-    payload = json.loads(JsonFormatter().format(record))
+    payload = json.loads(JsonFormatter(include_exception_messages=True).format(record))
 
     assert payload["exc_type"] == "ValueError"
     assert "boom" in payload["exc_info"]
@@ -164,5 +164,50 @@ def test_configure_logging_is_idempotent_and_preserves_foreign_handlers() -> Non
         assert logging.getLogger("uvicorn.access").disabled is True
     finally:
         root.removeHandler(foreign)
+        for handler in [h for h in root.handlers if isinstance(h.formatter, JsonFormatter)]:
+            root.removeHandler(handler)
+
+
+def _record_for(exc: BaseException) -> logging.LogRecord:
+    return logging.LogRecord(
+        "wg", logging.ERROR, __file__, 1, "failed", None, (type(exc), exc, exc.__traceback__)
+    )
+
+
+# Built at runtime so traceback source lines (which are code, not data) don't contain them.
+INNER_SECRET = "-".join(["inner", "secret"])
+OUTER_SECRET = "-".join(["outer", "secret"])
+
+
+def _raise_chained() -> None:
+    try:
+        raise KeyError(INNER_SECRET)
+    except KeyError as inner:
+        raise RuntimeError(OUTER_SECRET) from inner
+
+
+def test_exception_messages_withheld_by_default_but_frames_and_types_kept() -> None:
+    try:
+        _raise_chained()
+    except RuntimeError as exc:
+        record = _record_for(exc)
+
+    line = JsonFormatter().format(record)
+    payload = json.loads(line)
+
+    assert INNER_SECRET not in line
+    assert OUTER_SECRET not in line
+    assert payload["exc_type"] == "RuntimeError"
+    assert "KeyError" in payload["exc_info"]
+    assert "_raise_chained" in payload["exc_info"]
+
+
+def test_configure_logging_can_include_exception_messages() -> None:
+    root = logging.getLogger()
+    try:
+        configure_logging("INFO", include_exception_messages=True)
+        ours = [h for h in root.handlers if isinstance(h.formatter, JsonFormatter)]
+        assert ours[0].formatter.include_exception_messages is True  # type: ignore[union-attr]
+    finally:
         for handler in [h for h in root.handlers if isinstance(h.formatter, JsonFormatter)]:
             root.removeHandler(handler)
