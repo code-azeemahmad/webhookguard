@@ -1,0 +1,62 @@
+# Architecture — WebhookGuard
+
+## Architectural style
+Use a modular monolith with independently runnable processes: FastAPI API, Celery worker, scheduler/sweeper, and outbox dispatcher. They share PostgreSQL. Redis transports task notifications and may support rate limiting/cache, but is never authoritative for event state.
+
+## Logical flow
+```mermaid
+flowchart TD
+  P[Webhook provider] --> N[Nginx]
+  N --> A[FastAPI ingestion]
+  A --> V[Validate token, limits, signature, dedupe]
+  V --> T[(PostgreSQL transaction)]
+  T --> E[Event + Outbox]
+  A -->|2xx after commit| P
+  E --> D[Outbox dispatcher]
+  D --> R[(Redis broker)]
+  R --> W[Celery worker]
+  W --> C[Atomic claim + lease]
+  C --> S[Delivery service]
+  S --> X[SSRF-safe outbound HTTP client]
+  X --> U[Customer destination]
+  S --> T
+  Q[Sweeper / scheduler] --> T
+```
+
+## Process responsibilities
+- API: authentication, tenant-scoped CRUD, ingestion, event queries, replay requests, health endpoints.
+- Worker: claim delivery work, load payload from PostgreSQL, validate destination at connection time, send request, persist attempt and state.
+- Dispatcher: publish pending outbox identifiers; mark publication state safely, tolerate duplicate publication.
+- Sweeper: discover due events, pending outbox records, and expired leases; re-enqueue/recover through the same atomic claim path.
+- Frontend: dashboard and management UI; backend remains authoritative for permissions and filtering.
+
+## Module boundaries
+- `auth`: users, sessions/tokens, API keys.
+- `endpoints`: endpoint lifecycle and capture token.
+- `ingestion`: raw request capture, signature verification, dedupe, durable commit.
+- `events`: event queries, status transitions, replay generations.
+- `delivery`: claims, HTTP forwarding, outcome persistence.
+- `retries`: retry classification and schedule calculation.
+- `analytics`: aggregate queries.
+- `security`: authentication, encryption, SSRF, redaction, signature adapters.
+- `workers`: Celery app, tasks, outbox dispatcher, sweeper.
+
+Business rules belong in services, data access in repositories, and transport concerns in routers/tasks.
+
+## Reliability invariants
+1. Event and outbox record are committed in one PostgreSQL transaction.
+2. Queue messages contain IDs, not payloads.
+3. Every delivery generation has atomic claim semantics and unique attempt numbering.
+4. PostgreSQL owns next-attempt scheduling.
+5. Delivery is at-least-once; a crash after remote success but before local commit can cause duplicate delivery.
+6. The stable event ID is forwarded to enable receiver-side idempotency.
+7. Worker and sweeper use the same claim mechanism; neither may bypass it.
+
+## Data flow and state
+Proposed event states: `pending`, `processing`, `retry_scheduled`, `delivered`, `dead`, with explicit transition validation. Replay should create a delivery generation or replay entity rather than erase historical attempts. Endpoint pause behavior for already queued/in-flight work requires a product decision.
+
+## Deployment topology
+Nginx is the only internet-facing entry point. Frontend and API are upstreams. PostgreSQL and Redis stay on private networks. API, worker, scheduler, dispatcher, Prometheus, and Grafana are separate Compose services as operationally required.
+
+## Scaling
+Scale API replicas independently from workers. Scale worker concurrency based on destination latency and database capacity. Use bounded DB pools, Celery prefetch limits, queue separation only when workload isolation justifies it. Do not introduce microservices or Kubernetes without measured need.

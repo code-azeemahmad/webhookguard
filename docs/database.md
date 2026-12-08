@@ -1,0 +1,51 @@
+# Database Design
+
+PostgreSQL is the source of truth. Use SQLAlchemy 2.x models, Alembic migrations, foreign keys, check constraints, and transaction boundaries.
+
+## Entities
+
+### users
+`id UUID PK`, `email VARCHAR UNIQUE NOT NULL`, `password_hash VARCHAR NOT NULL`, `is_active BOOLEAN`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
+
+### api_keys
+`id UUID PK`, `user_id UUID FK`, `name VARCHAR`, `key_prefix VARCHAR`, `key_hash VARCHAR UNIQUE`, `last_used_at TIMESTAMPTZ NULL`, `revoked_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ`. Never store plaintext keys.
+
+### webhook_endpoints
+`id UUID PK`, `user_id UUID FK`, `name VARCHAR`, `public_token_hash VARCHAR UNIQUE`, `destination_url TEXT`, `is_active BOOLEAN`, `paused_at TIMESTAMPTZ NULL`, `max_attempts INTEGER`, `timeout_seconds INTEGER`, `signing_secret_encrypted BYTEA NULL`, `created_at`, `updated_at`. Capture token is high-entropy; only hash stored. Destination URL may itself contain credentials and must be treated as secret-bearing data.
+
+### webhook_events
+`id UUID PK`, `endpoint_id UUID FK`, `provider_event_id VARCHAR NULL`, `dedupe_key VARCHAR`, `method VARCHAR`, `path TEXT`, `query_params JSONB`, `headers JSONB`, `body BYTEA`, `content_type VARCHAR NULL`, `status VARCHAR`, `attempt_count INTEGER`, `next_attempt_at TIMESTAMPTZ NULL`, `processing_started_at TIMESTAMPTZ NULL`, `lease_expires_at TIMESTAMPTZ NULL`, `last_error TEXT NULL`, `received_at TIMESTAMPTZ`, `delivered_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ`. Exact body bytes must be retained. Consider payload encryption and retention controls.
+
+### delivery_attempts
+`id UUID PK`, `event_id UUID FK`, `generation INTEGER`, `attempt_number INTEGER`, `status VARCHAR`, `http_status_code INTEGER NULL`, `duration_ms INTEGER NULL`, `response_headers JSONB NULL`, `response_body_excerpt TEXT NULL`, `error_type VARCHAR NULL`, `error_message TEXT NULL`, `started_at TIMESTAMPTZ`, `completed_at TIMESTAMPTZ NULL`. Unique `(event_id, generation, attempt_number)`.
+
+### outbox_records
+`id UUID PK`, `event_id UUID FK`, `task_type VARCHAR`, `status VARCHAR`, `created_at TIMESTAMPTZ`, `published_at TIMESTAMPTZ NULL`. Event and outbox inserted in one transaction. Add claim/lease fields if dispatcher concurrency requires them.
+
+### audit_logs
+`id UUID PK`, `user_id UUID FK`, `action VARCHAR`, `resource_type VARCHAR`, `resource_id UUID`, `metadata JSONB`, `created_at TIMESTAMPTZ`.
+
+## Relationships
+- User 1:N API keys and endpoints.
+- Endpoint 1:N events.
+- Event 1:N delivery attempts.
+- Event 1:N outbox records (or a more explicit scheduling/outbox model).
+- User 1:N audit logs.
+
+## Constraints and indexes
+- Unique `(endpoint_id, dedupe_key)` on events.
+- Unique `(event_id, generation, attempt_number)` on attempts.
+- Check constraints for allowed statuses, positive retry/timeout values, and nonnegative attempt counts.
+- Index `(endpoint_id, received_at DESC)`.
+- Index `(status, next_attempt_at)` for due work.
+- Index `(status, lease_expires_at)` for lease recovery.
+- Partial index on pending outbox records by creation time.
+- Index attempts by `(event_id, generation, attempt_number)`.
+
+## Important design clarifications
+- Add `generation` (or a separate delivery/replay table) so manual replay never overwrites history.
+- Define how provider event IDs are scoped and normalized.
+- Avoid storing raw headers as unfiltered JSON if they can contain secrets; preserve securely and expose only redacted views.
+- Define payload/attempt retention and deletion behavior.
+- Ensure every tenant query joins through endpoint ownership or uses a verified tenant-scoped repository method.
+- Use `SELECT ... FOR UPDATE SKIP LOCKED` or an equivalent atomic update/claim query; include status, due time, endpoint status, generation, and lease semantics.

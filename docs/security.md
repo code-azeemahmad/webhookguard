@@ -1,0 +1,57 @@
+# Security Requirements and Threat Model
+
+Security is a core delivery-engine requirement, not a final hardening task.
+
+## Assets
+Customer payloads, authorization headers, capture tokens, API keys, passwords, signing secrets, destination URLs, session tokens, database records, and infrastructure credentials.
+
+## Threats and controls
+
+### Authentication and credentials
+- Hash passwords with Argon2id or a reviewed equivalent.
+- Generate high-entropy API/capture keys; store only cryptographic hashes.
+- Show API key/capture secret material only when created, where applicable.
+- Use secure, revocable access/refresh token handling; exact cookie/JWT strategy is an open decision.
+- Rate-limit registration/login and revoke sessions/keys.
+
+### Tenant isolation
+- Scope every query and mutation by authenticated tenant.
+- Never authorize based only on a client-supplied resource ID.
+- Add cross-tenant integration tests for every resource family.
+- Consider PostgreSQL row-level security as defense in depth only after design review.
+
+### SSRF and outbound networking
+- Permit only explicitly supported URL schemes (normally HTTPS; HTTP only if explicitly enabled).
+- Reject loopback, private, link-local, multicast, reserved, and metadata-service destinations for IPv4 and IPv6.
+- Resolve and validate all DNS answers; prevent DNS rebinding by pinning validated addresses at connection time or using a hardened egress proxy.
+- Revalidate on each new connection/delivery.
+- Do not automatically follow redirects. If redirects are supported, validate every hop and cap redirect count.
+- Enforce egress firewall rules, connection/read/write/pool timeouts, response-size limits, and connection-pool limits.
+- Do not rely on URL validation at endpoint creation alone.
+
+### Webhook signatures
+- Verify signatures against exact raw bytes.
+- Use constant-time comparisons.
+- Validate timestamps and tolerance where provider scheme supports them.
+- Implement provider-specific adapters; do not assume one header or algorithm works for every provider.
+- Reject invalid signatures according to endpoint/provider configuration.
+
+### Secrets and sensitive data
+- Encrypt endpoint signing secrets using authenticated encryption and a managed/rotatable key.
+- Redact `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and configured sensitive fields in UI/logs.
+- Treat destination URLs as potentially secret-bearing.
+- Preserve original request material securely only as required for replay; define retention and access policy.
+- Never log full payloads by default.
+
+### Abuse controls
+Apply distributed rate limits and account quotas to login, registration, ingestion, endpoint creation, and manual replay. Enforce request body/header limits at both Nginx and application levels.
+
+### Operations
+- Keep PostgreSQL and Redis private; expose only Nginx publicly.
+- Store secrets in environment/secret manager, never source control.
+- Encrypt backups; test restoration.
+- Use least-privilege service accounts and container permissions.
+- Audit endpoint changes, pause/resume, replay, and key revocation.
+
+## Security test matrix
+See `testing.md`. SSRF tests must include DNS rebinding, IPv6, redirect chains, and metadata addresses. Review outbound transport implementation before production.

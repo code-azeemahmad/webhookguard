@@ -1,0 +1,40 @@
+# Testing Strategy
+
+## Test layers
+- Unit: token generation/hash, signature verification, dedupe policy, retry schedule/jitter, header redaction, URL policy, outcome classification, state transitions.
+- Integration: FastAPI/PostgreSQL, transactions, Alembic, Redis/Celery, outbox dispatcher, delivery persistence, retry scheduling.
+- Security: auth, tenant isolation, invalid/expired keys, signature replay, SSRF, redirects, DNS rebinding, request limits, rate limits, secret redaction.
+- End-to-end: user registration → endpoint creation → provider request → durable event → delivery → attempt inspection → replay.
+- Load: k6 ingestion RPS/latency, concurrent delivery, worker throughput, DB pool, queue depth, retry backlog.
+
+## Critical failure-injection scenarios
+1. Destination unavailable.
+2. Destination timeout.
+3. Destination returns 500.
+4. Redis unavailable after event/outbox commit.
+5. Worker crashes after claim.
+6. Worker crashes after remote server processes request but before success is recorded.
+7. Duplicate Celery message.
+8. Duplicate inbound provider event.
+9. PostgreSQL interruption during transaction.
+10. Sweeper recovers expired lease.
+11. Two workers race to claim one generation.
+12. Outbox dispatcher publishes then crashes before marking published.
+
+## Required assertions
+- No 2xx acknowledgement before durable commit.
+- Duplicate inbound event does not create duplicate logical event under configured dedupe key.
+- A worker crash after remote processing may cause repeat delivery; document at-least-once behavior.
+- Every attempt number is unique within event generation.
+- Event transitions are valid and atomic.
+- Retry due time is stored in PostgreSQL.
+- Expired leases become eligible through the same claim mechanism.
+- No cross-tenant read, update, replay, or delete succeeds.
+- No prohibited network destination is reachable through outbound delivery.
+- Sensitive headers/secrets do not appear in logs or dashboard responses.
+
+## Test infrastructure
+Use real PostgreSQL and Redis containers for critical integration tests. SQLite and mocks may be used for isolated unit tests but are not substitutes for concurrency/transaction integration coverage.
+
+## Load scenarios
+The source plan suggests 100, 500, and 1,000 concurrent request scenarios plus sustained traffic and failure injection. These are test scenarios, not guaranteed throughput. Establish and record numeric SLOs after a baseline.
