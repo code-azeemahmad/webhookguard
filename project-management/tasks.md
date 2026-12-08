@@ -3,11 +3,12 @@
 Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_started`; update only after inspecting and verifying actual implementation.
 
 ## Foundation
-- [ ] T001 Inspect repository baseline and reconcile target structure.
-- [ ] T002 Initialize backend project, settings, logging, health endpoints.
-- [ ] T003 Configure PostgreSQL, SQLAlchemy, Alembic, migrations.
+- [x] T001 Inspect repository baseline and reconcile target structure. `done` — see `docs/reconnaissance.md`.
+- [x] T002 Initialize backend project, settings, logging, liveness `/health`. `done` (`/health/ready` moved to T003)
+- [ ] T003 Configure PostgreSQL, SQLAlchemy (async API + sync worker engines, ADR-010), Alembic, migrations, `/health/ready`. Create engines with `hide_parameters=True` (SQL params must not reach exception text/logs).
 - [ ] T004 Add Docker Compose, Nginx development routing, `.env.example`.
 - [ ] T005 Configure Ruff, Mypy, Pytest, CI baseline.
+- [ ] T006 Allow `uv run pytest|ruff|mypy` and `uv sync` in `.claude/settings.json`; fix README "Fastapi" casing.
 
 ## Identity and endpoints
 - [ ] T010 Implement users, password hashing, authentication/session lifecycle.
@@ -25,7 +26,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T025 Implement idempotent outbox dispatcher and recovery.
 
 ## Delivery and reliability
-- [ ] T030 Define event state machine, generation model, atomic claims.
+- [ ] T030 Define event state machine, generation model (add `webhook_events.current_generation`, see reconnaissance #1), atomic claims.
 - [ ] T031 Implement SSRF-safe outbound HTTP transport.
 - [ ] T032 Implement delivery attempt persistence and response bounds.
 - [ ] T033 Implement retry classification, exponential backoff, jitter, Retry-After.
@@ -52,7 +53,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Operations and release
 - [ ] T060 Add Prometheus metrics, Grafana dashboards, alerts.
-- [ ] T061 Add structured logs and correlation IDs.
+- [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production.
 - [ ] T062 Add k6 load tests and establish baseline.
 - [ ] T063 Add CI Docker build and staging smoke tests.
 - [ ] T064 Configure production deployment, TLS, private networks.

@@ -15,6 +15,8 @@
 - Use domain-specific exceptions mapped to stable API error codes.
 - Never hold a DB transaction open while making outbound network calls.
 - Avoid unbounded response reads; cap body excerpts.
+- Validator error messages must never include the rejected value (they are returned to clients).
+- Log route templates, not concrete paths (capture tokens live in paths).
 - Use async/sync execution consistently with the chosen FastAPI and Celery model.
 
 ## Frontend
