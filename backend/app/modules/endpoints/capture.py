@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.tenancy import TenantContext
 from app.modules.auth.models import User
 from app.modules.auth.tokens import generate_token, hash_token
-from app.modules.endpoints.models import WebhookEndpoint
+from app.modules.endpoints.models import DedupeStrategy, WebhookEndpoint
 
 CAPTURE_TOKEN_PREFIX = "wgc_"  # noqa: S105 - public format marker, not a secret
 CAPTURE_TOKEN_BYTES = 32  # 256 bits -> 43 base64url characters
@@ -51,6 +51,8 @@ class CaptureTarget:
     endpoint_id: uuid.UUID
     tenant: TenantContext
     paused: bool
+    dedupe_strategy: DedupeStrategy
+    dedupe_header: str | None
 
 
 class CaptureTokenLookup:
@@ -73,7 +75,13 @@ class CaptureTokenLookup:
         if not looks_like_capture_token(token):
             return None
         result = await self._session.execute(
-            select(WebhookEndpoint.id, WebhookEndpoint.user_id, WebhookEndpoint.paused_at)
+            select(
+                WebhookEndpoint.id,
+                WebhookEndpoint.user_id,
+                WebhookEndpoint.paused_at,
+                WebhookEndpoint.dedupe_strategy,
+                WebhookEndpoint.dedupe_header,
+            )
             .join(User, User.id == WebhookEndpoint.user_id)
             .where(
                 WebhookEndpoint.capture_token_hash == hash_token(token),
@@ -90,4 +98,6 @@ class CaptureTokenLookup:
             endpoint_id=row.id,
             tenant=TenantContext(tenant_id=row.user_id),
             paused=row.paused_at is not None,
+            dedupe_strategy=DedupeStrategy(row.dedupe_strategy),
+            dedupe_header=row.dedupe_header,
         )

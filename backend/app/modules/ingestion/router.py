@@ -8,7 +8,7 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from starlette.requests import ClientDisconnect
 
 from app.common.envelope import success
@@ -52,7 +52,11 @@ async def _capture(
 
 @router.post(CAPTURE_PATH_PREFIX + "{token}", status_code=HTTPStatus.ACCEPTED)
 async def capture_webhook(
-    token: str, request: Request, limits: CaptureLimitsDep, service: IngestionServiceDep
+    token: str,
+    request: Request,
+    response: Response,
+    limits: CaptureLimitsDep,
+    service: IngestionServiceDep,
 ) -> dict[str, Any]:
     received_at = service.clock()
     # Cheap format check first: malformed tokens never cost a body read or a query.
@@ -60,5 +64,8 @@ async def capture_webhook(
         raise capture_not_found()
     # Read and bound the whole request before the transaction begins.
     captured = await _capture(request, limits, received_at)
-    event_id = await service.ingest(token, captured)
-    return success({"event_id": str(event_id)})
+    result = await service.ingest(token, captured)
+    if result.duplicate:
+        # Already stored: 200 so the provider stops retrying (ADR-022).
+        response.status_code = HTTPStatus.OK
+    return success({"event_id": str(result.event_id), "duplicate": result.duplicate})

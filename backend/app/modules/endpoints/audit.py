@@ -19,6 +19,8 @@ class EndpointSettings:
     destination_url: str
     max_attempts: int
     timeout_seconds: int
+    dedupe_strategy: str
+    dedupe_header: str | None
 
     @classmethod
     def of(cls, endpoint: WebhookEndpoint) -> "EndpointSettings":
@@ -27,6 +29,8 @@ class EndpointSettings:
             destination_url=endpoint.destination_url,
             max_attempts=endpoint.max_attempts,
             timeout_seconds=endpoint.timeout_seconds,
+            dedupe_strategy=endpoint.dedupe_strategy,
+            dedupe_header=endpoint.dedupe_header,
         )
 
 
@@ -40,6 +44,8 @@ def created_details(settings: EndpointSettings) -> dict[str, Any]:
         "destination_host": destination_host(settings.destination_url),
         "max_attempts": settings.max_attempts,
         "timeout_seconds": settings.timeout_seconds,
+        "dedupe_strategy": settings.dedupe_strategy,
+        "dedupe_header": settings.dedupe_header,
     }
 
 

@@ -195,6 +195,27 @@ for dropped in authorization x-forwarded-for x-real-ip host x-wg-request-id; do
 done
 pass "capture through nginx: 202 after event + outbox commit; body, query, headers preserved/filtered"
 
+# --- Deduplication (T022): a redelivery gets 200 and the original event -------------------
+endpoint_id="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["id"])' \
+  <<<"$endpoint_response")" || fail "endpoint response has no id"
+patch_status="$(curl -s -o /dev/null -w '%{http_code}' -K - -X PATCH "$BASE/api/v1/endpoints/$endpoint_id" \
+  -H 'Content-Type: application/json' -d '{"dedupe_strategy":"github"}' \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"
+[ "$patch_status" = "200" ] || fail "enable GitHub dedupe returned $patch_status"
+first_delivery="$(curl -s -w ' %{http_code}' -X POST "$BASE/webhooks/in/$capture_token" \
+  -H 'X-GitHub-Delivery: smoke-delivery-1' -d '{"n":1}')"
+redelivery="$(curl -s -w ' %{http_code}' -X POST "$BASE/webhooks/in/$capture_token" \
+  -H 'X-GitHub-Delivery: smoke-delivery-1' -d '{"n":1}')"
+[ "${first_delivery##* }" = "202" ] || fail "first delivery returned ${first_delivery##* }"
+[ "${redelivery##* }" = "200" ] || fail "redelivery returned ${redelivery##* }, expected 200"
+contains "$redelivery" '"duplicate":true' || fail "redelivery not reported as duplicate"
+event_of() { python3 -c 'import json, sys; print(json.loads(sys.stdin.read().rsplit(" ", 1)[0])["data"]["event_id"])'; }
+[ "$(event_of <<<"$first_delivery")" = "$(event_of <<<"$redelivery")" ] \
+  || fail "redelivery must return the original event_id"
+[ "$(app_psql "SELECT count(*) FROM webhook_events WHERE dedupe_key = 'github:smoke-delivery-1'") $(app_psql 'SELECT count(*) FROM outbox')" = "1 2" ] \
+  || fail "redelivery must not store a second event or outbox record"
+pass "dedupe through nginx: redelivery answered 200 with the original event, nothing stored"
+
 # --- Process hardening -------------------------------------------------------------------
 [ "$(dc exec -T api id -u)" = "10001" ] || fail "api must run as uid 10001"
 [ "$(dc exec -T nginx id -u)" = "101" ] || fail "nginx must run as uid 101"
