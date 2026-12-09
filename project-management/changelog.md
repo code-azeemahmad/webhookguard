@@ -2,6 +2,50 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — CI baseline (T005)
+### Added
+- GitHub Actions CI: lint/format/types, unit + integration tests on PostgreSQL/Redis with an 80% coverage gate, dependency audit (pip-audit) and workflow lint (zizmor), Docker image + Compose smoke test.
+- Dependabot for actions, uv, Dockerfile, and Compose images; root `Makefile` mirroring CI.
+
+### Security
+- Actions pinned by SHA; images pinned by digest; locked dependencies enforced; read-only token; cache writes only from trusted runs. ADR-014.
+
+## 2026-12-08 — Local stack (T004)
+### Added
+- Backend Docker image (multi-stage uv build, non-root), Docker Compose stack (PostgreSQL, Redis, one-shot migrations, API, Nginx), `.env.example`, `scripts/compose-smoke.sh`.
+- Redis client and Redis readiness check; `/health/ready` reports database and Redis.
+
+### Security
+- Edge: only Nginx is published; forged forwarding/Host headers neutralized; capture tokens and query strings kept out of access and error logs; bodies never buffered to disk; readiness internal-only.
+- Separate schema-owner and DML-only database roles; app role cannot alter schema or migration state.
+- API has no internet egress; read-only, capability-dropped, non-root containers; Redis password never on a command line.
+- Staging/production reject placeholder (`change-me`) secrets. ADR-013.
+
+## 2026-12-08 — Database foundation (T003)
+### Added
+- Async (asyncpg) and sync (psycopg) SQLAlchemy engines, request-scoped session dependency, declarative base with constraint naming convention, model registry.
+- `GET /health/ready` (PostgreSQL check; 503 `NOT_READY` envelope).
+- Alembic with empty baseline revision, advisory-lock-serialized online migrations, credential-free offline mode.
+- Real-PostgreSQL integration tests via testcontainers (or `TEST_DATABASE_URL`).
+
+### Security
+- `hide_parameters` on all engines; log exception messages withheld outside dev/test because PostgreSQL error text can echo rejected values.
+- Connect, statement, and idle-in-transaction timeouts; migrations use a separate `MIGRATION_DATABASE_URL` without app secrets.
+- ADR-012.
+
+## 2026-12-08 — Milestone 0 and backend skeleton
+### Added
+- `docs/reconnaissance.md`: repository baseline, gap matrix, spec inconsistencies, blockers.
+- ADR-009 (uv + Python 3.12) and ADR-010 (async API, sync worker).
+- Backend project (`backend/`): FastAPI app factory, environment settings with fail-fast secret validation, JSON logging with header redaction, standard success/error envelopes, `GET /health`.
+- Root `.gitignore`.
+
+### Security
+- Error responses never include stack traces or echoed request input; API docs disabled in production.
+- Settings validation errors never print secret values; `APP_ENV` is required.
+- Log redaction covers header mappings, raw ASGI headers, and secret-like field names; uvicorn access log disabled pending redacting access log.
+- ADR-011: error-handling, logging, and health conventions.
+
 ## 2026-12-08 — Documentation baseline
 ### Added
 - Product, requirements, architecture, stack, database, API, security, design, roadmap, implementation, testing, deployment, decisions, assumptions, glossary, and folder structure documentation.

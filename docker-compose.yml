@@ -1,0 +1,156 @@
+# Local development stack (ADR-013). Only Nginx publishes a port.
+#   public  : Nginx's published port (normal bridge).
+#   proxy   : internal; Nginx -> API only. Nginx has a fixed address so the API trusts
+#             forwarding headers from exactly one hop.
+#   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
+# The API has no internet egress. Workers needing egress (T031) get a separate egress path.
+# Usage: cp .env.example .env && docker compose up --build --wait
+# Third-party images are pinned by digest; Dependabot (docker-compose ecosystem) updates them.
+name: webhookguard
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+
+x-app-hardening: &app-hardening
+  <<: *hardening
+  read_only: true
+  cap_drop: [ALL]
+  tmpfs: ["/tmp:size=16m"]
+
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV:-dev}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+  # Passwords are interpolated into URLs: they must be URL-safe (see .env.example).
+  DATABASE_URL: postgresql://${WG_APP_DB_USER:?}:${WG_APP_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+  MAX_REQUEST_SIZE: ${MAX_REQUEST_SIZE:-1048576}
+  DEFAULT_RETRY_LIMIT: ${DEFAULT_RETRY_LIMIT:-8}
+  DEFAULT_DELIVERY_TIMEOUT: ${DEFAULT_DELIVERY_TIMEOUT:-10}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+  DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-10}
+  DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
+  DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
+  DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-60000}
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:16-alpine@sha256:5f667e716d3899b935aa34bea216fafc64aab6aa26636dae2db76881b526e614
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      WG_OWNER_DB_USER: ${WG_OWNER_DB_USER:?}
+      WG_OWNER_DB_PASSWORD: ${WG_OWNER_DB_PASSWORD:?}
+      WG_APP_DB_USER: ${WG_APP_DB_USER:?}
+      WG_APP_DB_PASSWORD: ${WG_APP_DB_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+    restart: unless-stopped
+
+  redis:
+    <<: *hardening
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    # Password goes into a tmpfs config file, never onto the command line.
+    # Broker/cache only (ADR-002): no persistence; never evict broker keys.
+    command:
+      - sh
+      - -c
+      - >-
+        umask 077 &&
+        printf 'requirepass %s\nsave ""\nappendonly no\nmaxmemory-policy noeviction\n'
+        "$$REDIS_PASSWORD" > /tmp/redis.conf &&
+        exec redis-server /tmp/redis.conf
+    read_only: true
+    tmpfs: ["/tmp:size=1m", "/data:size=64m"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+    restart: unless-stopped
+
+  migrate:
+    <<: *app-hardening
+    build: ./backend
+    image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://${WG_OWNER_DB_USER:?}:${WG_OWNER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+      MIGRATION_APP_ROLE: ${WG_APP_DB_USER:?}
+      MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-5s}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [backend]
+    restart: "no"
+
+  api:
+    <<: *app-hardening
+    image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
+    environment:
+      <<: *backend-env
+      # Trust X-Forwarded-* only from Nginx's fixed proxy-network address (never "*").
+      FORWARDED_ALLOW_IPS: ${WG_NGINX_PROXY_IP:-10.243.0.10}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks: [backend, proxy]
+    restart: unless-stopped
+
+  nginx:
+    <<: *app-hardening
+    # Unprivileged image: runs as uid 101, no root master process.
+    image: nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8
+    environment:
+      MAX_REQUEST_SIZE: ${MAX_REQUEST_SIZE:-1048576}
+      WG_SERVER_NAMES: ${WG_SERVER_NAMES:-localhost 127.0.0.1}
+      NGINX_ENVSUBST_FILTER: "^(MAX_REQUEST_SIZE|WG_SERVER_NAMES)$$"
+      NGINX_ENVSUBST_OUTPUT_DIR: /tmp
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/nginx/proxy_headers.conf:/etc/nginx/wg_proxy_headers.conf:ro
+      - ./infrastructure/nginx/templates:/etc/nginx/templates:ro
+    tmpfs: ["/tmp:size=16m,uid=101,gid=101"]
+    ports:
+      - "${NGINX_HTTP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      public: {}
+      proxy:
+        ipv4_address: ${WG_NGINX_PROXY_IP:-10.243.0.10}
+    restart: unless-stopped
+
+networks:
+  public: {}
+  proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${WG_PROXY_SUBNET:-10.243.0.0/24}
+  backend:
+    internal: true
+
+volumes:
+  postgres-data:

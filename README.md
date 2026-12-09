@@ -17,6 +17,22 @@ WebhookGuard is a multi-tenant webhook reliability SaaS that durably captures in
 - Frontend: Next.js, React, TypeScript, Tailwind CSS, shadcn/ui, TanStack Query, React Hook Form, Zod, Recharts
 - Operations: Docker, Docker Compose, Nginx, GitHub Actions, Prometheus, Grafana, k6
 
+## Local development
+
+```bash
+# Backend tests (integration tests need Docker or TEST_DATABASE_URL / TEST_REDIS_URL)
+cd backend && uv sync && uv run pytest
+uv run pytest -m "not integration"     # no Docker required
+
+# Full stack: PostgreSQL, Redis, migrations, API, Nginx on http://localhost:8080
+cp .env.example .env                   # then replace every change-me value
+docker compose up --build --wait
+curl http://localhost:8080/health
+
+# End-to-end smoke test (isolated project, random secrets, torn down afterwards)
+scripts/compose-smoke.sh
+```
+
 ## Repository status
 
 This documentation package was generated from the supplied implementation plan. No source-code repository was supplied for inspection, so this is a project specification and bootstrap structure, not a claim that application code exists.

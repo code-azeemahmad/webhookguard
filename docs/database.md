@@ -42,6 +42,14 @@ PostgreSQL is the source of truth. Use SQLAlchemy 2.x models, Alembic migrations
 - Partial index on pending outbox records by creation time.
 - Index attempts by `(event_id, generation, attempt_number)`.
 
+## Sessions and transactions (implemented, T003)
+- API code gets a request-scoped `AsyncSession` from `app.db.session.get_db_session`. The session autobegins; dependencies (e.g. current user) may query it before the service runs.
+- Services call `await session.commit()` explicitly before returning. Use `session.begin_nested()` for sub-units; never call `session.begin()` on the request session.
+- Never commit in dependency teardown: it can run after the response is sent, which would acknowledge ingestion before commit. Teardown only closes the session (uncommitted work rolls back).
+- Never hold a transaction open across outbound network calls (coding-standards.md).
+- A future per-transaction tenant context (e.g. `SET LOCAL app.tenant_id` for RLS) belongs in a unit-of-work helper around this session; not yet implemented.
+- Connections enforce `statement_timeout` and `idle_in_transaction_session_timeout` (configurable).
+
 ## Important design clarifications
 - Add `generation` (or a separate delivery/replay table) so manual replay never overwrites history.
 - Define how provider event IDs are scoped and normalized.

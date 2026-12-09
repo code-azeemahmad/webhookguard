@@ -28,6 +28,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Do not automatically follow redirects. If redirects are supported, validate every hop and cap redirect count.
 - Enforce egress firewall rules, connection/read/write/pool timeouts, response-size limits, and connection-pool limits.
 - Do not rely on URL validation at endpoint creation alone.
+- Delivery workers must reach the internet only through a dedicated egress path, never while also attached to the private network that hosts PostgreSQL/Redis; the denylist must include container-network subnets and the Docker DNS resolver (`127.0.0.11`). See ADR-013.
 
 ### Webhook signatures
 - Verify signatures against exact raw bytes.
@@ -50,7 +51,8 @@ Apply distributed rate limits and account quotas to login, registration, ingesti
 - Keep PostgreSQL and Redis private; expose only Nginx publicly.
 - Store secrets in environment/secret manager, never source control.
 - Encrypt backups; test restoration.
-- Use least-privilege service accounts and container permissions.
+- Use least-privilege service accounts and container permissions. Use a separate schema-owner database role for migrations (`MIGRATION_DATABASE_URL`) and a DML-only role for the application.
+- Restrict `/health/ready` to internal callers at the ingress (it uses a pooled DB connection).
 - Audit endpoint changes, pause/resume, replay, and key revocation.
 
 ## Security test matrix

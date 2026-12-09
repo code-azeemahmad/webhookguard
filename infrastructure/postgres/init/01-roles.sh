@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs ONCE, on first initialization of an empty data volume (postgres image entrypoint).
+# Changing WG_*_PASSWORD later does not update existing roles: use ALTER ROLE or recreate
+# the volume (docs/deployment.md).
+#
+# Creates a schema-owner role (migrations) and a DML-only application role. Default
+# privileges cover only objects created BY the owner role; objects created by other roles
+# (e.g. superuser-installed extensions) need explicit grants.
+set -eu
+
+: "${POSTGRES_DB:?}" "${WG_OWNER_DB_USER:?}" "${WG_OWNER_DB_PASSWORD:?}" \
+  "${WG_APP_DB_USER:?}" "${WG_APP_DB_PASSWORD:?}"
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+  -v db="$POSTGRES_DB" \
+  -v owner="$WG_OWNER_DB_USER" -v owner_pw="$WG_OWNER_DB_PASSWORD" \
+  -v app="$WG_APP_DB_USER" -v app_pw="$WG_APP_DB_PASSWORD" <<'SQL'
+CREATE ROLE :"owner" LOGIN PASSWORD :'owner_pw';
+CREATE ROLE :"app" LOGIN PASSWORD :'app_pw';
+
+-- Owner of the database, and therefore of the public schema (pg_database_owner, PG15+).
+ALTER DATABASE :"db" OWNER TO :"owner";
+REVOKE ALL ON DATABASE :"db" FROM PUBLIC;
+GRANT CONNECT ON DATABASE :"db" TO :"app";
+REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
+
+-- The application may read and write rows but never change schema or create temp objects.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO :"app";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"owner" IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"app";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"owner" IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO :"app";
+-- PostgreSQL grants EXECUTE on new functions to PUBLIC by default; require explicit grants.
+ALTER DEFAULT PRIVILEGES FOR ROLE :"owner" REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+SQL

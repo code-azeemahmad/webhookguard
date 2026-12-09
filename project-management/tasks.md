@@ -3,17 +3,18 @@
 Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_started`; update only after inspecting and verifying actual implementation.
 
 ## Foundation
-- [ ] T001 Inspect repository baseline and reconcile target structure.
-- [ ] T002 Initialize backend project, settings, logging, health endpoints.
-- [ ] T003 Configure PostgreSQL, SQLAlchemy, Alembic, migrations.
-- [ ] T004 Add Docker Compose, Nginx development routing, `.env.example`.
-- [ ] T005 Configure Ruff, Mypy, Pytest, CI baseline.
+- [x] T001 Inspect repository baseline and reconcile target structure. `done` — see `docs/reconnaissance.md`.
+- [x] T002 Initialize backend project, settings, logging, liveness `/health`. `done` (`/health/ready` moved to T003)
+- [x] T003 Configure PostgreSQL, SQLAlchemy (async API + sync worker engines, ADR-010), Alembic, migrations, `/health/ready`. `done` (ADR-012)
+- [x] T004 Add Docker Compose, Nginx development routing, `.env.example`, Redis readiness check, internal-only readiness, one-shot migrations with separate DB roles. `done` (ADR-013; `scripts/compose-smoke.sh`)
+- [x] T005 Configure Ruff, Mypy, Pytest, CI baseline. `done` (ADR-014; `.github/workflows/ci.yml`, `Makefile`)
+- [ ] T006 Allow `uv run pytest|ruff|mypy` and `uv sync` in `.claude/settings.json`; fix README "Fastapi" casing.
 
 ## Identity and endpoints
-- [ ] T010 Implement users, password hashing, authentication/session lifecycle.
+- [ ] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults.
 - [ ] T011 Implement API key generation, hashing, listing, revocation.
 - [ ] T012 Add tenant-scoped repository/service patterns and isolation tests.
-- [ ] T013 Implement endpoint model, capture token generation/hash lookup.
+- [ ] T013 Implement endpoint model, capture token generation/hash lookup. Build capture URLs from a configured `PUBLIC_BASE_URL`, never the request Host (ADR-013).
 - [ ] T014 Implement endpoint CRUD, pause/resume, audit records.
 
 ## Ingestion and asynchronous processing
@@ -21,12 +22,12 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T021 Implement provider signature adapter interface and initial provider(s).
 - [ ] T022 Implement configurable dedupe key and uniqueness enforcement.
 - [ ] T023 Persist event and outbox in one transaction; acknowledge after commit.
-- [ ] T024 Configure Celery/Redis and ID-only task payloads.
+- [ ] T024 Configure Celery/Redis and ID-only task payloads. Replace `requirepass` with a Redis ACL user lacking `@dangerous` (disable `default`); worker containers get no `--proxy-headers` and no egress (ADR-013).
 - [ ] T025 Implement idempotent outbox dispatcher and recovery.
 
 ## Delivery and reliability
-- [ ] T030 Define event state machine, generation model, atomic claims.
-- [ ] T031 Implement SSRF-safe outbound HTTP transport.
+- [ ] T030 Define event state machine, generation model (add `webhook_events.current_generation`, see reconnaissance #1), atomic claims.
+- [ ] T031 Implement SSRF-safe outbound HTTP transport. Dedicated egress network/proxy for the dispatcher; denylist includes Docker subnets and `127.0.0.11` (ADR-013).
 - [ ] T032 Implement delivery attempt persistence and response bounds.
 - [ ] T033 Implement retry classification, exponential backoff, jitter, Retry-After.
 - [ ] T034 Implement dead-letter state and replay generation.
@@ -38,7 +39,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T041 Implement inbound signature verification and timestamp tolerance.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
-- [ ] T044 Implement distributed rate limits and quotas.
+- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` (values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees.
 - [ ] T045 Complete tenant isolation and security test matrix.
 
 ## Frontend
@@ -52,12 +53,14 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Operations and release
 - [ ] T060 Add Prometheus metrics, Grafana dashboards, alerts.
-- [ ] T061 Add structured logs and correlation IDs.
+- [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production.
 - [ ] T062 Add k6 load tests and establish baseline.
-- [ ] T063 Add CI Docker build and staging smoke tests.
-- [ ] T064 Configure production deployment, TLS, private networks.
+- [ ] T063 Add CI Docker build and staging smoke tests. Publish to GHCR by digest on `main` only (`packages: write` scoped to that job); Trivy/Grype scan with fail threshold; SBOM + provenance attestation (`id-token`/`attestations: write` scoped); migration backward-compatibility and upgrade-from-previous-head tests; consider authenticated/mirrored image pulls if Docker Hub rate limits bite.
+- [ ] T064 Configure production deployment, TLS, private networks. File-based secrets (`*_FILE`), images pinned by digest, readiness on an internal-only port, `real_ip` handling if a load balancer fronts Nginx, migration/app roles via secret store.
 - [ ] T065 Configure encrypted backups, restore drill, retention.
 - [ ] T066 Verify end-to-end Definition of Done.
+- [ ] T067 Enable branch protection on `main` requiring `lint`, `test`, `security`, `smoke` checks (repository settings; needs owner action).
+- [ ] T068 Decide whether to pin the exact Python patch version (CI uses uv-selected 3.12.x; image uses `python:3.12-slim` digest, currently 3.12.16).
 
 ## Task execution rule
 Before marking a task done, record implementation references, tests run, and any follow-up work in `progress.md`. Split tasks that exceed a focused reviewable change.
