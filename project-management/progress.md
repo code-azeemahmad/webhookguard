@@ -1,13 +1,22 @@
 # Project Progress
 
 ## Current state
-- Milestone 0 complete: repository inspected; baseline was documentation-only (see `docs/reconnaissance.md`).
-- Milestone 1 complete; Milestone 2 started with dashboard session auth (T010).
+- Milestones 0–4 complete (reconnaissance, backend foundation, identity and tenant boundary, endpoint lifecycle, durable ingestion). Milestone numbering follows `docs/implementation-plan.md`.
+- PRs #1–#9 are open and stacked (#1 ← #2 ← … ← #9); merge them in order. CI was confirmed green only for PR #1.
+- Next: **Milestone 5 — Outbox and worker execution** (T024, T025), branching from `feat/dedupe`.
 
 ## Current milestone
-**Milestone 1 — Backend foundation** complete (T001–T005; CI green on GitHub for PR #1). T006 pending approval (edits `.claude/settings.json`).
+**Milestone 5 — Outbox and worker execution**: not started. T024 (Celery/Redis, ID-only task payloads, Redis ACL user), then T025 (idempotent outbox dispatcher and recovery).
 
-**Milestone 2 — Identity and endpoints** in progress: T010 done (PR #2, stacked on #1); T011 done (PR #3, stacked on #2); T012 done (PR #4); T013 done (PR #5); T014 done (PR #6). Milestone 4: T020+T023 done (PR #7), T021 done (PR #8), T022 done (branch `feat/dedupe`).
+Completed milestones:
+- **Milestone 1 — Backend foundation**: T001–T005 (PR #1).
+- **Milestone 2 — Identity and tenant boundary**: T010 (PR #2), T011 (PR #3), T012 (PR #4).
+- **Milestone 3 — Endpoint lifecycle**: T013 (PR #5), T014 (PR #6).
+- **Milestone 4 — Durable ingestion**: T020+T023 (PR #7), T021 (PR #8), T022 (PR #9). Nginx rate limits (`limit_req`/`limit_conn`) are deferred to T044; application request limits are done.
+
+Open outside the milestone order:
+- T006 pending approval (edits `.claude/settings.json`).
+- T015 (session and API-key cleanup) waits for the scheduler/sweeper process.
 
 ## Session log
 | Date | Work | Verification |
