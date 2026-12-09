@@ -19,10 +19,10 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T015 Purge expired/revoked `user_sessions` rows periodically (scheduler/sweeper process) with an `expires_at` index; consider a per-user active-session cap, a partial index `api_keys (user_id) WHERE revoked_at IS NULL` plus retention for revoked keys, "log out other sessions", and revoking all sessions on deactivation.
 
 ## Ingestion and asynchronous processing
-- [ ] T020 Implement bounded raw request capture and metadata preservation. Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question). Re-read the endpoint `FOR SHARE` (token hash, `deleted_at IS NULL`) inside the ingestion transaction so a rotation or delete that commits first always wins; test the interleaving (ADR-018).
+- [x] T020 Implement bounded raw request capture and metadata preservation. `done` (ADR-020; merged with T023, migration `0006`) Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question). Re-read the endpoint `FOR SHARE` (token hash, `deleted_at IS NULL`) inside the ingestion transaction so a rotation or delete that commits first always wins; test the interleaving (ADR-018).
 - [ ] T021 Implement provider signature adapter interface and initial provider(s).
 - [ ] T022 Implement configurable dedupe key and uniqueness enforcement.
-- [ ] T023 Persist event and outbox in one transaction; acknowledge after commit.
+- [x] T023 Persist event and outbox in one transaction; acknowledge after commit. `done` with T020 (ADR-020)
 - [ ] T024 Configure Celery/Redis and ID-only task payloads. Replace `requirepass` with a Redis ACL user lacking `@dangerous` (disable `default`); worker containers get no `--proxy-headers` and no egress (ADR-013).
 - [ ] T025 Implement idempotent outbox dispatcher and recovery.
 
@@ -40,7 +40,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T041 Implement inbound signature verification and timestamp tolerance.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
-- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees. Also limit per-tenant/per-credential endpoint writes (create/delete churn, rotate, pause/resume) so soft-deleted endpoints and audit rows cannot grow without bound (T014 review).
+- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees. Also add `limit_conn` on `/webhooks/in/`, consider `uvicorn --limit-concurrency` and a total body deadline (ingestion buffers up to ~2x `MAX_REQUEST_SIZE` per in-flight request), and per-endpoint ingestion quotas (T020 review). Also limit per-tenant/per-credential endpoint writes (create/delete churn, rotate, pause/resume) so soft-deleted endpoints and audit rows cannot grow without bound (T014 review).
 - [ ] T045 Complete tenant isolation and security test matrix. Includes the PostgreSQL row-level security design review deferred by ADR-017 (worker/dispatcher/sweeper bypass, per-transaction tenant setting).
 
 ## Frontend

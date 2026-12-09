@@ -229,9 +229,9 @@ async def test_rotate_token_invalidates_the_old_token(
     )
     async with factory() as session:
         lookup = CaptureTokenLookup(session)
-        assert await lookup.resolve(created.capture_token) is None
-        found = await lookup.resolve(rotated.capture_token)
-        assert found is not None and found.id == created.endpoint.id
+        assert await lookup.lock_for_capture(created.capture_token) is None
+        found = await lookup.lock_for_capture(rotated.capture_token)
+        assert found is not None and found.endpoint_id == created.endpoint.id
     record = (await _audit(factory, tenant))[0]
     assert record.action == "endpoint.token_rotated"
     assert record.details == {"capture_token_prefix": rotated.capture_token[:12]}
@@ -249,7 +249,7 @@ async def test_deleted_endpoint_disappears_and_rejects_every_operation(
         service = _service(session, clock)
         await service.delete(tenant, SESSION, endpoint_id)
         assert await service.list_endpoints(tenant) == []
-        assert await CaptureTokenLookup(session).resolve(created.capture_token) is None
+        assert await CaptureTokenLookup(session).lock_for_capture(created.capture_token) is None
         for operation in (
             service.get(tenant, endpoint_id),
             service.update(tenant, SESSION, endpoint_id, EndpointUpdate(name="x")),

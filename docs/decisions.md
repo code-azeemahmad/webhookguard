@@ -186,7 +186,7 @@
   - `webhook_endpoints` is `TenantOwned`, with `UNIQUE (id, user_id)` so events can use composite FKs (ADR-017);
   - no `is_active` column: state derives from `paused_at` / `deleted_at`;
   - outbound signing secrets arrive with T042.
-- **Ingestion lookup:** `CaptureTokenLookup` is the named unscoped class (ADR-017, category 2). It resolves a token hash to a non-deleted endpoint, and the ingestion path (T020) decides on paused endpoints. Whether captures for a deactivated user are refused (as ADR-016 refuses their API keys) is open and must be decided in T020.  
+- **Ingestion lookup:** `CaptureTokenLookup` is the named unscoped class (ADR-017, category 2). It resolves a token hash to a non-deleted endpoint, and the ingestion path (T020) decides on paused endpoints. Captures for a deactivated user are refused with `404` (decided in T020, ADR-020).  
 **Reason:** FR-03/04/05, security.md (show secrets once; HTTPS by default; destination URLs are secret-bearing), and consistency with ADR-016's show-once/rotate model.
 
 **T014 API semantics (implementation defaults, not product decisions):**
@@ -217,6 +217,33 @@
   - The restriction is applied only when `MIGRATION_APP_ROLE` is set; failing closed in deployed environments is tracked in T064, and the Compose smoke test asserts the privileges.
 
 **Reason:** FR-23, security.md ("audit endpoint changes, pause/resume, replay, and key revocation"), ADR-017 (tenant ownership), and the rule that secret-bearing data is never logged.
+
+### ADR-020: Durable ingestion (capture, event and outbox)
+**Decision (product owner confirmed the first four bullets, 2026-12-09):**
+- **Scope:** T020 (capture) and T023 (event + outbox in one transaction) are one task, because a capture cannot be acknowledged until both commit (FR-09). Dedupe (T022), signature adapters (T021) and the dispatcher (T025) stay separate.
+- **Deactivated owners:** captures for an endpoint whose owner is deactivated get `404 CAPTURE_NOT_FOUND`, identical to unknown, malformed, rotated and deleted tokens (consistent with ADR-016). Reactivation re-enables capture.
+- **Paused endpoints:** `503 ENDPOINT_PAUSED` with `Retry-After: 60`. Most providers retry 5xx, so events sent during a short pause usually arrive after resume. A paused endpoint is distinguishable from an unknown one only to holders of its token.
+- **Stored headers:** every received header except hop-by-hop and framing headers (`Connection` and the headers it names, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `Expect`), headers set by our proxy (`Host`, `Forwarded`, `X-Real-IP`, `X-Forwarded-*`), and credentials (`Authorization`, `Proxy-Authorization`, `Cookie`). Stored as a JSON array of `[name, value]` pairs: lowercase names, received order, duplicates kept, values decoded as Latin-1 so the bytes round-trip.
+- **Not stored:** the request path, because it contains the capture token. The client IP is also not stored.
+- **Query string:** stored verbatim (still percent-encoded) as `query_string TEXT`, which replaces the `path`/`query_params JSONB` columns in database.md. Only request-target characters are accepted (visible ASCII except `#`, else `400`), up to 8 KiB (`414`).
+- **Limits (application level, in addition to Nginx):** body `MAX_REQUEST_SIZE` (declared length checked before reading; streamed bodies counted; `413`), header count `MAX_REQUEST_HEADER_COUNT` (100) and total header bytes `MAX_REQUEST_HEADER_BYTES` (32 KiB) over *all* received headers (`431`). A body that does not match its `Content-Length` gets `400`.
+- **Order of work:** check the token format (no body read and no query when malformed), then read and bound the whole request, then open the transaction: lock the endpoint `FOR SHARE` (by token hash, `deleted_at IS NULL`, active owner) via `CaptureTokenLookup.lock_for_capture`, insert the event and one outbox record through tenant-scoped repositories, and commit. Return `202 {"event_id"}` only after the commit. No transaction is open while the body is read, and none spans network I/O. There is a single lookup: an unauthenticated well-formed token costs one body read (bounded by Nginx and `MAX_REQUEST_SIZE`) and one indexed query; rate limits come in T044.
+- **Rotation, deletion and pause win:** `FOR SHARE` conflicts with the `FOR NO KEY UPDATE` that endpoint changes hold. If a change commits while a capture waits, PostgreSQL re-checks the row, and the capture gets `404` (rotate, delete) or `503` (pause) and inserts nothing. A capture already holding the lock finishes first. Tests interleave both orders. The owner's `is_active` is read without a lock: a capture concurrent with deactivation may still commit (accepted; deactivation has no API yet).
+- **Bounded lock waits:** the ingestion transaction sets `lock_timeout = 2s`. A capture still waiting after that gets `503 ENDPOINT_BUSY` with `Retry-After: 5`, so a burst on one locked endpoint cannot hold pool connections for the whole statement timeout. Rejected captures (`404`/`503`) roll back at once rather than at dependency teardown. Overlapping `FOR SHARE` lockers do not starve endpoint changes: a test rotates an endpoint under 8 concurrent capture loops and requires it to finish within 5 s (measured: about 0.2 s).
+- **Behind Nginx:**
+  - Nginx's correlation header is `X-WG-Request-ID`, and the `X-WG-` prefix is never stored. A provider's own `X-Request-ID` passes through unchanged.
+  - Nginx drops the client's `Connection` header, so headers it nominates are removed only when the app is reached directly.
+  - Header count and byte limits include the 5 headers Nginx adds.
+  - Bodies over `client_max_body_size` and over-long header lines are rejected by Nginx itself, with Nginx's own (non-JSON) `413`/`400`.
+- **Commit outcome unknown:** if the connection drops after `COMMIT` reaches the server, the provider gets `500` but the event exists. A retry then stores a duplicate. This is consistent with at-least-once delivery; dedupe is T022.
+- **Stored as received, not yet protected:** credential-like headers outside the excluded names (e.g. `X-Api-Key`, signature headers), query strings and bodies are stored in plaintext. Decide what the dashboard shows and what delivery forwards before T03x/T05x; payload encryption is deferred (below).
+- **Tenant:** `lock_for_capture` derives the `TenantContext` from the endpoint row (ADR-017 category 2; `capture.py` is on the guard's factory allowlist). The earlier unlocked `CaptureTokenLookup.resolve()` was removed, so no lookup path can skip the lock or the owner check. `webhook_events` and `outbox` are tenant-owned with composite FKs `(endpoint_id, user_id)` and `(event_id, user_id)`.
+- **Outbox:** `outbox (id, user_id, event_id, created_at, published_at)` (CHECK `published_at >= created_at`), with a partial index on `created_at WHERE published_at IS NULL`. Claim and lease columns are added by the dispatcher (T025). There is no unique constraint on `event_id`, so replay can add records.
+- **Event status:** `pending` only. Delivery states arrive with T030+ (a CHECK pinned to `EventStatus` by a test).
+- **Redis is not involved:** ingestion succeeds while Redis is unavailable (tested). Publishing is the dispatcher's job.
+- **Deferred:** payload encryption at rest and retention (FR-22, NFR-10, T045/T06x); rate limits (T044); dedupe columns (T022); signature verification (T021).
+
+**Reason:** FR-05–FR-10, NFR-06, CLAUDE.md (no acknowledgement before event and outbox commit; exact raw bytes; PostgreSQL is authoritative), and ADR-018's requirement that rotation and deletion beat in-flight captures.
 
 ## Decisions requiring confirmation
 - Provider signature adapters included in MVP and first supported providers.

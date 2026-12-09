@@ -92,7 +92,15 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 Use database aggregation and bounded date ranges.
 
 ## Public ingestion
-`POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements. Enforce request size and rate limits.
+`POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements; other methods get `405`. Implemented in T020/T023 (ADR-020):
+- `202` `{"success": true, "data": {"event_id": "…"}}`: sent only after the event and its outbox record commit. Any body and content type is accepted, including an empty body.
+- `404 CAPTURE_NOT_FOUND`: unknown, malformed, rotated or deleted token, or an endpoint whose owner is deactivated. All of these get the same response.
+- `503 ENDPOINT_PAUSED` with `Retry-After: 60`: the endpoint is paused.
+- `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change held its lock for over 2 s.
+- `413 PAYLOAD_TOO_LARGE` (body > `MAX_REQUEST_SIZE`), `431 HEADERS_TOO_LARGE` (> `MAX_REQUEST_HEADER_COUNT` headers or > `MAX_REQUEST_HEADER_BYTES` in total), `414 QUERY_STRING_TOO_LONG` (> 8 KiB), `400` for a malformed query string, header or body length.
+- Stored: method, raw query string, filtered headers, content type, exact body bytes, receipt time. Credentials, hop-by-hop and proxy headers, and the path are not stored.
+- Behind Nginx, bodies over `MAX_REQUEST_SIZE` and over-long header lines are rejected at the edge with Nginx's own (non-JSON) responses.
+- Rate limits: T044.
 
 ## Response conventions
 Success example:

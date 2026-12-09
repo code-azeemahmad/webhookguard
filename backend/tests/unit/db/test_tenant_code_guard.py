@@ -20,7 +20,12 @@ UNSCOPED_ALLOWED: dict[str, str] = {
     "CaptureTokenLookup": "ingestion: resolves the endpoint (and tenant) from a capture token",
 }
 # Modules allowed to construct TenantContext from an id.
-TENANT_CONTEXT_FACTORIES = {"app/api/principal.py", "app/db/tenancy.py"}
+TENANT_CONTEXT_FACTORIES = {
+    "app/api/principal.py",
+    "app/db/tenancy.py",
+    # Ingestion: the capture token, not a principal, identifies the tenant (ADR-017 cat. 2).
+    "app/modules/endpoints/capture.py",
+}
 
 STATEMENT_FUNCS = {"select", "update", "delete", "insert"}
 SESSION_METHODS = {"get", "merge", "get_one"}

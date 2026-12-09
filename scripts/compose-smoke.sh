@@ -174,6 +174,27 @@ for denied in "UPDATE audit_logs SET action = 'x'" 'DELETE FROM audit_logs' 'TRU
 done
 pass "audit log is written and append-only for the app role"
 
+# --- Durable ingestion ------------------------------------------------------------------
+payload_secret="payload-secret-$(rand)"
+capture_status="$(http_status -X POST "$BASE/webhooks/in/$capture_token?src=smoke" \
+  -H 'Content-Type: application/json' -H 'Authorization: Basic c21va2U6c21va2U=' \
+  -H 'X-Forwarded-For: 198.51.100.7' -H 'X-Provider-Signature: v1=abc' -H 'X-Request-Id: provider-req-1' \
+  -d "{\"secret\":\"$payload_secret\"}")"
+[ "$capture_status" = "202" ] || fail "capture via nginx returned $capture_status, expected 202"
+[ "$(app_psql 'SELECT count(*) FROM webhook_events') $(app_psql 'SELECT count(*) FROM outbox WHERE published_at IS NULL')" = "1 1" ] \
+  || fail "capture must commit exactly one event and one unpublished outbox record"
+[ "$(app_psql "SELECT convert_from(body, 'UTF8') FROM webhook_events")" = "{\"secret\":\"$payload_secret\"}" ] \
+  || fail "captured body differs from the bytes sent"
+[ "$(app_psql 'SELECT query_string FROM webhook_events')" = "src=smoke" ] || fail "query string not preserved"
+stored_headers="$(app_psql "SELECT string_agg(h->>0, ',') FROM webhook_events, jsonb_array_elements(headers) h")"
+contains "$stored_headers" "x-provider-signature" || fail "provider header not stored: $stored_headers"
+[ "$(app_psql "SELECT h->>1 FROM webhook_events, jsonb_array_elements(headers) h WHERE h->>0 = 'x-request-id'")" = "provider-req-1" ] \
+  || fail "provider X-Request-Id must reach the app unchanged"
+for dropped in authorization x-forwarded-for x-real-ip host x-wg-request-id; do
+  contains ",$stored_headers," ",$dropped," && fail "header '$dropped' must not be stored"
+done
+pass "capture through nginx: 202 after event + outbox commit; body, query, headers preserved/filtered"
+
 # --- Process hardening -------------------------------------------------------------------
 [ "$(dc exec -T api id -u)" = "10001" ] || fail "api must run as uid 10001"
 [ "$(dc exec -T nginx id -u)" = "101" ] || fail "nginx must run as uid 101"
@@ -209,6 +230,7 @@ contains "$api_logs" "smoke-test-password-123" && fail "password leaked to api l
 contains "$api_logs" "$api_key" && fail "API key leaked to api logs"
 contains "$api_logs" "$capture_token" && fail "issued capture token leaked to api logs"
 contains "$api_logs" "$dest_secret" && fail "destination URL leaked to api logs"
+contains "$api_logs" "$payload_secret" && fail "webhook payload leaked to api logs"
 python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):
@@ -229,6 +251,7 @@ contains "$nginx_logs" "$token" && fail "capture token leaked to nginx logs"
 contains "$nginx_logs" "query-secret" && fail "query string leaked to nginx logs"
 contains "$nginx_logs" "$api_key" && fail "API key leaked to nginx logs"
 contains "$nginx_logs" "$capture_token" && fail "issued capture token leaked to nginx logs"
+contains "$nginx_logs" "$payload_secret" && fail "webhook payload leaked to nginx logs"
 pass "capture token and query string absent from nginx access+error logs (incl. 413/5xx)"
 
 echo "All smoke checks passed."

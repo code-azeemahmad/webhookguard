@@ -2,6 +2,21 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-09 — Durable ingestion (T020 + T023)
+### Added
+- `POST /webhooks/in/{token}`: bounded raw capture; event and outbox record committed in one transaction before `202 {"event_id"}`. ADR-020.
+- `webhook_events` and `outbox` tables (migration `0006`), tenant-owned with composite FKs.
+- Settings `MAX_REQUEST_HEADER_COUNT` (100) and `MAX_REQUEST_HEADER_BYTES` (32 KiB).
+
+### Security
+- Unknown, malformed, rotated, deleted and deactivated-owner tokens get the same `404`; paused endpoints get `503` with `Retry-After: 60`.
+- Credential, hop-by-hop and proxy headers are not stored, and neither is the token-bearing path. The endpoint is locked `FOR SHARE`, so a rotation, deletion or pause that commits first always wins.
+- The Compose smoke test checks a real capture through Nginx, and that the payload and token stay out of the logs.
+- Captures wait at most 2 s behind an endpoint change (`503 ENDPOINT_BUSY`). Nginx's request ID header is now `X-WG-Request-ID`, so a provider's `X-Request-ID` is stored unchanged.
+
+### Changed
+- `CaptureTokenLookup.resolve()` was replaced by `lock_for_capture()`.
+
 ## 2026-12-09 — Endpoint API and audit records (T014)
 ### Added
 - `POST/GET /api/v1/endpoints`, `GET/PATCH/DELETE /api/v1/endpoints/{id}`, `POST /api/v1/endpoints/{id}/pause`, `/resume`, `/rotate-token`, using a session or an API key. ADR-018.

@@ -126,6 +126,7 @@ OPERATION_EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/auth/login"): "credential exchange",
     ("POST", "/api/v1/auth/logout"): "acts on the presented session only",
     ("GET", "/api/v1/auth/me"): "returns the caller only",
+    ("POST", "/webhooks/in/{token}"): "capture token identifies the endpoint (ADR-017 cat. 2)",
 }
 
 
