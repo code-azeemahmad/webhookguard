@@ -34,7 +34,7 @@
 - Sensitive headers/secrets do not appear in logs or dashboard responses.
 
 ## Test infrastructure
-Use real PostgreSQL and Redis containers for critical integration tests. SQLite and mocks may be used for isolated unit tests but are not substitutes for concurrency/transaction integration coverage.
+Use real PostgreSQL and Redis containers for critical integration tests. Worker tests run an embedded Celery worker against Redis carrying the deployed ACL rules (`tests/redis_acl.py` applies `infrastructure/redis/acl.rules` with `ACL SETUSER`; the `redis_acl_urls` fixture gives per-user URLs). SQLite and mocks may be used for isolated unit tests but are not substitutes for concurrency/transaction integration coverage.
 
 ## Load scenarios
 The source plan suggests 100, 500, and 1,000 concurrent request scenarios plus sustained traffic and failure injection. These are test scenarios, not guaranteed throughput. Establish and record numeric SLOs after a baseline.

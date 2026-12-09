@@ -59,4 +59,4 @@ Proposed event states: `pending`, `processing`, `retry_scheduled`, `delivered`, 
 Nginx is the only internet-facing entry point. Frontend and API are upstreams. PostgreSQL and Redis stay on private networks. API, worker, scheduler, dispatcher, Prometheus, and Grafana are separate Compose services as operationally required.
 
 ## Scaling
-Scale API replicas independently from workers. Scale worker concurrency based on destination latency and database capacity. Use bounded DB pools, Celery prefetch limits, queue separation only when workload isolation justifies it. Do not introduce microservices or Kubernetes without measured need.
+Scale API replicas independently from workers. Scale worker concurrency based on destination latency and database capacity. Use bounded DB pools, Celery prefetch limits (implemented: prefetch 1, late acks, JSON only, `wg:celery:` key prefix, no remote control; ADR-023), queue separation only when workload isolation justifies it. Do not introduce microservices or Kubernetes without measured need.

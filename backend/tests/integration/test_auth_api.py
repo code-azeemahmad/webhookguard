@@ -377,12 +377,12 @@ SECURE_COOKIE = "__Host-wg_session"
 
 
 async def test_deployed_cookie_uses_host_prefix_and_secure_on_set_and_delete(
-    clean_database: str, redis_url: str
+    clean_database: str, redis_acl_urls: dict[str, str]
 ) -> None:
     settings = Settings(
         app_env=AppEnv.STAGING,
         database_url=clean_database,
-        redis_url=redis_url,
+        redis_url=redis_acl_urls["wg_api"],  # deployed envs require a named ACL user
         secret_key="s" * 48,
         public_base_url=DEPLOYED_ORIGIN,
     )

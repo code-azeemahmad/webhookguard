@@ -22,7 +22,8 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(rand)|" \
     -e "s|^WG_OWNER_DB_PASSWORD=.*|WG_OWNER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
-    -e "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(rand)|" \
+    -e "s|^WG_REDIS_API_PASSWORD=.*|WG_REDIS_API_PASSWORD=$(rand)|" \
+    -e "s|^WG_REDIS_WORKER_PASSWORD=.*|WG_REDIS_WORKER_PASSWORD=$(rand)|" \
     -e "s|^NGINX_HTTP_PORT=.*|NGINX_HTTP_PORT=${PORT}|" \
     -e "s|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=http://localhost:${PORT}|" \
     -e "s|^WG_PROXY_SUBNET=.*|WG_PROXY_SUBNET=${SUBNET}|" \
@@ -33,7 +34,8 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
 env_value() { grep "^$1=" "$ENV_FILE" | cut -d= -f2-; }
 DB_NAME="$(env_value POSTGRES_DB)"
 APP_USER="$(env_value WG_APP_DB_USER)"
-REDIS_PASSWORD="$(env_value REDIS_PASSWORD)"
+REDIS_API_PASSWORD="$(env_value WG_REDIS_API_PASSWORD)"
+REDIS_WORKER_PASSWORD="$(env_value WG_REDIS_WORKER_PASSWORD)"
 
 dc() { docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" "$@"; }
 
@@ -138,10 +140,20 @@ for line in sys.stdin:
 [ "$published" = "nginx " ] || fail "only nginx may publish ports; published: '$published'"
 pass "only nginx publishes ports"
 
-if dc exec -T api python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" >/dev/null 2>&1; then
-  fail "api must not have internet egress"
-fi
-pass "api has no internet egress"
+for svc in api worker; do
+  if dc exec -T "$svc" python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" >/dev/null 2>&1; then
+    fail "$svc must not have internet egress"
+  fi
+done
+pass "api and worker have no internet egress"
+
+worker_networks="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
+  "$(dc ps -q worker)")"
+[ "$worker_networks" = "${PROJECT}_backend " ] \
+  || fail "worker must be on the backend network only, got '$worker_networks'"
+dc exec -T worker printenv FORWARDED_ALLOW_IPS >/dev/null 2>&1 \
+  && fail "worker must not trust forwarded headers"
+pass "worker on the backend network only; no forwarded-header trust"
 
 # --- Database roles ----------------------------------------------------------------------
 [ "$(dc ps --all --format '{{.Service}} {{.ExitCode}}' | awk '$1=="migrate"{print $2}')" = "0" ] \
@@ -219,20 +231,76 @@ pass "dedupe through nginx: redelivery answered 200 with the original event, not
 # --- Process hardening -------------------------------------------------------------------
 [ "$(dc exec -T api id -u)" = "10001" ] || fail "api must run as uid 10001"
 [ "$(dc exec -T nginx id -u)" = "101" ] || fail "nginx must run as uid 101"
-pass "api and nginx run as non-root"
+[ "$(dc exec -T worker id -u)" = "10001" ] || fail "worker must run as uid 10001"
+pass "api, worker and nginx run as non-root"
 
-for svc in api nginx; do
+for svc in api worker nginx; do
   if dc exec -T "$svc" sh -c 'touch /smoke-write-test' >/dev/null 2>&1; then
     fail "$svc root filesystem must be read-only"
   fi
 done
-pass "api and nginx root filesystems are read-only"
+pass "api, worker and nginx root filesystems are read-only"
 
+# --- Redis ACL users (ADR-023) ----------------------------------------------------------
 noauth="$(dc exec -T redis redis-cli ping 2>&1 || true)"
 contains "$noauth" "NOAUTH" || fail "redis accepted unauthenticated command: $noauth"
-cmdline="$(dc exec -T redis sh -c 'tr "\0" " " < /proc/1/cmdline')"
-contains "$cmdline" "$REDIS_PASSWORD" && fail "redis password visible in process command line"
-pass "redis requires auth; password not on command line"
+acl_file="$(dc exec -T redis cat /tmp/users.acl)"
+[ "$(head -n 1 <<<"$acl_file")" = "user default off resetpass resetkeys resetchannels -@all" ] \
+  || fail "redis default user must be disabled"
+for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD"; do
+  contains "$acl_file" "$pw" && fail "redis ACL file must hold password hashes only"
+  for svc in redis api worker; do
+    cmdline="$(dc exec -T "$svc" sh -c 'tr "\0" " " < /proc/1/cmdline')"
+    contains "$cmdline" "$pw" && fail "redis password visible in $svc process command line"
+  done
+  contains "$(docker inspect --format '{{json .Config.Cmd}} {{json .Config.Entrypoint}}' \
+    "$(dc ps -q redis)")" "$pw" && fail "redis password in container command"
+done
+# Password via stdin, never argv: rcli <user> <password> <command...>
+rcli() {
+  local user="$1" pw="$2"
+  shift 2
+  dc exec -T redis sh -c 'REDISCLI_AUTH="$(cat)" redis-cli --no-auth-warning --user "$0" "$@" 2>&1' \
+    "$user" "$@" <<<"$pw" || true
+}
+[ "$(rcli wg_api "$REDIS_API_PASSWORD" ping)" = "PONG" ] || fail "wg_api must be able to PING"
+set -f  # the commands below are word-split on purpose; "KEYS *" must not glob host files
+for cmd in "GET wg:celery:deliveries" "LPUSH wg:celery:deliveries x" "KEYS *" "INFO"; do
+  # shellcheck disable=SC2086  # word splitting intended
+  contains "$(rcli wg_api "$REDIS_API_PASSWORD" $cmd)" "NOPERM" || fail "wg_api allowed: $cmd"
+done
+for cmd in "FLUSHALL" "CONFIG GET *" "KEYS *" "INFO" "EVAL return 1 0" "SCRIPT FLUSH" \
+           "ACL LIST" "SET other:key v" "PUBLISH chan m" "SCAN 0" "SELECT 1"; do
+  # shellcheck disable=SC2086
+  contains "$(rcli wg_worker "$REDIS_WORKER_PASSWORD" $cmd)" "NOPERM" || fail "wg_worker allowed: $cmd"
+done
+set +f
+contains "$(rcli wg_worker wrong-password ping)" "WRONGPASS" || fail "wrong redis password accepted"
+[ "$(dc exec -T redis id -u)" = "999" ] || fail "redis must run as uid 999"
+[ "$(dc exec -T redis awk '/^CapEff/ {print $2}' /proc/1/status)" = "0000000000000000" ] \
+  || fail "redis must run with no capabilities"
+contains "$(dc exec -T redis cat /tmp/redis.conf)" "maxmemory 64mb" || fail "redis maxmemory not set"
+pass "redis: default disabled, per-service ACL users enforced, hashed passwords, none on argv, non-root, no capabilities, memory cap"
+
+# --- Worker round trip (T024): ID-only message published and consumed ------------------
+event_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+dc exec -T worker python -c '
+import sys, uuid
+from app.workers.main import celery_app
+from app.workers.publisher import enqueue_delivery
+enqueue_delivery(celery_app, uuid.UUID(sys.argv[1]))
+' "$event_id" >/dev/null || fail "publish deliver_event from the worker container"
+received=""
+for _ in $(seq 1 30); do
+  if dc logs --no-color --no-log-prefix worker | grep -F '"delivery_task_received"' | grep -qF "$event_id"; then
+    received=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$received" ] || fail "worker did not log delivery_task_received for $event_id"
+[ "$(dc ps --format '{{.Health}}' worker)" = "healthy" ] || fail "worker must be healthy"
+pass "worker consumed an ID-only task over the ACL user; heartbeat health check healthy"
 
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"
@@ -259,6 +327,18 @@ for n, line in enumerate(sys.stdin, 1):
         json.loads(line)
 ' <<<"$api_logs" || fail "api logs contain non-JSON lines"
 pass "api logs are all JSON and contain no capture token"
+
+worker_logs="$(dc logs --no-color --no-log-prefix worker)"
+for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD"; do
+  contains "$worker_logs" "$pw" && fail "redis password leaked to worker logs"
+done
+python3 -c '
+import json, sys
+for n, line in enumerate(sys.stdin, 1):
+    if line.strip():
+        json.loads(line)
+' <<<"$worker_logs" || fail "worker logs contain non-JSON lines"
+pass "worker logs are all JSON and contain no redis password"
 
 # Force an upstream failure (502) on the capture path, then inspect all nginx output.
 dc stop api >/dev/null

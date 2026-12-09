@@ -12,14 +12,16 @@
 - `prometheus`, `grafana`: operational monitoring.
 
 ## Local development stack (implemented, T004)
-`docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013.
+`docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `worker` (Celery, T024), `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013 and ADR-023.
 
 - Passwords are interpolated into connection URLs and must be URL-safe (`secrets.token_urlsafe`).
 - Database roles are created by `infrastructure/postgres/init/01-roles.sh` only when the data volume is first initialized. Changing role passwords in `.env` later requires `ALTER ROLE` or recreating the volume (`docker compose down -v`, which deletes data).
 - Secrets are passed as environment variables in this local stack; production must use file-based secrets (T064).
+- Redis (ADR-023): ACL users come from `infrastructure/redis/acl.rules`, with one password per user (`WG_REDIS_API_PASSWORD`, `WG_REDIS_WORKER_PASSWORD`). The `default` user is disabled. Each service's `REDIS_URL` names its own user, and staging/production refuse a URL without a user and password. Redis runs as uid 999 with no capabilities, `maxmemory` `WG_REDIS_MAXMEMORY` (64mb) under the container limit `WG_REDIS_MEM_LIMIT` (128m), and no persistence. The health check needs no credentials: an unauthenticated `PING` must answer `NOAUTH`.
+- Worker (ADR-023): `WORKER_CONCURRENCY` prefork processes (default 2), on the `backend` network only. Its health check requires the heartbeat file `/tmp/worker-heartbeat` to be fresh within 30 s (`python -m app.workers.heartbeat`). Compose does not restart an unhealthy container. Logs are JSON (`--quiet` suppresses the plain-text banner).
 
 ## Network boundaries
-Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer.
+Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer. Until T031 the worker has no internet egress at all.
 
 ## Configuration
 Provide `.env.example` with names, never real secrets:

@@ -23,16 +23,16 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T021 Implement provider signature adapter interface and initial provider(s). `done` (ADR-021; Stripe, GitHub, Shopify; library only)
 - [x] T022 Implement configurable dedupe key and uniqueness enforcement. `done` (ADR-022; migration `0007`)
 - [x] T023 Persist event and outbox in one transaction; acknowledge after commit. `done` with T020 (ADR-020)
-- [ ] T024 Configure Celery/Redis and ID-only task payloads. Replace `requirepass` with a Redis ACL user lacking `@dangerous` (disable `default`); worker containers get no `--proxy-headers` and no egress (ADR-013).
-- [ ] T025 Implement idempotent outbox dispatcher and recovery.
+- [x] T024 Configure Celery/Redis and ID-only task payloads. Replace `requirepass` with a Redis ACL user lacking `@dangerous` (disable `default`); worker containers get no `--proxy-headers` and no egress (ADR-013).
+- [ ] T025 Implement idempotent outbox dispatcher and recovery. Add a publish-only `wg_dispatcher` Redis user; "published" means handed off; publish outside the claim transaction; declare the queue before publishing; no `countdown`/`eta` (ADR-023 follow-ups).
 
 ## Delivery and reliability
-- [ ] T030 Define event state machine, generation model (add `webhook_events.current_generation`, see reconnaissance #1), atomic claims.
-- [ ] T031 Implement SSRF-safe outbound HTTP transport. Dedicated egress network/proxy for the dispatcher; denylist includes Docker subnets and `127.0.0.11` (ADR-013).
+- [ ] T030 Define event state machine, generation model (add `webhook_events.current_generation`, see reconnaissance #1), atomic claims. Treat task messages as hints (forged IDs possible); bound attempts per event so a poison event cannot redeliver forever (ADR-023).
+- [ ] T031 Implement SSRF-safe outbound HTTP transport. Dedicated egress network/proxy for the dispatcher; denylist includes Docker subnets and `127.0.0.11` (ADR-013). Worker gets a third internal network holding only the egress proxy; drop `SECRET_KEY` from the worker env (ADR-023).
 - [ ] T032 Implement delivery attempt persistence and response bounds.
 - [ ] T033 Implement retry classification, exponential backoff, jitter, Retry-After.
 - [ ] T034 Implement dead-letter state and replay generation.
-- [ ] T035 Implement processing leases, renewal, and sweeper recovery.
+- [ ] T035 Implement processing leases, renewal, and sweeper recovery. Re-enqueue events still unclaimed after a deadline (Redis restart/OOM loses messages; ADR-023).
 - [ ] T036 Add failure-injection and concurrency integration tests.
 
 ## Security

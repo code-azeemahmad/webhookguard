@@ -8,7 +8,7 @@ from app.common.config import AppEnv, Settings
 STRONG_SECRET = "x" * 48
 PRODUCTION_REQUIRED: dict[str, Any] = {
     "database_url": "postgresql://u:p@db/wg",
-    "redis_url": "redis://redis:6379/0",
+    "redis_url": "redis://wg_api:redis-pw@redis:6379/0",
     "secret_key": STRONG_SECRET,
     "public_base_url": "https://wg.example.com",
 }
@@ -224,3 +224,24 @@ def test_delivery_defaults_are_bounded_like_endpoint_settings(
 ) -> None:
     with pytest.raises(ValidationError):
         Settings(app_env=AppEnv.DEV, **overrides)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "redis_url",
+    [
+        "redis://redis:6379/0",
+        "redis://:pw@redis:6379/0",
+        "redis://default:pw@r/0",
+        "redis://wg_api@redis:6379/0",
+        "redis://wg_api:@redis:6379/0",
+    ],
+)
+def test_deployed_environments_require_a_named_redis_acl_user(redis_url: str) -> None:
+    values: dict[str, Any] = {**PRODUCTION_REQUIRED, "redis_url": redis_url}
+
+    with pytest.raises(
+        ValidationError, match="REDIS_URL must name a Redis ACL user and password"
+    ) as exc:
+        Settings(app_env=AppEnv.PRODUCTION, **values)
+
+    assert "pw@" not in str(exc.value)

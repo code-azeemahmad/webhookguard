@@ -2,6 +2,21 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-09 — Celery worker and Redis ACL users (T024)
+### Added
+- Celery 5.7 worker (`app/workers/`, `worker` Compose service). Task messages carry the event ID only (`enqueue_delivery` → `webhookguard.deliver_event`). JSON only, late acks, prefetch 1, `wg:celery:` key prefix, no remote control or events. ADR-023.
+- Heartbeat-file health check for the worker (`python -m app.workers.heartbeat`).
+- Per-service Redis ACL users from `infrastructure/redis/acl.rules`: `wg_api` (PING only) and `wg_worker` (Celery keys only). New env vars `WG_REDIS_API_PASSWORD`, `WG_REDIS_WORKER_PASSWORD`, `WG_REDIS_MAXMEMORY`, `WG_REDIS_MEM_LIMIT`, `WORKER_CONCURRENCY`.
+
+### Changed
+- `REDIS_PASSWORD`/`requirepass` removed; the Redis `default` user is disabled. Each service's `REDIS_URL` names its own ACL user, and staging/production require a user and password.
+
+### Security
+- Pickle refused. Celery's log records are sanitised so task arguments and message bodies never reach logs.
+- Redis runs as uid 999 with no capabilities and a memory cap. Passwords are stored as hashes and never appear on argv.
+- The worker has no internet egress (backend network only).
+- Accepted exception: `wg_worker` may use `EVALSHA`/`SCRIPT LOAD`, because kombu's lock release needs Lua (ADR-023).
+
 ## 2026-12-09 — Deduplication (T022)
 ### Added
 - Endpoint settings `dedupe_strategy` (`none` default, `stripe`, `github`, `shopify`, `header`) and `dedupe_header`. Redeliveries with a known key get `200 {"event_id": <original>, "duplicate": true}` and store nothing. ADR-022.
