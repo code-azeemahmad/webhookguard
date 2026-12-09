@@ -63,7 +63,7 @@ async def test_reads_and_mutations_never_cross_tenants(
         assert await as_bob.get(alices_key.id) is None
         assert [k.id for k in await as_bob.list_unrevoked()] == [bobs_key.id]
         assert await as_bob.count_unrevoked() == 1
-        assert await as_bob.revoke(alices_key.id, NOW) is False
+        assert await as_bob.revoke(alices_key.id, NOW) is None
         await session.commit()
 
     async with factory() as session:

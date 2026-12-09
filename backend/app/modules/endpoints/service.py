@@ -1,7 +1,14 @@
-"""Endpoint use cases (ADR-018). Services commit before returning (ADR-012)."""
+"""Endpoint use cases (ADR-018). Services commit before returning (ADR-012).
+
+Every change is written together with its audit record (ADR-019); requests that change
+nothing record nothing.
+"""
 
 import math
-from dataclasses import dataclass
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, fields
+from datetime import datetime
 from http import HTTPStatus
 
 from pydantic import TypeAdapter, ValidationError
@@ -12,6 +19,9 @@ from app.common.config import Settings
 from app.common.errors import AppError
 from app.common.text import DisplayName
 from app.db.tenancy import TenantContext
+from app.modules.audit.models import AuditAction
+from app.modules.audit.trail import Actor, AuditTrail
+from app.modules.endpoints.audit import EndpointSettings, changed_details, created_details
 from app.modules.endpoints.capture import build_capture_url, generate_capture_token
 from app.modules.endpoints.destinations import InvalidDestinationError, validate_destination_url
 from app.modules.endpoints.models import (
@@ -45,10 +55,32 @@ class EndpointDefaults:
 
 
 @dataclass(frozen=True)
-class CreatedEndpoint:
+class EndpointUpdate:
+    """Fields to change; None means "leave as is"."""
+
+    name: str | None = None
+    destination_url: str | None = None
+    max_attempts: int | None = None
+    timeout_seconds: int | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        return all(getattr(self, f.name) is None for f in fields(self))
+
+
+@dataclass(frozen=True)
+class IssuedEndpoint:
+    """An endpoint with its plaintext capture token: returned on creation and rotation only."""
+
     endpoint: WebhookEndpoint
-    capture_token: str  # plaintext; returned once
+    capture_token: str
     capture_url: str
+
+
+def endpoint_not_found() -> AppError:
+    return AppError(
+        "ENDPOINT_NOT_FOUND", "The requested endpoint does not exist.", HTTPStatus.NOT_FOUND
+    )
 
 
 def endpoint_limit_reached() -> AppError:
@@ -67,18 +99,63 @@ def invalid_settings(message: str) -> AppError:
     return AppError("INVALID_ENDPOINT_SETTINGS", message, HTTPStatus.UNPROCESSABLE_ENTITY)
 
 
-@dataclass(frozen=True)
-class _ValidatedInput:
-    name: str
-    destination_url: str
-    max_attempts: int
-    timeout_seconds: int
+# Same rules as the API schema, for callers that do not go through it (ADR-018).
+def _valid_name(name: str) -> str:
+    try:
+        return _DISPLAY_NAME.validate_python(name)
+    except ValidationError:
+        raise invalid_settings("Name must be 1-100 printable characters.") from None
+
+
+def _valid_destination(url: str) -> str:
+    try:
+        return validate_destination_url(url)
+    except InvalidDestinationError as exc:
+        raise invalid_destination(exc) from None
 
 
 def _in_range(value: int, low: int, high: int, field: str) -> int:
     if not low <= value <= high:
         raise invalid_settings(f"{field} must be between {low} and {high}.")
     return value
+
+
+def _valid_attempts(value: int) -> int:
+    return _in_range(value, MIN_ATTEMPTS, MAX_ATTEMPTS, "max_attempts")
+
+
+def _valid_timeout(value: int) -> int:
+    return _in_range(value, MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, "timeout_seconds")
+
+
+def _validated(update: EndpointUpdate) -> EndpointUpdate:
+    """Validate and normalise the given fields; runs before any row is locked."""
+    if update.is_empty:  # before the lookup: an empty request is invalid for any ID
+        raise invalid_settings("Provide at least one field to change.")
+
+    def check[T](value: T | None, validate: Callable[[T], T]) -> T | None:
+        return None if value is None else validate(value)
+
+    return EndpointUpdate(
+        name=check(update.name, _valid_name),
+        destination_url=check(update.destination_url, _valid_destination),
+        max_attempts=check(update.max_attempts, _valid_attempts),
+        timeout_seconds=check(update.timeout_seconds, _valid_timeout),
+    )
+
+
+def _apply(current: EndpointSettings, update: EndpointUpdate) -> EndpointSettings:
+    """The settings after applying an already validated update."""
+    return EndpointSettings(
+        name=current.name if update.name is None else update.name,
+        destination_url=(
+            current.destination_url if update.destination_url is None else update.destination_url
+        ),
+        max_attempts=current.max_attempts if update.max_attempts is None else update.max_attempts,
+        timeout_seconds=(
+            current.timeout_seconds if update.timeout_seconds is None else update.timeout_seconds
+        ),
+    )
 
 
 class EndpointService:
@@ -89,43 +166,51 @@ class EndpointService:
         self._defaults = defaults
         self._clock = clock
 
-    def _validate(
+    def _endpoints(self, tenant: TenantContext) -> EndpointRepository:
+        return EndpointRepository(self._session, tenant)
+
+    async def _locked(self, tenant: TenantContext, endpoint_id: uuid.UUID) -> WebhookEndpoint:
+        endpoint = await self._endpoints(tenant).get_live_for_update(endpoint_id)
+        if endpoint is None:
+            raise endpoint_not_found()  # unknown, deleted, or another tenant's
+        return endpoint
+
+    def _issued(self, endpoint: WebhookEndpoint, token: str) -> IssuedEndpoint:
+        url = build_capture_url(self._defaults.public_origin, token)
+        return IssuedEndpoint(endpoint=endpoint, capture_token=token, capture_url=url)
+
+    async def _commit_with_audit(
         self,
-        name: str,
-        destination_url: str,
-        max_attempts: int | None,
-        timeout_seconds: int | None,
-    ) -> _ValidatedInput:
-        """Same rules as the API schema, for callers that do not go through it (ADR-018)."""
-        try:
-            valid_name = _DISPLAY_NAME.validate_python(name)
-        except ValidationError:
-            raise invalid_settings("Name must be 1-100 printable characters.") from None
-        try:
-            destination = validate_destination_url(destination_url)
-        except InvalidDestinationError as exc:
-            raise invalid_destination(exc) from None
-        attempts = self._defaults.max_attempts if max_attempts is None else max_attempts
-        timeout = self._defaults.timeout_seconds if timeout_seconds is None else timeout_seconds
-        return _ValidatedInput(
-            name=valid_name,
-            destination_url=destination,
-            max_attempts=_in_range(attempts, MIN_ATTEMPTS, MAX_ATTEMPTS, "max_attempts"),
-            timeout_seconds=_in_range(
-                timeout, MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, "timeout_seconds"
-            ),
-        )
+        tenant: TenantContext,
+        actor: Actor,
+        action: AuditAction,
+        endpoint: WebhookEndpoint,
+        now: datetime,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        AuditTrail(self._session, tenant).record(actor, action, endpoint.id, now, details)
+        await self._session.commit()
 
     async def create(
         self,
         tenant: TenantContext,
+        actor: Actor,
         name: str,
         destination_url: str,
         max_attempts: int | None,
         timeout_seconds: int | None,
-    ) -> CreatedEndpoint:
-        valid = self._validate(name, destination_url, max_attempts, timeout_seconds)
-        endpoints = EndpointRepository(self._session, tenant)
+    ) -> IssuedEndpoint:
+        settings = EndpointSettings(
+            name=_valid_name(name),
+            destination_url=_valid_destination(destination_url),
+            max_attempts=_valid_attempts(
+                self._defaults.max_attempts if max_attempts is None else max_attempts
+            ),
+            timeout_seconds=_valid_timeout(
+                self._defaults.timeout_seconds if timeout_seconds is None else timeout_seconds
+            ),
+        )
+        endpoints = self._endpoints(tenant)
         await endpoints.lock_tenant()
         if await endpoints.count_live() >= MAX_ENDPOINTS_PER_USER:
             raise endpoint_limit_reached()  # lock released by session teardown
@@ -133,19 +218,105 @@ class EndpointService:
         now = self._clock()
         token = generate_capture_token()
         endpoint = WebhookEndpoint(
-            name=valid.name,
+            name=settings.name,
             capture_token_hash=token.token_hash,
             capture_token_prefix=token.display_prefix,
-            destination_url=valid.destination_url,
-            max_attempts=valid.max_attempts,
-            timeout_seconds=valid.timeout_seconds,
+            destination_url=settings.destination_url,
+            max_attempts=settings.max_attempts,
+            timeout_seconds=settings.timeout_seconds,
             created_at=now,
             updated_at=now,
         )
         endpoints.add(endpoint)
-        await self._session.commit()
-        return CreatedEndpoint(
-            endpoint=endpoint,
-            capture_token=token.plaintext,
-            capture_url=build_capture_url(self._defaults.public_origin, token.plaintext),
+        await self._session.flush()  # assigns endpoint.id for the audit record
+        await self._commit_with_audit(
+            tenant, actor, AuditAction.ENDPOINT_CREATED, endpoint, now, created_details(settings)
+        )
+        return self._issued(endpoint, token.plaintext)
+
+    async def list_endpoints(self, tenant: TenantContext) -> Sequence[WebhookEndpoint]:
+        return await self._endpoints(tenant).list_live()
+
+    async def get(self, tenant: TenantContext, endpoint_id: uuid.UUID) -> WebhookEndpoint:
+        endpoint = await self._endpoints(tenant).get_live(endpoint_id)
+        if endpoint is None:
+            raise endpoint_not_found()
+        return endpoint
+
+    async def update(
+        self, tenant: TenantContext, actor: Actor, endpoint_id: uuid.UUID, update: EndpointUpdate
+    ) -> WebhookEndpoint:
+        valid = _validated(update)  # no lock is held while rejecting input
+        endpoint = await self._locked(tenant, endpoint_id)
+        before = EndpointSettings.of(endpoint)
+        after = _apply(before, valid)
+        details = changed_details(before, after)
+        if not details:
+            await self._session.commit()  # releases the row lock
+            return endpoint
+
+        now = self._clock()
+        endpoint.name = after.name
+        endpoint.destination_url = after.destination_url
+        endpoint.max_attempts = after.max_attempts
+        endpoint.timeout_seconds = after.timeout_seconds
+        endpoint.updated_at = now
+        await self._commit_with_audit(
+            tenant, actor, AuditAction.ENDPOINT_UPDATED, endpoint, now, details
+        )
+        return endpoint
+
+    async def pause(
+        self, tenant: TenantContext, actor: Actor, endpoint_id: uuid.UUID
+    ) -> WebhookEndpoint:
+        endpoint = await self._locked(tenant, endpoint_id)
+        if endpoint.paused_at is not None:  # idempotent: no change, no record
+            await self._session.commit()
+            return endpoint
+        now = self._clock()
+        endpoint.paused_at = now
+        endpoint.updated_at = now
+        await self._commit_with_audit(tenant, actor, AuditAction.ENDPOINT_PAUSED, endpoint, now)
+        return endpoint
+
+    async def resume(
+        self, tenant: TenantContext, actor: Actor, endpoint_id: uuid.UUID
+    ) -> WebhookEndpoint:
+        endpoint = await self._locked(tenant, endpoint_id)
+        if endpoint.paused_at is None:  # idempotent: no change, no record
+            await self._session.commit()
+            return endpoint
+        now = self._clock()
+        endpoint.paused_at = None
+        endpoint.updated_at = now
+        await self._commit_with_audit(tenant, actor, AuditAction.ENDPOINT_RESUMED, endpoint, now)
+        return endpoint
+
+    async def rotate_token(
+        self, tenant: TenantContext, actor: Actor, endpoint_id: uuid.UUID
+    ) -> IssuedEndpoint:
+        endpoint = await self._locked(tenant, endpoint_id)
+        now = self._clock()
+        token = generate_capture_token()
+        endpoint.capture_token_hash = token.token_hash  # the old token stops resolving
+        endpoint.capture_token_prefix = token.display_prefix
+        endpoint.updated_at = now
+        await self._commit_with_audit(
+            tenant,
+            actor,
+            AuditAction.ENDPOINT_TOKEN_ROTATED,
+            endpoint,
+            now,
+            {"capture_token_prefix": token.display_prefix},
+        )
+        return self._issued(endpoint, token.plaintext)
+
+    async def delete(self, tenant: TenantContext, actor: Actor, endpoint_id: uuid.UUID) -> None:
+        """Soft delete (ADR-018): the token stops resolving at once; history is kept."""
+        endpoint = await self._locked(tenant, endpoint_id)
+        now = self._clock()
+        endpoint.deleted_at = now
+        endpoint.updated_at = now
+        await self._commit_with_audit(
+            tenant, actor, AuditAction.ENDPOINT_DELETED, endpoint, now, {"name": endpoint.name}
         )

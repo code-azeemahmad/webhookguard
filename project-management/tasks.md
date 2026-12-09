@@ -15,11 +15,11 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T011 Implement API key generation, hashing, listing, revocation. Must resolve to the same `CurrentUser`; define cookie+Bearer precedence and keep CSRF for cookie credentials (ADR-015 constraints). `done` (ADR-016; migration `0003`)
 - [x] T012 Add tenant-scoped repository/service patterns and isolation tests. `done` (ADR-017)
 - [x] T013 Implement endpoint model, capture token generation/hash lookup. `done` (ADR-018; domain layer only, routes in T014)
-- [ ] T014 Implement endpoint CRUD, pause/resume, audit records.
+- [x] T014 Implement endpoint CRUD, pause/resume, audit records. `done` (ADR-018, ADR-019)
 - [ ] T015 Purge expired/revoked `user_sessions` rows periodically (scheduler/sweeper process) with an `expires_at` index; consider a per-user active-session cap, a partial index `api_keys (user_id) WHERE revoked_at IS NULL` plus retention for revoked keys, "log out other sessions", and revoking all sessions on deactivation.
 
 ## Ingestion and asynchronous processing
-- [ ] T020 Implement bounded raw request capture and metadata preservation. Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question).
+- [ ] T020 Implement bounded raw request capture and metadata preservation. Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question). Re-read the endpoint `FOR SHARE` (token hash, `deleted_at IS NULL`) inside the ingestion transaction so a rotation or delete that commits first always wins; test the interleaving (ADR-018).
 - [ ] T021 Implement provider signature adapter interface and initial provider(s).
 - [ ] T022 Implement configurable dedupe key and uniqueness enforcement.
 - [ ] T023 Persist event and outbox in one transaction; acknowledge after commit.
@@ -40,7 +40,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T041 Implement inbound signature verification and timestamp tolerance.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
-- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees.
+- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees. Also limit per-tenant/per-credential endpoint writes (create/delete churn, rotate, pause/resume) so soft-deleted endpoints and audit rows cannot grow without bound (T014 review).
 - [ ] T045 Complete tenant isolation and security test matrix. Includes the PostgreSQL row-level security design review deferred by ADR-017 (worker/dispatcher/sweeper bypass, per-transaction tenant setting).
 
 ## Frontend
@@ -54,10 +54,10 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Operations and release
 - [ ] T060 Add Prometheus metrics, Grafana dashboards, alerts.
-- [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production.
+- [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production. Consider shipping audit records to an external append-only sink (ADR-019 accepted limits).
 - [ ] T062 Add k6 load tests and establish baseline.
 - [ ] T063 Add CI Docker build and staging smoke tests. Publish to GHCR by digest on `main` only (`packages: write` scoped to that job); Trivy/Grype scan with fail threshold; SBOM + provenance attestation (`id-token`/`attestations: write` scoped); migration backward-compatibility and upgrade-from-previous-head tests; consider authenticated/mirrored image pulls if Docker Hub rate limits bite.
-- [ ] T064 Configure production deployment, TLS, private networks. File-based secrets (`*_FILE`), images pinned by digest, readiness on an internal-only port, `real_ip` handling if a load balancer fronts Nginx, migration/app roles via secret store.
+- [ ] T064 Configure production deployment, TLS, private networks. File-based secrets (`*_FILE`), images pinned by digest, readiness on an internal-only port, `real_ip` handling if a load balancer fronts Nginx, migration/app roles via secret store. Fail migrations closed in deployed environments when `MIGRATION_APP_ROLE` is unset, so `alembic_version` and the append-only `audit_logs` are always restricted (ADR-019).
 - [ ] T065 Configure encrypted backups, restore drill, retention.
 - [ ] T066 Verify end-to-end Definition of Done.
 - [ ] T067 Enable branch protection on `main` requiring `lint`, `test`, `security`, `smoke` checks (repository settings; needs owner action).

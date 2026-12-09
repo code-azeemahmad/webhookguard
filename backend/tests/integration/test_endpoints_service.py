@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
@@ -14,6 +15,8 @@ from app.common.config import AppEnv, Settings
 from app.common.errors import AppError
 from app.db.engine import create_async_db_engine, create_async_session_factory
 from app.db.tenancy import TenantContext
+from app.modules.audit.models import ActorType
+from app.modules.audit.trail import Actor
 from app.modules.auth.models import User
 from app.modules.endpoints import service as endpoint_service
 from app.modules.endpoints.capture import CaptureTokenLookup
@@ -26,6 +29,7 @@ pytestmark = pytest.mark.integration
 ORIGIN = "https://wg.example.com"
 NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 DEST = "https://receiver.example.com/hooks"
+ACTOR = Actor.session()
 
 
 @pytest.fixture
@@ -59,7 +63,7 @@ async def test_create_returns_capture_url_once_and_stores_only_the_hash(
     tenant = await _tenant(factory, "a@example.com")
 
     async with factory() as session:
-        created = await _service(session).create(tenant, "Stripe", DEST, None, None)
+        created = await _service(session).create(tenant, ACTOR, "Stripe", DEST, None, None)
 
     token = created.capture_token
     assert created.capture_url == f"{ORIGIN}/webhooks/in/{token}"
@@ -78,7 +82,7 @@ async def test_explicit_delivery_settings_override_defaults(
     tenant = await _tenant(factory, "a@example.com")
 
     async with factory() as session:
-        created = await _service(session).create(tenant, "GitHub", DEST, 3, 25)
+        created = await _service(session).create(tenant, ACTOR, "GitHub", DEST, 3, 25)
 
     assert (created.endpoint.max_attempts, created.endpoint.timeout_seconds) == (3, 25)
 
@@ -90,22 +94,17 @@ async def test_endpoint_limit_counts_only_non_deleted_endpoints(
     tenant = await _tenant(factory, "a@example.com")
     async with factory() as session:
         service = _service(session)
-        first = await service.create(tenant, "one", DEST, None, None)
-        await service.create(tenant, "two", DEST, None, None)
+        first = await service.create(tenant, ACTOR, "one", DEST, None, None)
+        await service.create(tenant, ACTOR, "two", DEST, None, None)
 
         with pytest.raises(AppError) as excinfo:
-            await service.create(tenant, "three", DEST, None, None)
+            await service.create(tenant, ACTOR, "three", DEST, None, None)
     assert excinfo.value.status_code == 409
     assert excinfo.value.code == "ENDPOINT_LIMIT_REACHED"
 
     async with factory() as session:
-        await session.execute(
-            update(WebhookEndpoint)
-            .where(WebhookEndpoint.id == first.endpoint.id)
-            .values(deleted_at=NOW)
-        )
-        await session.commit()
-        assert (await _service(session).create(tenant, "three", DEST, None, None)).endpoint
+        await _service(session).delete(tenant, ACTOR, first.endpoint.id)
+        assert (await _service(session).create(tenant, ACTOR, "three", DEST, None, None)).endpoint
 
 
 async def test_capture_lookup_resolves_only_live_tokens(
@@ -113,7 +112,7 @@ async def test_capture_lookup_resolves_only_live_tokens(
 ) -> None:
     tenant = await _tenant(factory, "a@example.com")
     async with factory() as session:
-        created = await _service(session).create(tenant, "Stripe", DEST, None, None)
+        created = await _service(session).create(tenant, ACTOR, "Stripe", DEST, None, None)
     token = created.capture_token
 
     async with factory() as session:
@@ -139,7 +138,7 @@ async def test_endpoints_are_tenant_scoped(factory: async_sessionmaker[AsyncSess
     alice = await _tenant(factory, "a@example.com")
     bob = await _tenant(factory, "b@example.com")
     async with factory() as session:
-        created = await _service(session).create(alice, "Stripe", DEST, None, None)
+        created = await _service(session).create(alice, ACTOR, "Stripe", DEST, None, None)
 
     async with factory() as session:
         assert await EndpointRepository(session, bob).get(created.endpoint.id) is None
@@ -172,7 +171,7 @@ async def test_database_enforces_bounds_and_https(
 ) -> None:
     tenant = await _tenant(factory, "a@example.com")
     async with factory() as session:
-        created = await _service(session).create(tenant, "Stripe", DEST, None, None)
+        created = await _service(session).create(tenant, ACTOR, "Stripe", DEST, None, None)
 
     async with factory() as session:
         with pytest.raises(IntegrityError) as excinfo:
@@ -187,8 +186,8 @@ async def test_capture_token_hash_is_unique(factory: async_sessionmaker[AsyncSes
     tenant = await _tenant(factory, "a@example.com")
     async with factory() as session:
         service = _service(session)
-        first = await service.create(tenant, "one", DEST, None, None)
-        second = await service.create(tenant, "two", DEST, None, None)
+        first = await service.create(tenant, ACTOR, "one", DEST, None, None)
+        second = await service.create(tenant, ACTOR, "two", DEST, None, None)
 
     async with factory() as session:
         with pytest.raises(IntegrityError) as excinfo:
@@ -207,12 +206,12 @@ async def test_concurrent_creates_cannot_exceed_the_limit(
     tenant = await _tenant(factory, "a@example.com")
     async with factory() as session:
         for i in range(2):
-            await _service(session).create(tenant, f"e{i}", DEST, None, None)
+            await _service(session).create(tenant, ACTOR, f"e{i}", DEST, None, None)
 
     async def attempt(i: int) -> bool:
         async with factory() as session:
             try:
-                await _service(session).create(tenant, f"race{i}", DEST, None, None)
+                await _service(session).create(tenant, ACTOR, f"race{i}", DEST, None, None)
             except AppError as exc:
                 assert exc.code == "ENDPOINT_LIMIT_REACHED"
                 return False
@@ -250,7 +249,7 @@ async def test_service_rejects_unsafe_destination_without_writing(
     async with factory() as session:
         with pytest.raises(AppError) as excinfo:
             await _service(session).create(
-                tenant, "Internal", "https://10.0.0.5/hook?token=s3cr3t", None, None
+                tenant, ACTOR, "Internal", "https://10.0.0.5/hook?token=s3cr3t", None, None
             )
 
     assert excinfo.value.code == "INVALID_DESTINATION"
@@ -282,7 +281,7 @@ async def test_service_validates_name_and_delivery_settings(
 
     async with factory() as session:
         with pytest.raises(AppError) as excinfo:
-            await _service(session).create(tenant, name, DEST, max_attempts, timeout_seconds)
+            await _service(session).create(tenant, ACTOR, name, DEST, max_attempts, timeout_seconds)
 
     assert (excinfo.value.code, excinfo.value.status_code) == ("INVALID_ENDPOINT_SETTINGS", 422)
 
@@ -294,7 +293,7 @@ async def test_destination_is_stored_normalised(
 
     async with factory() as session:
         created = await _service(session).create(
-            tenant, "Upper", "HTTPS://Receiver.Example.COM/Hooks?A=1", None, None
+            tenant, ACTOR, "Upper", "HTTPS://Receiver.Example.COM/Hooks?A=1", None, None
         )
 
     assert created.endpoint.destination_url == "https://receiver.example.com/Hooks?A=1"
@@ -311,3 +310,20 @@ def test_defaults_come_from_settings() -> None:
     defaults = EndpointDefaults.from_settings(settings)
 
     assert defaults == EndpointDefaults(public_origin=ORIGIN, max_attempts=5, timeout_seconds=13)
+
+
+async def test_actor_type_constraint_matches_the_enum(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with factory() as session:
+        definition = (
+            await session.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_audit_logs_actor_type_known'"
+                )
+            )
+        ).scalar_one()
+
+    allowed = set(re.findall(r"'([^']+)'::", definition))
+    assert allowed == {member.value for member in ActorType}

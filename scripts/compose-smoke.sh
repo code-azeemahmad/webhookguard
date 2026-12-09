@@ -101,6 +101,19 @@ key_status="$(curl -s -o /dev/null -w '%{http_code}' -K - "$BASE/api/v1/auth/me"
 [ "$(http_status -b "$JAR" "$BASE/api/v1/auth/me")" = "401" ] || fail "session must be revoked"
 pass "auth: register, CSRF rejection, login cookie, me, API key via Bearer, server-side logout"
 
+# --- Endpoints via API key (T014): created, no-store, token only in the response ----------
+dest_secret="smoke-dest-secret-$(rand)"
+endpoint_body="{\"name\":\"smoke\",\"destination_url\":\"https://receiver.example.com/h?k=${dest_secret}\"}"
+endpoint_response="$(curl -s -D "$WORK/endpoint_headers" -K - -X POST "$BASE/api/v1/endpoints" \
+  -H 'Content-Type: application/json' -d "$endpoint_body" \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"
+grep -q '^HTTP/[0-9.]* 201' "$WORK/endpoint_headers" || fail "create endpoint via nginx"
+grep -qi '^cache-control: no-store' "$WORK/endpoint_headers" || fail "endpoint response must be no-store"
+capture_token="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["capture_token"])' \
+  <<<"$endpoint_response")" || fail "endpoint response has no capture token"
+case "$capture_token" in wgc_*) ;; *) fail "unexpected capture token format" ;; esac
+pass "endpoint created with an API key via nginx; response is no-store"
+
 # --- Proxy trust (client IP spoofing) ---------------------------------------------------
 rendered="$(dc exec -T nginx cat /etc/nginx/wg_proxy_headers.conf)"
 contains "$rendered" 'proxy_set_header X-Forwarded-For $remote_addr;' \
@@ -151,6 +164,15 @@ for denied in 'CREATE TABLE smoke_should_fail (i int)' \
 done
 if app_psql 'SELECT 1' postgres >/dev/null 2>&1; then fail "app role must not connect to 'postgres'"; fi
 pass "app role cannot create tables/temp tables, rewrite alembic_version, or reach other DBs"
+# The auth round trip created an API key, so there is at least one audit record (ADR-019).
+[ "$(app_psql "SELECT count(*) FROM audit_logs WHERE action IN ('api_key.created', 'endpoint.created')")" = "2" ] \
+  || fail "API key and endpoint creation were not both audited"
+app_psql 'SELECT details::text FROM audit_logs' | grep -q "$dest_secret" \
+  && fail "destination URL written to the audit log"
+for denied in "UPDATE audit_logs SET action = 'x'" 'DELETE FROM audit_logs' 'TRUNCATE audit_logs'; do
+  if app_psql "$denied" >/dev/null 2>&1; then fail "app role must not be able to: $denied"; fi
+done
+pass "audit log is written and append-only for the app role"
 
 # --- Process hardening -------------------------------------------------------------------
 [ "$(dc exec -T api id -u)" = "10001" ] || fail "api must run as uid 10001"
@@ -185,6 +207,8 @@ api_logs="$(dc logs --no-color --no-log-prefix api)"
 contains "$api_logs" "$token" && fail "token leaked to api logs"
 contains "$api_logs" "smoke-test-password-123" && fail "password leaked to api logs"
 contains "$api_logs" "$api_key" && fail "API key leaked to api logs"
+contains "$api_logs" "$capture_token" && fail "issued capture token leaked to api logs"
+contains "$api_logs" "$dest_secret" && fail "destination URL leaked to api logs"
 python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):
@@ -204,6 +228,7 @@ contains "$nginx_logs" '/webhooks/in/[REDACTED]' || fail "nginx did not log reda
 contains "$nginx_logs" "$token" && fail "capture token leaked to nginx logs"
 contains "$nginx_logs" "query-secret" && fail "query string leaked to nginx logs"
 contains "$nginx_logs" "$api_key" && fail "API key leaked to nginx logs"
+contains "$nginx_logs" "$capture_token" && fail "issued capture token leaked to nginx logs"
 pass "capture token and query string absent from nginx access+error logs (incl. 413/5xx)"
 
 echo "All smoke checks passed."

@@ -2,7 +2,8 @@
 
 from app.db.base import Base
 from app.modules.api_keys.models import ApiKey
+from app.modules.audit.models import AuditLog
 from app.modules.auth.models import User, UserSession
 from app.modules.endpoints.models import WebhookEndpoint
 
-__all__ = ["ApiKey", "Base", "User", "UserSession", "WebhookEndpoint"]
+__all__ = ["ApiKey", "AuditLog", "Base", "User", "UserSession", "WebhookEndpoint"]

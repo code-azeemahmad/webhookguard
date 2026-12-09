@@ -8,6 +8,8 @@ import re
 
 from sqlalchemy import Connection, text
 
+# Tables the application may insert into and read, but never change (ADR-019).
+APPEND_ONLY_TABLES = ("audit_logs",)
 # PostgreSQL unquoted-identifier shape; rejects anything that could break out of quoting.
 ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
@@ -19,3 +21,11 @@ def restrict_app_role(connection: Connection, role: str) -> None:
     connection.execute(
         text(f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON alembic_version FROM {quoted}")
     )
+    for table in APPEND_ONLY_TABLES:
+        # Absent when migrated to a revision before the table existed.
+        if connection.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar() is None:
+            continue
+        # Constant table names; FK cascades still run (they use the owner's privileges).
+        connection.execute(
+            text(f"REVOKE UPDATE, DELETE, TRUNCATE ON {table} FROM {quoted}")  # noqa: S608
+        )

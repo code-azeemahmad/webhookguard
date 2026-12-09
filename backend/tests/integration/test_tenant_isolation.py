@@ -23,9 +23,11 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import text
 
 from app.api.principal import CurrentTenant
 from app.common.config import AppEnv, Settings
+from app.db.engine import create_migration_engine
 from app.main import create_app
 
 pytestmark = pytest.mark.integration
@@ -71,6 +73,21 @@ async def _view_api_key(owner: httpx.AsyncClient, ids: Ids) -> Any:
     return next((item for item in listed if item["id"] == ids["key_id"]), None)
 
 
+async def _create_endpoint(owner: httpx.AsyncClient) -> Ids:
+    body = {"name": "isolation", "destination_url": "https://receiver.example.com/h"}
+    response = await owner.post("/api/v1/endpoints", json=body)
+    assert response.status_code == 201
+    return {"endpoint_id": str(response.json()["data"]["id"])}
+
+
+async def _view_endpoint(owner: httpx.AsyncClient, ids: Ids) -> Any:
+    response = await owner.get(f"/api/v1/endpoints/{ids['endpoint_id']}")
+    assert response.status_code == 200
+    return response.json()["data"]
+
+
+ENDPOINT = "/api/v1/endpoints/{endpoint_id}"
+
 RESOURCE_FAMILIES = (
     ResourceFamily(
         name="api_keys",
@@ -81,6 +98,23 @@ RESOURCE_FAMILIES = (
         probes=(Probe("DELETE", "/api/v1/api-keys/{key_id}"),),
         id_key="key_id",
         accepts_api_keys=False,
+    ),
+    ResourceFamily(
+        name="endpoints",
+        list_path="/api/v1/endpoints",
+        create_path="/api/v1/endpoints",
+        create=_create_endpoint,
+        view=_view_endpoint,
+        probes=(
+            Probe("GET", ENDPOINT),
+            Probe("PATCH", ENDPOINT, body=lambda _: {"name": "taken over"}),
+            Probe("POST", ENDPOINT + "/pause"),
+            Probe("POST", ENDPOINT + "/resume"),
+            Probe("POST", ENDPOINT + "/rotate-token"),
+            Probe("DELETE", ENDPOINT),
+        ),
+        id_key="endpoint_id",
+        accepts_api_keys=True,
     ),
 )
 
@@ -135,6 +169,16 @@ def _listed_ids(response: httpx.Response) -> set[str]:
     return {str(item["id"]) for item in response.json()["data"]}
 
 
+def _audit_count(database_url: str) -> int:
+    """All tenants' audit records: foreign probes must not add any (ADR-019)."""
+    engine = create_migration_engine(database_url)
+    try:
+        with engine.connect() as conn:
+            return int(conn.execute(text("SELECT count(*) FROM audit_logs")).scalar_one())
+    finally:
+        engine.dispose()
+
+
 async def _send(client: httpx.AsyncClient, probe: Probe, ids: Ids) -> httpx.Response:
     body = probe.body(ids) if probe.body else None
     return await client.request(probe.method, probe.url(ids), json=body)
@@ -142,7 +186,7 @@ async def _send(client: httpx.AsyncClient, probe: Probe, ids: Ids) -> httpx.Resp
 
 @pytest.mark.parametrize("family", RESOURCE_FAMILIES, ids=lambda f: f.name)
 async def test_other_tenants_cannot_see_or_touch_resources(
-    app: FastAPI, family: ResourceFamily
+    app: FastAPI, clean_database: str, family: ResourceFamily
 ) -> None:
     async with (
         _tenant(app, "owner@example.com") as owner,
@@ -153,6 +197,7 @@ async def test_other_tenants_cannot_see_or_touch_resources(
         missing = {name: str(uuid.uuid4()) for name in ids}
         before = await family.view(owner, ids)
         assert before is not None
+        audit_before = _audit_count(clean_database)
 
         assert ids[family.id_key] not in _listed_ids(await other.get(family.list_path))
 
@@ -165,10 +210,16 @@ async def test_other_tenants_cannot_see_or_touch_resources(
                 assert (foreign.status_code, foreign.json()) == (absent.status_code, absent.json())
 
                 by_key = await _send(other_by_key, probe, ids)
+                absent_by_key = await _send(other_by_key, probe, missing)
                 expected = 404 if family.accepts_api_keys else 403
                 assert by_key.status_code == expected, f"{label} via API key"
+                assert (by_key.status_code, by_key.json()) == (
+                    absent_by_key.status_code,
+                    absent_by_key.json(),
+                ), f"{label} via API key"
 
         assert await family.view(owner, ids) == before, "foreign probes changed the resource"
+        assert _audit_count(clean_database) == audit_before, "foreign probes were audited"
 
         # Positive control: the probes reach a real handler for the owner.
         for probe in family.probes:

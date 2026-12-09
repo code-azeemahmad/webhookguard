@@ -15,6 +15,18 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 
 Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
 
+### Endpoint contract (implemented, T014, ADR-018)
+- Accepts a dashboard session or an API key (no `SESSION_REQUIRED`: only key management is session-only). All `/endpoints` responses send `Cache-Control: no-store`.
+- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","status": "active"|"paused","paused_at","created_at","updated_at"}`. It never contains the capture token or its hash.
+- `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The stored destination is normalised (lowercase scheme and host).
+- `GET /endpoints` → `200` list, newest first. `GET /endpoints/{id}` → `200` endpoint object.
+- `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`; empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused.
+- `POST /endpoints/{id}/pause`, `/resume` → `200` endpoint object; idempotent.
+- `POST /endpoints/{id}/rotate-token` → `200` endpoint object plus a new `capture_token` and `capture_url`; the old token stops working immediately. Not idempotent: each call issues a new token.
+- `DELETE /endpoints/{id}` → `200` `data: null`. Soft delete: the capture token stops working, the endpoint disappears from all reads, and its history is kept. A second delete returns `404`.
+- Unknown, deleted, or another user's endpoint → `404 ENDPOINT_NOT_FOUND` for every operation.
+- Every change is recorded in the audit log (ADR-019).
+
 ### API key contract (implemented, T011, ADR-016)
 - Key management requires a dashboard session; a request authenticated by an API key gets `403 SESSION_REQUIRED`.
 - `POST /api-keys` `{"name": "1-100 chars", "expires_in_days": 1-365 | null}` → `201` `{"id","name","key_prefix","created_at","expires_at","last_used_at","key"}`. `key` (`wgk_…`) is returned only here. At most 25 unrevoked keys per user, otherwise `409 API_KEY_LIMIT_REACHED`.
@@ -38,6 +50,10 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
 | `SESSION_REQUIRED` | 403 | API key used for a session-only operation (key management) |
+| `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
+| `ENDPOINT_LIMIT_REACHED` | 409 | 100 endpoints already exist |
+| `INVALID_DESTINATION` | 422 | Destination rejected by the service's save-time validation. HTTP clients normally get `VALIDATION_ERROR` first from the request schema; messages never echo the URL |
+| `INVALID_ENDPOINT_SETTINGS` | 422 | Name or delivery settings rejected by the service (HTTP clients normally get `VALIDATION_ERROR` first) |
 | `API_KEY_NOT_FOUND` | 404 | No such unrevoked key for this user |
 | `API_KEY_LIMIT_REACHED` | 409 | 25 unrevoked keys already exist |
 | `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
@@ -52,9 +68,10 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | GET | `/endpoints` | List owned endpoints |
 | GET | `/endpoints/{id}` | Get owned endpoint |
 | PATCH | `/endpoints/{id}` | Update configuration |
-| DELETE | `/endpoints/{id}` | Delete/disable according to retention policy |
+| DELETE | `/endpoints/{id}` | Soft delete (ADR-018) |
 | POST | `/endpoints/{id}/pause` | Pause |
 | POST | `/endpoints/{id}/resume` | Resume |
+| POST | `/endpoints/{id}/rotate-token` | Issue a new capture token (shown once) |
 
 ## Events and attempts
 | Method | Path | Purpose |
