@@ -17,6 +17,7 @@ APP_ROOT = Path(__file__).resolve().parents[3] / "app"
 # Classes allowed to query tenant-owned models without a tenant, with the reason.
 UNSCOPED_ALLOWED: dict[str, str] = {
     "ApiKeyCredentialLookup": "authentication: resolves the tenant from a presented key hash",
+    "CaptureTokenLookup": "ingestion: resolves the endpoint (and tenant) from a capture token",
 }
 # Modules allowed to construct TenantContext from an id.
 TENANT_CONTEXT_FACTORIES = {"app/api/principal.py", "app/db/tenancy.py"}

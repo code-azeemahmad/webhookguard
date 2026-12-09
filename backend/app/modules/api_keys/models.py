@@ -5,11 +5,11 @@ from datetime import datetime
 from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.common.text import DISPLAY_NAME_MAX_LENGTH
 from app.db.base import Base
 from app.db.tenancy import TenantOwned
 from app.modules.auth.models import TOKEN_HASH_BYTES
 
-API_KEY_NAME_MAX_LENGTH = 100
 KEY_PREFIX_MAX_LENGTH = 16
 
 
@@ -24,7 +24,7 @@ class ApiKey(TenantOwned, Base):
     )
 
     # id and user_id (tenant owner) come from TenantOwned.
-    name: Mapped[str] = mapped_column(String(API_KEY_NAME_MAX_LENGTH))
+    name: Mapped[str] = mapped_column(String(DISPLAY_NAME_MAX_LENGTH))
     # Non-secret display prefix ("wgk_" + 8 chars) so users can tell keys apart.
     key_prefix: Mapped[str] = mapped_column(String(KEY_PREFIX_MAX_LENGTH))
     key_hash: Mapped[bytes] = mapped_column(LargeBinary(TOKEN_HASH_BYTES), unique=True)
