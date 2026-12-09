@@ -13,3 +13,8 @@ wg_api +ping
 # scripts, so they stay within wg:celery:* too. Key enumeration (SCAN, RANDOMKEY, DBSIZE),
 # SELECT and PUBSUB introspection are denied: key patterns do not limit them.
 wg_worker ~wg:celery:* +@all -@dangerous -@scripting +evalsha +script|load -scan -randomkey -dbsize -select -pubsub
+# wg_dispatcher: publish only (T025, ADR-024), measured with MONITOR on the real publish path
+# (no queue declaration; Celery publishes to the queue key through the anonymous exchange):
+# PING and LPUSH on the one queue key. Write-only key access: it can never pop, read or
+# delete messages, touch other keys, or run scripts.
+wg_dispatcher %W~wg:celery:deliveries +ping +lpush

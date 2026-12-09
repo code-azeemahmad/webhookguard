@@ -14,10 +14,21 @@ from app.models import Base as RegisteredBase  # noqa: F401  (registers all mode
 
 APP_ROOT = Path(__file__).resolve().parents[3] / "app"
 
-# Classes allowed to query tenant-owned models without a tenant, with the reason.
-UNSCOPED_ALLOWED: dict[str, str] = {
-    "ApiKeyCredentialLookup": "authentication: resolves the tenant from a presented key hash",
-    "CaptureTokenLookup": "ingestion: resolves the endpoint (and tenant) from a capture token",
+# Classes allowed to query tenant-owned models without a tenant: (module, class) -> the
+# tenant models it may touch, and the reason. Any other tenant model there is a violation.
+UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
+    ("app/modules/api_keys/repository.py", "ApiKeyCredentialLookup"): (
+        frozenset({"ApiKey"}),
+        "authentication: resolves the tenant from a presented key hash",
+    ),
+    ("app/modules/endpoints/capture.py", "CaptureTokenLookup"): (
+        frozenset({"WebhookEndpoint"}),
+        "ingestion: resolves the endpoint (and tenant) from a capture token",
+    ),
+    ("app/modules/outbox/claims.py", "OutboxClaimer"): (
+        frozenset({"OutboxRecord"}),
+        "dispatcher (system process): claims due outbox records by lease (ADR-024)",
+    ),
 }
 # Modules allowed to construct TenantContext from an id.
 TENANT_CONTEXT_FACTORIES = {
@@ -44,7 +55,13 @@ def _call_name(call: ast.Call) -> str | None:
 
 
 def _first_arg_name(call: ast.Call) -> str | None:
-    return call.args[0].id if call.args and isinstance(call.args[0], ast.Name) else None
+    """``Model`` or the model of ``Model.column`` (e.g. ``select(Model.id, ...)``)."""
+    if not call.args:
+        return None
+    arg = call.args[0]
+    if isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name):
+        arg = arg.value
+    return arg.id if isinstance(arg, ast.Name) else None
 
 
 class _Scanner(ast.NodeVisitor):
@@ -59,7 +76,7 @@ class _Scanner(ast.NodeVisitor):
         self.generic_visit(node)
         self.classes.pop()
 
-    def _allowed(self) -> bool:
+    def _allowed(self, target: str | None) -> bool:
         for cls in self.classes:
             bases = {
                 b.value.id
@@ -67,7 +84,10 @@ class _Scanner(ast.NodeVisitor):
                 else getattr(b, "id", None)
                 for b in cls.bases
             }
-            if "TenantScopedRepository" in bases or cls.name in UNSCOPED_ALLOWED:
+            if "TenantScopedRepository" in bases:
+                return True
+            models, _reason = UNSCOPED_ALLOWED.get((self.path, cls.name), (frozenset(), ""))
+            if target in models:
                 return True
         return False
 
@@ -80,7 +100,7 @@ class _Scanner(ast.NodeVisitor):
         direct = (
             name in STATEMENT_FUNCS or name in SESSION_METHODS
         ) and target in self.tenant_models
-        if (direct or name == "merge") and not self._allowed():
+        if (direct or name == "merge") and not self._allowed(target):
             self.violations.append(f"{where}: unscoped {name}({target or '...'})")
         self.generic_visit(node)
 
@@ -125,3 +145,22 @@ class ApiKeyCredentialLookup:
         return select(ApiKey, User)
 """
     assert _scan(source, "app/modules/api_keys/repository.py") == []
+
+
+def test_guard_limits_named_lookups_to_their_module_and_models() -> None:
+    source = """
+class OutboxClaimer:
+    def claim(self):
+        select(OutboxRecord.id, OutboxRecord.available_at)
+        update(OutboxRecord)
+        select(WebhookEvent.body)
+        update(WebhookEndpoint)
+"""
+    allowed_here = _scan(source, "app/modules/outbox/claims.py")
+    elsewhere = _scan(source, "app/modules/other/claims.py")
+
+    assert [v.split(": ", 1)[1] for v in allowed_here] == [
+        "unscoped select(WebhookEvent)",
+        "unscoped update(WebhookEndpoint)",
+    ]
+    assert len(elsewhere) == 4

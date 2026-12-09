@@ -21,4 +21,8 @@ def enqueue_delivery(app: Celery, event_id: uuid.UUID) -> None:
         routing_key=DELIVERY_QUEUE,
         retry=False,
         ignore_result=True,
+        # No declaration: Celery routes a direct queue through the anonymous exchange (an
+        # LPUSH to the queue key), so publishing needs no binding. The worker declares the
+        # queue when it consumes. This keeps the dispatcher's Redis user to PING + LPUSH.
+        declare=[],
     )

@@ -355,8 +355,9 @@ async def test_composite_fks_reject_cross_tenant_children(
             "'disabled', 'pending', now(), now())"
         ),
         "fk_outbox_event_id_webhook_events": (
-            "INSERT INTO outbox (id, user_id, event_id, created_at) "
-            "VALUES (gen_random_uuid(), :stranger, :event, now())"
+            "INSERT INTO outbox "
+            "(id, user_id, event_id, created_at, available_at, publish_attempts) "
+            "VALUES (gen_random_uuid(), :stranger, :event, now(), now(), 0)"
         ),
     }
     for constraint, sql in statements.items():

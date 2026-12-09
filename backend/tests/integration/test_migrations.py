@@ -184,3 +184,95 @@ def test_migrations_reject_invalid_app_role_name(
 
     with pytest.raises(ValueError, match="MIGRATION_APP_ROLE"):
         command.upgrade(config, "head")
+
+
+def test_outbox_claim_columns_backfill_existing_records(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    from tests.integration.seeding import seed_captures
+
+    config = _config(monkeypatch, scratch_database_url)
+    command.upgrade(config, "head")
+    seed_captures(scratch_database_url, 2)
+    command.downgrade(config, "0007")  # records now predate the claim columns
+    engine = create_migration_engine(scratch_database_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE outbox SET created_at = created_at - interval '1 hour'"))
+        command.upgrade(config, "0008")
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT available_at = created_at, claim_token IS NULL,"
+                    " publish_attempts, last_publish_error IS NULL FROM outbox"
+                )
+            ).all()
+    finally:
+        engine.dispose()
+
+    assert [tuple(r) for r in rows] == [(True, True, 0, True)] * 2
+
+
+def test_dispatcher_role_can_dispatch_but_not_read_tenant_data(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    import uuid
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.orm import sessionmaker
+
+    from app.common.config import AppEnv, Settings
+    from app.db.engine import create_sync_db_engine
+    from app.workers.dispatcher import OutboxDispatcher
+    from tests.integration.seeding import seed_captures
+
+    role, password = f"wg_disp_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_DISPATCHER_ROLE", role)
+    admin = create_migration_engine(scratch_database_url)
+    with admin.begin() as conn:  # mirrors 01-roles.sh: login, no default privileges
+        conn.execute(text(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
+    role_url = make_url(scratch_database_url).set(username=role, password=password)
+    dispatcher_engine = create_sync_db_engine(
+        Settings(app_env=AppEnv.TEST, database_url=role_url.render_as_string(False))
+    )
+    try:
+        command.upgrade(config, "head")
+        command.upgrade(config, "head")  # idempotent on a re-run
+        [event_id] = seed_captures(scratch_database_url, 1)
+
+        published: list[uuid.UUID] = []
+        sessions = sessionmaker(dispatcher_engine, expire_on_commit=False)
+        assert OutboxDispatcher(sessions, published.append).dispatch_once().published == 1
+        assert published == [event_id]
+
+        denied = [
+            "SELECT body FROM webhook_events",
+            "SELECT id FROM webhook_endpoints",
+            "SELECT user_id FROM outbox",
+            "INSERT INTO outbox (id, user_id, event_id, created_at, available_at)"
+            " VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), now(), now())",
+            "DELETE FROM outbox",
+            "UPDATE outbox SET event_id = gen_random_uuid()",
+            "TRUNCATE outbox",
+        ]
+        for statement in denied:
+            with dispatcher_engine.connect() as conn:
+                with pytest.raises(ProgrammingError, match="permission denied"):
+                    conn.execute(text(statement))
+    finally:
+        dispatcher_engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP OWNED BY "{role}"'))
+            conn.execute(text(f'DROP ROLE "{role}"'))
+        admin.dispose()
+
+
+def test_migrations_reject_invalid_dispatcher_role_name(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_DISPATCHER_ROLE", 'x"; DROP TABLE outbox; --')
+
+    with pytest.raises(ValueError, match="MIGRATION_DISPATCHER_ROLE"):
+        command.upgrade(config, "head")

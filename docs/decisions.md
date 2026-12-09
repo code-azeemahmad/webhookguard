@@ -238,7 +238,7 @@
 - **Commit outcome unknown:** if the connection drops after `COMMIT` reaches the server, the provider gets `500` but the event exists. A retry then stores a duplicate. This is consistent with at-least-once delivery; dedupe is T022.
 - **Stored as received, not yet protected:** credential-like headers outside the excluded names (e.g. `X-Api-Key`, signature headers), query strings and bodies are stored in plaintext. Decide what the dashboard shows and what delivery forwards before T03x/T05x; payload encryption is deferred (below).
 - **Tenant:** `lock_for_capture` derives the `TenantContext` from the endpoint row (ADR-017 category 2; `capture.py` is on the guard's factory allowlist). The earlier unlocked `CaptureTokenLookup.resolve()` was removed, so no lookup path can skip the lock or the owner check. `webhook_events` and `outbox` are tenant-owned with composite FKs `(endpoint_id, user_id)` and `(event_id, user_id)`.
-- **Outbox:** `outbox (id, user_id, event_id, created_at, published_at)` (CHECK `published_at >= created_at`), with a partial index on `created_at WHERE published_at IS NULL`. Claim and lease columns are added by the dispatcher (T025). There is no unique constraint on `event_id`, so replay can add records.
+- **Outbox:** `outbox (id, user_id, event_id, created_at, published_at)` (CHECK `published_at >= created_at`), with a partial index on `created_at WHERE published_at IS NULL`. Claim and lease columns are added by the dispatcher (T025; implemented in ADR-024, which also replaces that index). There is no unique constraint on `event_id`, so replay can add records.
 - **Event status:** `pending` only. Delivery states arrive with T030+ (a CHECK pinned to `EventStatus` by a test).
 - **Redis is not involved:** ingestion succeeds while Redis is unavailable (tested). Publishing is the dispatcher's job.
 - **Deferred:** payload encryption at rest and retention (FR-22, NFR-10, T045/T06x); rate limits (T044); dedupe columns (T022); signature verification (T021).
@@ -343,7 +343,7 @@
   - Mitigations: the image is pinned by digest (Redis 7.4.12); Redis runs as uid 999 with `cap_drop: ALL`; `maxmemory 64mb` (`WG_REDIS_MAXMEMORY`) under a 128 MiB container limit, with `noeviction`, so writes past the cap fail with OOM instead of evicting broker keys.
   - Rejected alternative: a custom kombu transport whose lock releases with `WATCH`/`MULTI`. It drops scripting entirely, but subclasses kombu internals.
 - **Follow-ups:**
-  - **T025:** add a `wg_dispatcher` user (name `wg_[a-z]+`) with only what publishing needs (e.g. `PING`, `SMEMBERS`/`SADD` on the binding key, `LPUSH` on the queue; consider Redis 7 selectors), with a negative ACL test like the worker's. Treat "published" as "handed off": a Redis restart or OOM loses or refuses messages. Publish outside the outbox-claim transaction or under a lease, so a broker stall cannot hold row locks. Expect duplicate enqueues after a crash between publish and mark-published. A publisher must declare the queue (Celery's `send_task` does): kombu's Redis transport silently drops messages for an exchange with no binding yet. Never use `countdown`/`eta`, because delays past the visibility timeout cause duplicate delivery; PostgreSQL owns scheduling (ADR-005).
+  - **T025 (done, ADR-024):** add a `wg_dispatcher` user (name `wg_[a-z]+`) with only what publishing needs (e.g. `PING`, `SMEMBERS`/`SADD` on the binding key, `LPUSH` on the queue; consider Redis 7 selectors), with a negative ACL test like the worker's. Treat "published" as "handed off": a Redis restart or OOM loses or refuses messages. Publish outside the outbox-claim transaction or under a lease, so a broker stall cannot hold row locks. Expect duplicate enqueues after a crash between publish and mark-published. A publisher must declare the queue (Celery's `send_task` does): kombu's Redis transport silently drops messages for an exchange with no binding yet. (Corrected in ADR-024: this applies only to named exchanges; the dispatcher publishes through the anonymous exchange without declaring.) Never use `countdown`/`eta`, because delays past the visibility timeout cause duplicate delivery; PostgreSQL owns scheduling (ADR-005).
   - **T030:** treat a message only as a hint (the worker credential can push forged IDs). Load tenant, endpoint and state from PostgreSQL and claim atomically. Bound attempts per event, so a poison event that kills prefork children (`task_reject_on_worker_lost`) cannot redeliver forever.
   - **T031:** give the worker a third internal network that holds only the egress proxy, and keep the proxy off `backend`. The proxy denylist must include the backend and proxy subnets, `127.0.0.11`, and the Redis/PostgreSQL addresses. Before then, give the worker an env without `SECRET_KEY`; `Settings` currently requires it in deployed environments.
   - **T035:** re-enqueue events still unclaimed after a deadline (covers Redis restarts and lost messages).
@@ -351,6 +351,84 @@
   - **T064:** file-based secrets for the Redis passwords.
 
 **Reason:** FR-10, ADR-002 (Redis transport only), ADR-010 (sync worker), ADR-013 (worker egress constraint, least privilege), CLAUDE.md (at-least-once, no unrestricted payload logging), T024 implementation findings and security/code review (2026-12-09).
+
+### ADR-024: Outbox dispatcher
+**Decision (product owner confirmed its own polling process, retry forever with backoff, keeping published records and a measured Redis user; and, after review, a dedicated database role, health tied to the database loop, and shrinking the Redis user to a no-declare publish, 2026-12-09):**
+- **Process:** `python -m app.workers.dispatcher` runs as its own Compose service, `dispatcher`.
+  - Hardening matches the worker: non-root, read-only rootfs, `cap_drop: ALL`, `backend` network only, no egress, no forwarded-header trust.
+  - It polls PostgreSQL. After an empty or partial batch it waits 1 s (`POLL_INTERVAL_SECONDS`); after a full one it starts the next pass at once.
+  - Several dispatchers can run at once (tested with four).
+  - It is an unscoped system process (ADR-017 category 3). The tenant code guard allows `OutboxClaimer` in `app/modules/outbox/claims.py` to touch `OutboxRecord` only. The guard is keyed by module, class and models, and now also catches `select(Model.column)`.
+- **Database role** `WG_DISPATCHER_DB_USER` (default `webhookguard_dispatcher`):
+  - `01-roles.sh` creates it with `CONNECT` and schema `USAGE` only, and no default privileges.
+  - After every upgrade, the migration job (`MIGRATION_DISPATCHER_ROLE`, `migrations/privileges.py`) grants `SELECT (id, event_id, created_at, available_at, published_at, claim_token, publish_attempts)` and `UPDATE (available_at, published_at, claim_token, publish_attempts, last_publish_error)` on `outbox`.
+  - The role cannot read event bodies, endpoints, users or `outbox.user_id`, and cannot insert, delete or truncate. A real dispatch pass runs as this role in a migration test; the smoke test checks the denials.
+  - Existing data volumes need the role created by hand (or `down -v`), like the other roles.
+- **Claim columns** (migration `0008`):
+  - `available_at`: when the record may next be claimed. It is creation time (from the database clock: `statement_timestamp()` at ingestion, so API clock skew cannot delay dispatch), then claim time plus the lease, or failure time plus the backoff.
+  - `claim_token`.
+  - `publish_attempts`: server default 0.
+  - `last_publish_error`: the exception type name only, never the message.
+  - CHECKs: `publish_attempts >= 0`, and `published_at IS NULL OR claim_token IS NULL`.
+  - Index: `ix_outbox_unpublished_available_at (available_at, id) WHERE published_at IS NULL` replaces `ix_outbox_unpublished_created_at`.
+  - Backfill: `available_at = created_at` for existing rows (tested).
+- **Claim:** a single statement.
+  - A CTE picks due records (`published_at IS NULL AND available_at <= now`), ordered by `(available_at, id)`, `LIMIT 100`, `FOR UPDATE SKIP LOCKED`.
+  - The update sets `available_at = now + lease` and a fresh `claim_token`.
+  - The claim commits before any publish, so no row lock is held across broker I/O.
+  - `mark_published`, `record_failure` and `release` all match on `id` and `claim_token`, so a dispatcher that lost its claim changes nothing (tested). A published record never holds a token (enforced by the CHECK), so a token match also excludes published records.
+  - All times come from the database clock.
+- **Lease, 120 s:**
+  - A dispatcher stops starting publishes once half the lease has passed (monotonic clock) or a stop is requested, and releases the rest of the batch for immediate re-claim.
+  - The other half must cover the slowest publish that can still succeed: `PUBLISH_ROUND_TRIPS_BOUND` (10) × the 5 s broker socket timeout = 50 s. A unit test pins `LEASE × (1 − fraction) ≥ SLOWEST_PUBLISH`.
+  - A crashed dispatcher's records are re-published after at most 120 s.
+- **Publish and mark:**
+  - Each event ID goes out through `enqueue_delivery` (ADR-023: ID only, `retry=False`), then is marked published in its own short transaction.
+  - If the mark fails with a database error, the dispatcher logs `outbox_mark_failed` and releases the rest of the batch on a best-effort basis. The record itself stays claimed and is published again after the lease.
+  - If the mark finds the claim lost (the lease ran out and another dispatcher took the record), it logs `outbox_claim_lost` and does not count the record.
+- **At-least-once:** a crash between publish and mark publishes the record again after the lease (tested). Duplicate messages are expected, and T030's PostgreSQL claim makes handling them idempotent. "Published" means handed to Redis, which keeps no data across restarts; T035's sweeper re-enqueues events that stay unclaimed.
+- **Failures:**
+  - A failed publish (any `Exception`) increments `publish_attempts`, stores the exception type, and delays the record by `publish_backoff(attempts)`: 1 s doubling, ±20 % jitter, capped at 60 s. The rest of the batch gets the same delay.
+  - The process also backs off: after consecutive failed passes it waits `publish_backoff(failed_passes)`, and the count resets after a pass that publishes something. Otherwise records captured during an outage are due at once and would probe the broker every second.
+  - Publishing is retried forever; outbox records never reach a dead state.
+  - Database errors end the pass, and the loop waits 1 s doubling to 30 s (the exponent is bounded, so a long outage cannot overflow).
+  - Any other exception is logged as `outbox_dispatcher_crashed` through the JSON formatter (no exception message in deployed environments) and exits 1. Compose then restarts the process.
+- **Health (product owner: tied to the database loop):**
+  - The dispatcher touches `/tmp/dispatcher-heartbeat` after every settled record and after every pass in which the database answered, including passes whose publish failed.
+  - Compose requires the heartbeat within `HEARTBEAT_MAX_AGE` (120 s ≥ 60 s maximum backoff + 50 s slowest publish; pinned to the Compose file by a unit test).
+  - A broker outage or a wrong Redis password does not make the dispatcher unhealthy. Restarting it would not help. These problems show up in `outbox_publish_failed` logs and rising `publish_attempts`, and T061 adds metrics and alerts.
+- **Shutdown:** `SIGTERM`/`SIGINT` set a stop event from a helper thread, because `Event.set()` inside a signal handler can deadlock against `Event.wait()`. The current publish finishes, unpublished claimed records are released, and the engine is disposed.
+- **Logs:**
+  - `outbox_published` (count);
+  - `outbox_publish_failed` (outbox and event IDs, attempts, error type, retry delay, number held back);
+  - `outbox_mark_failed`, `outbox_claim_lost`, `outbox_dispatch_error`, `outbox_dispatcher_crashed`.
+  - Never exception messages, payloads, URLs or credentials. Tested with a distinctive broker password.
+- **Redis user `wg_dispatcher`:** `%W~wg:celery:deliveries +ping +lpush`.
+  - The publisher passes `declare=[]`. Celery sends a direct-queue task through the anonymous exchange, and kombu then `LPUSH`es straight to the queue key without reading any binding. The worker declares the queue when it consumes.
+  - Measured with `MONITOR`, a publish is `HELLO`, `CLIENT SETINFO`, `PING`, `LPUSH`.
+  - The first measurement included the declaration (`SADD` on the two binding sets, `LLEN`, `MULTI`/`EXEC`). It was replaced after review.
+  - The user cannot read, pop, count, move or delete messages, write any other key, run scripts, enumerate keys or use pub/sub (integration and smoke tests).
+  - Tests cover a message published before any worker has run (no binding in Redis; consumed later) and a Redis restart between publishes.
+  - This corrects ADR-023's T025 note: kombu drops messages only for a *named* exchange with no binding, which this producer never uses.
+  - Residual risk: a leaked dispatcher credential can push forged IDs and fill Redis up to `maxmemory`. T030 treats messages as hints.
+- **Rejected:**
+  - publishing inside the claim transaction (ADR-023);
+  - `LISTEN/NOTIFY` wake-ups (polling is enough for now);
+  - Celery `countdown`/`eta` for backoff (PostgreSQL owns scheduling, ADR-005);
+  - giving up after N attempts (a stuck backlog is visible, a lost event is not);
+  - an unhealthy status during broker outages (product owner).
+- **Follow-ups:**
+  - **T030:**
+    - load the event and its tenant from PostgreSQL, never from the message;
+    - ignore unknown or terminal IDs, with a test for forged and replayed IDs;
+    - give the worker its own database role the same way.
+  - **T031:** an environment for the dispatcher without `SECRET_KEY`, which it never uses but `Settings` requires in deployed environments.
+  - **T035:** re-enqueue events that were published but never claimed.
+  - **T044:** per-tenant fairness. Claims are global FIFO, so a burst from one tenant delays the others.
+  - **T061:** metrics for pending outbox, oldest unpublished `available_at`, publish failures and lost claims.
+  - **T065:** outbox retention.
+
+**Reason:** FR-09, FR-10, ADR-002, ADR-005, ADR-017, ADR-020, the ADR-023 follow-ups, CLAUDE.md (PostgreSQL authoritative, atomic claims with leases, at-least-once, least privilege), and the T025 security and code reviews (2026-12-09: code 2 HIGH, 7 MEDIUM; security 2 MEDIUM; all addressed or tracked above).
 
 ## Decisions requiring confirmation
 - Replay data model and cancellation semantics.

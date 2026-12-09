@@ -6,19 +6,20 @@
 - `api`: FastAPI.
 - `worker`: Celery delivery workers.
 - `scheduler`: periodic sweeper/beat duties.
-- `outbox_dispatcher`: pending outbox publisher (may initially share scheduler process).
+- `dispatcher`: outbox publisher (its own process, T025, ADR-024).
 - `postgres`: private persistent database.
 - `redis`: private broker/rate-limit store.
 - `prometheus`, `grafana`: operational monitoring.
 
 ## Local development stack (implemented, T004)
-`docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `worker` (Celery, T024), `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013 and ADR-023.
+`docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `worker` (Celery, T024), `dispatcher` (outbox, T025), `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013, ADR-023 and ADR-024, including that a capture through Nginx reaches the worker via the dispatcher.
 
 - Passwords are interpolated into connection URLs and must be URL-safe (`secrets.token_urlsafe`).
 - Database roles are created by `infrastructure/postgres/init/01-roles.sh` only when the data volume is first initialized. Changing role passwords in `.env` later requires `ALTER ROLE` or recreating the volume (`docker compose down -v`, which deletes data).
 - Secrets are passed as environment variables in this local stack; production must use file-based secrets (T064).
-- Redis (ADR-023): ACL users come from `infrastructure/redis/acl.rules`, with one password per user (`WG_REDIS_API_PASSWORD`, `WG_REDIS_WORKER_PASSWORD`). The `default` user is disabled. Each service's `REDIS_URL` names its own user, and staging/production refuse a URL without a user and password. Redis runs as uid 999 with no capabilities, `maxmemory` `WG_REDIS_MAXMEMORY` (64mb) under the container limit `WG_REDIS_MEM_LIMIT` (128m), and no persistence. The health check needs no credentials: an unauthenticated `PING` must answer `NOAUTH`.
+- Redis (ADR-023): ACL users come from `infrastructure/redis/acl.rules`, with one password per user (`WG_REDIS_API_PASSWORD`, `WG_REDIS_WORKER_PASSWORD`, `WG_REDIS_DISPATCHER_PASSWORD`; Redis refuses to start if one is missing). The `default` user is disabled. Each service's `REDIS_URL` names its own user, and staging/production refuse a URL without a user and password. Redis runs as uid 999 with no capabilities, `maxmemory` `WG_REDIS_MAXMEMORY` (64mb) under the container limit `WG_REDIS_MEM_LIMIT` (128m), and no persistence. The health check needs no credentials: an unauthenticated `PING` must answer `NOAUTH`.
 - Worker (ADR-023): `WORKER_CONCURRENCY` prefork processes (default 2), on the `backend` network only. Its health check requires the heartbeat file `/tmp/worker-heartbeat` to be fresh within 30 s (`python -m app.workers.heartbeat`). Compose does not restart an unhealthy container. Logs are JSON (`--quiet` suppresses the plain-text banner).
+- Dispatcher (ADR-024): `python -m app.workers.dispatcher`, one container (several are safe: claims use `SKIP LOCKED`), `backend` network only, Redis user `wg_dispatcher`, database role `WG_DISPATCHER_DB_USER`/`WG_DISPATCHER_DB_PASSWORD` (outbox claim columns only; granted by the migration job via `MIGRATION_DISPATCHER_ROLE`). The role is created with the data volume: on an existing volume create it by hand (`CREATE ROLE … LOGIN PASSWORD …; GRANT CONNECT ON DATABASE …; GRANT USAGE ON SCHEMA public …`) and re-run `migrate`, or recreate the volume. Its health check requires `/tmp/dispatcher-heartbeat` to be fresh within 120 s, which shows the database loop is running; a broker outage or wrong Redis password keeps it healthy and shows up as `outbox_publish_failed` logs and rising `outbox.publish_attempts`. On `SIGTERM` it releases claimed records it has not published; a crashed dispatcher's records are re-published after the 120 s lease.
 
 ## Network boundaries
 Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer. Until T031 the worker has no internet egress at all.
@@ -27,7 +28,7 @@ Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on priva
 Provide `.env.example` with names, never real secrets:
 `APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `ENCRYPTION_KEY`, token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `MAX_REQUEST_HEADER_COUNT`, `MAX_REQUEST_HEADER_BYTES`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`.
 
-Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`. Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
+Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`, `MIGRATION_APP_ROLE` (restricts the app role) and `MIGRATION_DISPATCHER_ROLE` (grants the dispatcher its outbox columns, ADR-024). Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
 
 `PUBLIC_BASE_URL` (browser-facing origin; `https://` in staging/production) and `SESSION_IDLE_TIMEOUT_SECONDS` / `SESSION_ABSOLUTE_TIMEOUT_SECONDS` configure dashboard sessions (ADR-015). Do not put HTTP Basic or SSO auth in front of the API unless the edge strips `Authorization` (ADR-016).
 
@@ -40,7 +41,7 @@ Implemented (T005, ADR-014): lint/types, unit + integration tests with an 80% co
 
 ## Operations
 - Structured JSON logs with correlation IDs; redact secrets and payloads.
-- Prometheus metrics: received events, attempts, successes/failures, delivery duration, pending/dead events, pending outbox, active workers, expired leases.
+- Prometheus metrics: received events, attempts, successes/failures, delivery duration, pending/dead events, pending outbox (count and oldest `available_at`), outbox publish failures, active workers, expired leases.
 - Avoid high-cardinality labels (event/customer/user IDs).
 - Grafana dashboards for API health, ingestion, delivery, worker/queue, retry/dead-letter, and DB health.
 - Alerts for dead-letter growth, backlog, repeated failures, expired leases, Redis outage, DB pool exhaustion, and ingestion latency.

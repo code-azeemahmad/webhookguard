@@ -26,7 +26,7 @@ flowchart TD
 ## Process responsibilities
 - API: authentication, tenant-scoped CRUD, ingestion, event queries, replay requests, health endpoints.
 - Worker: claim delivery work, load payload from PostgreSQL, validate destination at connection time, send request, persist attempt and state.
-- Dispatcher: publish pending outbox identifiers; mark publication state safely, tolerate duplicate publication.
+- Dispatcher (implemented, ADR-024): claim due outbox records with `FOR UPDATE SKIP LOCKED` under a 120 s lease and claim token, publish event IDs outside any transaction, mark each published under the same token; failed publishes back off per record and process-wide (1 s doubling to 60 s, jittered) and are retried forever. Runs with its own database role (outbox columns only) and a push-only Redis user. Duplicate publication is possible after a crash and is tolerated.
 - Sweeper: discover due events, pending outbox records, and expired leases; re-enqueue/recover through the same atomic claim path.
 - Frontend: dashboard and management UI; backend remains authoritative for permissions and filtering.
 

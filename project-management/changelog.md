@@ -2,6 +2,31 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-09 — Outbox dispatcher (T025)
+### Added
+- Outbox dispatcher (`python -m app.workers.dispatcher`, `dispatcher` Compose service).
+  - It claims committed outbox records in PostgreSQL (`FOR UPDATE SKIP LOCKED`, 120 s lease, claim token).
+  - It publishes event IDs to the worker queue and marks each record published.
+  - It recovers crashed claims after the lease. ADR-024.
+- Migration `0008`: outbox `available_at`, `claim_token`, `publish_attempts`, `last_publish_error`, CHECKs, and the index `ix_outbox_unpublished_available_at`.
+- New env vars:
+  - `WG_REDIS_DISPATCHER_PASSWORD`;
+  - `WG_DISPATCHER_DB_USER` / `WG_DISPATCHER_DB_PASSWORD`;
+  - `MIGRATION_DISPATCHER_ROLE` (set for the migrate job).
+
+### Changed
+- A failed publish is retried forever: 1 s doubling to 60 s, with jitter, per record and process-wide. Published records are kept until retention (T065).
+- The publisher no longer declares the queue. Celery routes through the anonymous exchange, and the worker declares the queue when it consumes.
+
+### Security
+- The dispatcher has its own PostgreSQL role. It can read and update the outbox claim columns only: no event bodies, no other tenant data, no inserts, deletes or DDL.
+- The Redis user `wg_dispatcher` may only `PING` and `LPUSH` to the delivery queue.
+- The tenant code guard now limits each unscoped class to its module and models, and catches column selects.
+
+### Operations
+- Existing data volumes need the dispatcher role created by hand, or a recreated volume (docs/deployment.md).
+- Dispatcher health means the database loop is running. A broker outage shows up as `outbox_publish_failed` logs.
+
 ## 2026-12-09 — Celery worker and Redis ACL users (T024)
 ### Added
 - Celery 5.7 worker (`app/workers/`, `worker` Compose service). Task messages carry the event ID only (`enqueue_delivery` → `webhookguard.deliver_event`). JSON only, late acks, prefetch 1, `wg:celery:` key prefix, no remote control or events. ADR-023.

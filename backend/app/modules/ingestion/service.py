@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -120,7 +120,13 @@ class IngestionService:
             return IngestResult(event_id=original, duplicate=True)
 
         OutboxRepository(self._session, target.tenant).add(
-            OutboxRecord(event_id=event.id, created_at=now)
+            OutboxRecord(
+                event_id=event.id,
+                created_at=now,
+                # The dispatcher compares available_at with the database clock, so it is
+                # set from that clock too: API clock skew cannot delay dispatch.
+                available_at=func.statement_timestamp(),
+            )
         )
         await self._session.commit()
         return IngestResult(event_id=event.id, duplicate=False)
