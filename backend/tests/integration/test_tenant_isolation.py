@@ -1,0 +1,212 @@
+"""Cross-tenant isolation harness (ADR-017).
+
+Every resource family registers a ``ResourceFamily``: how its owner creates a resource
+(returning its IDs by path-parameter name), how the owner views it, and every operation that
+addresses a single resource. For each family the harness checks that another tenant, using a
+session and (where the family accepts keys) an API key:
+- never sees the resource in listings;
+- gets exactly the response it gets for IDs that do not exist (no existence oracle);
+- changes nothing (the owner's view is identical before and after);
+and, as a positive control, that the owner's own probes do not 404.
+
+``test_every_operation_is_classified`` fails when any API operation is neither part of a
+family nor exempt with a reason, so new routes must join the harness.
+"""
+
+import re
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.api.principal import CurrentTenant
+from app.common.config import AppEnv, Settings
+from app.main import create_app
+
+pytestmark = pytest.mark.integration
+
+ORIGIN = "http://localhost:8080"
+PASSWORD = "correct horse battery staple"
+PATH_PARAM = re.compile(r"\{([^}]+)\}")
+
+Ids = Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class Probe:
+    method: str
+    path: str  # OpenAPI template, e.g. /api/v1/api-keys/{key_id}
+    body: Callable[[Ids], dict[str, Any]] | None = None  # may embed IDs (e.g. parent IDs)
+
+    def url(self, ids: Ids) -> str:
+        return PATH_PARAM.sub(lambda m: ids[m.group(1)], self.path)
+
+
+@dataclass(frozen=True)
+class ResourceFamily:
+    name: str
+    list_path: str
+    create_path: str
+    create: Callable[[httpx.AsyncClient], Awaitable[Ids]]
+    # The owner's view of the resource; compared before/after foreign probes.
+    view: Callable[[httpx.AsyncClient, Ids], Awaitable[Any]]
+    probes: tuple[Probe, ...]
+    id_key: str  # which Ids entry is the resource's own ID (for list membership)
+    accepts_api_keys: bool  # False: session-only family (keys must get 403, never data)
+
+
+async def _create_api_key(owner: httpx.AsyncClient) -> Ids:
+    response = await owner.post("/api/v1/api-keys", json={"name": "isolation"})
+    assert response.status_code == 201
+    return {"key_id": str(response.json()["data"]["id"])}
+
+
+async def _view_api_key(owner: httpx.AsyncClient, ids: Ids) -> Any:
+    listed = (await owner.get("/api/v1/api-keys")).json()["data"]
+    return next((item for item in listed if item["id"] == ids["key_id"]), None)
+
+
+RESOURCE_FAMILIES = (
+    ResourceFamily(
+        name="api_keys",
+        list_path="/api/v1/api-keys",
+        create_path="/api/v1/api-keys",
+        create=_create_api_key,
+        view=_view_api_key,
+        probes=(Probe("DELETE", "/api/v1/api-keys/{key_id}"),),
+        id_key="key_id",
+        accepts_api_keys=False,
+    ),
+)
+
+# Operations that are not tenant resources, with the reason.
+OPERATION_EXEMPT: dict[tuple[str, str], str] = {
+    ("GET", "/health"): "liveness",
+    ("GET", "/health/ready"): "readiness (internal only)",
+    ("POST", "/api/v1/auth/register"): "creates the tenant",
+    ("POST", "/api/v1/auth/login"): "credential exchange",
+    ("POST", "/api/v1/auth/logout"): "acts on the presented session only",
+    ("GET", "/api/v1/auth/me"): "returns the caller only",
+}
+
+
+@pytest.fixture
+async def app(clean_database: str, redis_url: str) -> AsyncIterator[FastAPI]:
+    # Function-scoped on purpose: one test adds a route to it.
+    app = create_app(
+        Settings(
+            app_env=AppEnv.TEST,
+            database_url=clean_database,
+            redis_url=redis_url,
+            public_base_url=ORIGIN,
+        )
+    )
+    async with app.router.lifespan_context(app):
+        yield app
+
+
+def _client(app: FastAPI, **headers: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers
+    )
+
+
+@asynccontextmanager
+async def _tenant(app: FastAPI, email: str) -> AsyncIterator[httpx.AsyncClient]:
+    async with _client(app, Origin=ORIGIN) as client:
+        creds = {"email": email, "password": PASSWORD}
+        assert (await client.post("/api/v1/auth/register", json=creds)).status_code == 201
+        assert (await client.post("/api/v1/auth/login", json=creds)).status_code == 200
+        yield client
+
+
+async def _api_key(session_client: httpx.AsyncClient) -> str:
+    response = await session_client.post("/api/v1/api-keys", json={"name": "probe"})
+    return str(response.json()["data"]["key"])
+
+
+def _listed_ids(response: httpx.Response) -> set[str]:
+    assert response.status_code == 200
+    return {str(item["id"]) for item in response.json()["data"]}
+
+
+async def _send(client: httpx.AsyncClient, probe: Probe, ids: Ids) -> httpx.Response:
+    body = probe.body(ids) if probe.body else None
+    return await client.request(probe.method, probe.url(ids), json=body)
+
+
+@pytest.mark.parametrize("family", RESOURCE_FAMILIES, ids=lambda f: f.name)
+async def test_other_tenants_cannot_see_or_touch_resources(
+    app: FastAPI, family: ResourceFamily
+) -> None:
+    async with (
+        _tenant(app, "owner@example.com") as owner,
+        _tenant(app, "other@example.com") as other,
+    ):
+        other_key = await _api_key(other)
+        ids = await family.create(owner)
+        missing = {name: str(uuid.uuid4()) for name in ids}
+        before = await family.view(owner, ids)
+        assert before is not None
+
+        assert ids[family.id_key] not in _listed_ids(await other.get(family.list_path))
+
+        async with _client(app, Authorization=f"Bearer {other_key}") as other_by_key:
+            for probe in family.probes:
+                label = f"{probe.method} {probe.path}"
+                foreign = await _send(other, probe, ids)
+                absent = await _send(other, probe, missing)
+                assert foreign.status_code == 404, label
+                assert (foreign.status_code, foreign.json()) == (absent.status_code, absent.json())
+
+                by_key = await _send(other_by_key, probe, ids)
+                expected = 404 if family.accepts_api_keys else 403
+                assert by_key.status_code == expected, f"{label} via API key"
+
+        assert await family.view(owner, ids) == before, "foreign probes changed the resource"
+
+        # Positive control: the probes reach a real handler for the owner.
+        for probe in family.probes:
+            response = await _send(owner, probe, ids)
+            assert response.status_code != 404, f"owner {probe.method} {probe.path}"
+
+
+async def test_every_operation_is_classified(app: FastAPI) -> None:
+    async with _client(app) as client:
+        schema = (await client.get("/openapi.json")).json()
+    operations = {
+        (method.upper(), path) for path, item in schema["paths"].items() for method in item
+    }
+    in_families = {
+        op
+        for f in RESOURCE_FAMILIES
+        for op in [("GET", f.list_path), ("POST", f.create_path)]
+        + [(p.method, p.path) for p in f.probes]
+    }
+    classified = in_families | set(OPERATION_EXEMPT)
+
+    assert operations - classified == set(), "register in RESOURCE_FAMILIES or OPERATION_EXEMPT"
+    assert classified - operations == set(), "stale entries"
+
+
+async def test_current_tenant_is_the_authenticated_user_for_both_credentials(
+    app: FastAPI,
+) -> None:
+    @app.get("/api/v1/_tenant", include_in_schema=False)
+    async def whoami(tenant: CurrentTenant) -> dict[str, str]:
+        return {"tenant_id": str(tenant.tenant_id)}
+
+    async with _tenant(app, "owner@example.com") as owner:
+        me = (await owner.get("/api/v1/auth/me")).json()["data"]["id"]
+        via_session = (await owner.get("/api/v1/_tenant")).json()["tenant_id"]
+        key = await _api_key(owner)
+
+    async with _client(app, Authorization=f"Bearer {key}") as script:
+        via_key = (await script.get("/api/v1/_tenant")).json()["tenant_id"]
+
+    assert via_session == via_key == me

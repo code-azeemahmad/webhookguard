@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from app.api.principal import SessionUser
+from app.api.principal import SessionTenant
 from app.common.envelope import success
 from app.modules.api_keys.dependencies import ApiKeyServiceDep
 from app.modules.api_keys.schemas import ApiKeyOut, CreateApiKeyRequest, CreatedApiKeyOut
@@ -17,9 +17,9 @@ router = APIRouter(prefix="/api-keys", tags=["api-keys"], dependencies=[Depends(
 
 @router.post("", status_code=HTTPStatus.CREATED)
 async def create_api_key(
-    body: CreateApiKeyRequest, user: SessionUser, service: ApiKeyServiceDep
+    body: CreateApiKeyRequest, tenant: SessionTenant, service: ApiKeyServiceDep
 ) -> dict[str, Any]:
-    created = await service.create(user, body.name, body.expires_in_days)
+    created = await service.create(tenant, body.name, body.expires_in_days)
     out = CreatedApiKeyOut.model_validate(
         {**ApiKeyOut.model_validate(created.api_key).model_dump(), "key": created.plaintext}
     )
@@ -27,14 +27,14 @@ async def create_api_key(
 
 
 @router.get("")
-async def list_api_keys(user: SessionUser, service: ApiKeyServiceDep) -> dict[str, Any]:
-    keys = await service.list_keys(user)
+async def list_api_keys(tenant: SessionTenant, service: ApiKeyServiceDep) -> dict[str, Any]:
+    keys = await service.list_keys(tenant)
     return success([ApiKeyOut.model_validate(k).model_dump(mode="json") for k in keys])
 
 
 @router.delete("/{key_id}")
 async def revoke_api_key(
-    key_id: uuid.UUID, user: SessionUser, service: ApiKeyServiceDep
+    key_id: uuid.UUID, tenant: SessionTenant, service: ApiKeyServiceDep
 ) -> dict[str, Any]:
-    await service.revoke(user, key_id)
+    await service.revoke(tenant, key_id)
     return success(None)

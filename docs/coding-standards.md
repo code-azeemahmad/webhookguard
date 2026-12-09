@@ -12,6 +12,8 @@
 - SQLAlchemy 2.x typed mappings and explicit transaction boundaries.
 - Pydantic v2 schemas at API boundaries; do not expose ORM objects directly.
 - Repositories encapsulate persistence; services enforce business invariants.
+- Tenant-owned models use the `TenantOwned` mixin and are reached only through `TenantScopedRepository` subclasses built from a `TenantContext` (`CurrentTenant`/`SessionTenant`). Never query a tenant-owned model directly from services or routers. Unscoped lookups (credential hash, capture token) go in a separately named class with a docstring saying why (ADR-017).
+- A new resource family must register in `tests/integration/test_tenant_isolation.py` (`RESOURCE_FAMILIES`); the route guard fails until it does.
 - Use domain-specific exceptions mapped to stable API error codes.
 - Never hold a DB transaction open while making outbound network calls.
 - Avoid unbounded response reads; cap body excerpts.
