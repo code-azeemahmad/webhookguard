@@ -245,8 +245,44 @@
 
 **Reason:** FR-05–FR-10, NFR-06, CLAUDE.md (no acknowledgement before event and outbox commit; exact raw bytes; PostgreSQL is authoritative), and ADR-018's requirement that rotation and deletion beat in-flight captures.
 
+### ADR-021: Inbound signature adapters
+**Decision (product owner confirmed the first two bullets, 2026-12-09):**
+- **Launch providers:** Stripe, GitHub and Shopify. Each uses a different scheme, so the interface is tested against all three.
+- **Scope of T021:** the adapters only, as a pure library (`app/modules/security/signatures`). Per-endpoint provider choice, encrypted secret storage (after T042), and enforcement at ingestion with a reject-or-flag policy come in T041.
+- **Interface:** `get_verifier(SignatureProvider).verify(SignedRequest(body, headers), SigningSecret, now) -> SignatureOutcome`.
+  - `headers` are the `[name, value]` pairs ingestion stores (ADR-020), looked up case-insensitively, so T041 can verify at capture time or later from a stored event.
+  - `now` is injected; adapters do no I/O and no logging.
+  - `SigningSecret` never shows its value in `repr`/`str`.
+- **Outcomes:**
+  - `verified`;
+  - `missing`: the provider's signature header is absent;
+  - `invalid`: malformed, ambiguous or not matching;
+  - `expired`: genuine, but its signed timestamp is outside the tolerance. It is reported only after the signature matches, so it reveals nothing to a forger.
+- **Strict parsing:**
+  - **Repeated headers:** a repeated signature header is `invalid` even if one copy matches, because picking one copy would let a forged copy ride alongside a genuine one.
+  - **Encodings:** hex must be exactly 64 digits (either case). Base64 must be standard, padded, 32 bytes, with no whitespace or URL-safe alphabet.
+  - **Bounded work:** at most 8 Stripe `v1` signatures are checked, and all of them are compared (no early exit).
+  - **Stricter than Stripe's own libraries:** any malformed or ambiguous Stripe element invalidates the whole header. This covers no `=`, a bad `v1` beside a valid one, a second `t`, `t`/`v1` keys with stray whitespace or case (e.g. merged duplicate headers), and a non-canonical `t`.
+- **Schemes (checked against provider docs):**
+  - **Stripe:** `t=…,v1=…`, HMAC-SHA256 over `"{t}." + body`, keyed with the secret string including its `whsec_` prefix. Any `v1` may match (secret rolling), and `v0` and other elements are ignored. Exactly one numeric `t` is required. The 300 s tolerance (Stripe's library default) is applied in both directions, so future timestamps beyond it are also rejected.
+  - **GitHub:** `X-Hub-Signature-256: sha256=<hex>` over the raw body. The legacy SHA-1 `X-Hub-Signature` is never accepted.
+  - **Shopify:** `X-Shopify-Hmac-Sha256: <base64>` over the raw body.
+- **Contracts for T041:**
+  - **Fail closed:** accept a capture only if `outcome.accepted` (`VERIFIED`). For an endpoint configured with a provider, `MISSING` and `EXPIRED` are failures like `INVALID`; otherwise leaving out the header, or replaying an old genuine request, would bypass verification. The finer outcomes are for display and audit.
+  - **Unknown provider:** an unknown or unloadable provider value rejects the capture, never skips verification.
+  - **Time:** `now` must be timezone-aware (a naive one raises `ValueError` before any work). To re-verify a stored event, pass its `received_at`, not the current time.
+  - **Secret rotation:** with several active secrets, try each and accept if any returns `VERIFIED`. Record the best outcome (`VERIFIED` > `EXPIRED` > `INVALID` > `MISSING`).
+  - **Configuration:** the registry holds module-level verifiers with the default 300 s tolerance. If the tolerance becomes configurable, build the registry from settings in T041.
+  - **Exact input:** verify the same `CapturedRequest.headers` and body that are stored.
+- **Never treat a signature string as an identity:** different strings can verify as the same signature (hex case, unused base64 bits). Dedupe and the UI must not key on it.
+- **Secret handling:** `SigningSecret` is a slotted class with no equality. Its value cannot be pickled, read with `vars`, or shown by `repr`/`str`. T042 keeps decrypted values short-lived.
+- **Stripe clock dependency:** future timestamps are rejected too, so our clock running more than the tolerance behind would turn genuine events into `EXPIRED`. Clock synchronisation is an operational requirement (deployment.md).
+- **No replay window for GitHub and Shopify:** they sign no timestamp. Their delivery IDs (`X-GitHub-Delivery`, `X-Shopify-Webhook-Id`) are not signed, so deduplication on them (T022) gives idempotency, not replay protection. Anyone holding a genuine captured request can resend it with a new ID. If replay resistance is wanted, T022 may also key on a hash of (provider, body) within a retention window.
+- **Tests:** reference values computed independently with `openssl` (the GitHub value is the one published in GitHub's docs), plus mutation checks on repeated-header handling, the tolerance and strict base64.
+
+**Reason:** FR-19 and security.md (exact raw bytes, constant-time comparison, timestamp tolerance where the scheme supports it, provider-specific adapters), and the PRD's example providers.
+
 ## Decisions requiring confirmation
-- Provider signature adapters included in MVP and first supported providers.
 - Exact dedupe behavior when provider event ID is absent.
 - Replay data model and cancellation semantics.
 - Redirect policy (recommended: disabled).

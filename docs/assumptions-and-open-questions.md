@@ -17,8 +17,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 
 ## Decisions needed before production
 - ~~Are organizations/workspaces required from first release, or is one user the tenant?~~ Resolved: the user is the tenant for the MVP (ADR-017).
-- Which providers must have built-in signature verification at launch?
-- What is the policy for unsigned providers and missing provider event IDs?
+- What is the policy for unsigned providers and missing provider event IDs? Also: should a missing, invalid or expired signature reject the capture (`401`) or store it flagged? Decide in T041 (ADR-021).
 - ~~Should HTTP destinations be prohibited, or allowed only by explicit opt-in?~~ Resolved: HTTPS only (ADR-018).
 - What are payload, attempt, audit, and log retention periods?
 - Are request payloads encrypted at rest beyond database/disk encryption?
