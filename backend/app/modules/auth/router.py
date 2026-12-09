@@ -6,15 +6,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, Response
 
 from app.api.dependencies import AppSettings
+from app.api.principal import CurrentUser
 from app.common.config import Settings
 from app.common.envelope import success
 from app.modules.auth.csrf import verify_same_origin
-from app.modules.auth.dependencies import (
-    AuthServiceDep,
-    CurrentUser,
-    SessionToken,
-    no_store,
-)
+from app.modules.auth.dependencies import AuthServiceDep, SessionToken, no_store
 from app.modules.auth.models import User
 from app.modules.auth.schemas import LoginRequest, RegisterRequest, UserOut
 

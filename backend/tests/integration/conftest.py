@@ -119,7 +119,7 @@ def migrated_database(postgres_url: str) -> str:
 
 
 # Tables holding per-test data, truncated after each test that uses the schema.
-DATA_TABLES = ("user_sessions", "users")
+DATA_TABLES = ("api_keys", "user_sessions", "users")
 
 
 @pytest.fixture

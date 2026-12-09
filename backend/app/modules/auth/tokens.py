@@ -6,8 +6,8 @@ import secrets
 SESSION_TOKEN_BYTES = 32  # 256 bits
 
 
-def generate_token() -> str:
-    return secrets.token_urlsafe(SESSION_TOKEN_BYTES)
+def generate_token(nbytes: int = SESSION_TOKEN_BYTES) -> str:
+    return secrets.token_urlsafe(nbytes)
 
 
 def hash_token(token: str) -> bytes:

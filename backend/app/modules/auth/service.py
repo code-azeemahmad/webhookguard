@@ -3,14 +3,14 @@
 Services own transactions: each public method commits before returning (ADR-012).
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from http import HTTPStatus
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.clock import Clock, utc_now
 from app.common.config import Settings
 from app.common.errors import AppError
 from app.modules.auth import passwords, tokens
@@ -23,12 +23,6 @@ CHECK_VIOLATION = "23514"
 # quarter of the idle timeout so activity always refreshes the session before it idles out.
 LAST_SEEN_WRITE_INTERVAL = timedelta(seconds=60)
 IDLE_TIMEOUT_WRITE_FRACTION = 4
-
-Clock = Callable[[], datetime]
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

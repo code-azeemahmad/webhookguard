@@ -28,6 +28,8 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - Which cloud/VPS, secrets manager, email/notification provider, and domain will be used?
 - What are endpoint deletion, pause, cancellation, and replay semantics?
 - Is billing part of the initial commercial MVP?
+- Will any environment (e.g. staging) sit behind HTTP Basic or SSO at the edge? If so, the edge must strip `Authorization` before the API (ADR-016), or ADR-016's rule that any `Authorization` header is the credential must be revisited.
+- Confirm the provisional limit of 25 unrevoked API keys per user (ADR-016).
 
 ## Claude Code instruction
 Do not silently resolve these questions. For implementation blockers, propose a small set of options with trade-offs and ask for approval. For non-blocking defaults, document the assumption in `docs/decisions.md`.

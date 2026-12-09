@@ -89,10 +89,17 @@ login_headers="$(curl -s -o /dev/null -D - -c "$JAR" -X POST "$BASE/api/v1/auth/
 contains "$login_headers" "HttpOnly" || fail "session cookie must be HttpOnly"
 contains "$login_headers" "no-store" || fail "login response must be no-store"
 [ "$(http_status -b "$JAR" "$BASE/api/v1/auth/me")" = "200" ] || fail "/auth/me with session"
+api_key="$(curl -sf -b "$JAR" -X POST "$BASE/api/v1/api-keys" -H "Origin: $ORIGIN" \
+  -H 'Content-Type: application/json' -d '{"name":"smoke"}' \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key"])')" \
+  || fail "create API key via nginx"
+key_status="$(curl -s -o /dev/null -w '%{http_code}' -K - "$BASE/api/v1/auth/me" \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"  # key never on argv
+[ "$key_status" = "200" ] || fail "Bearer API key via nginx returned $key_status"
 [ "$(http_status -b "$JAR" -X POST "$BASE/api/v1/auth/logout" -H "Origin: $ORIGIN")" = "200" ] \
   || fail "logout"
 [ "$(http_status -b "$JAR" "$BASE/api/v1/auth/me")" = "401" ] || fail "session must be revoked"
-pass "auth: register, CSRF rejection, login cookie, me, server-side logout"
+pass "auth: register, CSRF rejection, login cookie, me, API key via Bearer, server-side logout"
 
 # --- Proxy trust (client IP spoofing) ---------------------------------------------------
 rendered="$(dc exec -T nginx cat /etc/nginx/wg_proxy_headers.conf)"
@@ -177,6 +184,7 @@ pass "oversized body rejected (413)"
 api_logs="$(dc logs --no-color --no-log-prefix api)"
 contains "$api_logs" "$token" && fail "token leaked to api logs"
 contains "$api_logs" "smoke-test-password-123" && fail "password leaked to api logs"
+contains "$api_logs" "$api_key" && fail "API key leaked to api logs"
 python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):
@@ -195,6 +203,7 @@ nginx_logs="$(dc logs --no-color nginx 2>&1)"
 contains "$nginx_logs" '/webhooks/in/[REDACTED]' || fail "nginx did not log redacted path"
 contains "$nginx_logs" "$token" && fail "capture token leaked to nginx logs"
 contains "$nginx_logs" "query-secret" && fail "query string leaked to nginx logs"
+contains "$nginx_logs" "$api_key" && fail "API key leaked to nginx logs"
 pass "capture token and query string absent from nginx access+error logs (incl. 413/5xx)"
 
 echo "All smoke checks passed."

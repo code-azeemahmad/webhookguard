@@ -15,19 +15,31 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 
 Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
 
+### API key contract (implemented, T011, ADR-016)
+- Key management requires a dashboard session; a request authenticated by an API key gets `403 SESSION_REQUIRED`.
+- `POST /api-keys` `{"name": "1-100 chars", "expires_in_days": 1-365 | null}` → `201` `{"id","name","key_prefix","created_at","expires_at","last_used_at","key"}`. `key` (`wgk_…`) is returned only here. At most 25 unrevoked keys per user, otherwise `409 API_KEY_LIMIT_REACHED`.
+- `GET /api-keys` → `200` list of unrevoked keys (active and expired), newest first, without `key`.
+- `DELETE /api-keys/{key_id}` → `200` `data: null`. Unknown, already-revoked, or another user's key → `404 API_KEY_NOT_FOUND`.
+- Use a key as `Authorization: Bearer wgk_…`. Header-authenticated requests skip the `Origin` check. Sending a session cookie together with `Authorization` → `400 AMBIGUOUS_CREDENTIALS`. Invalid, revoked, or expired keys, or keys of inactive users → `401 NOT_AUTHENTICATED`.
+- `/api-keys` responses send `Cache-Control: no-store`.
+
 ### Session auth contract (implemented, T010)
 - `POST /auth/register` `{"email","password"}` → `201` `{"id","email","created_at"}`; no cookie is set. Email is trimmed and lowercased; password 12–128 characters after NFKC normalization. Unknown fields → `422`.
 - `POST /auth/login` `{"email","password"}` → `200` user object and `Set-Cookie: <name>=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute lifetime>` (+ `Secure`, name `__Host-wg_session` in staging/production; `wg_session` in dev/test). Any session presented with the request is revoked.
 - `POST /auth/logout` → `200` `data: null`; revokes the presented session server-side and clears the cookie. Idempotent without a session.
 - `GET /auth/me` → `200` user object, or `401 NOT_AUTHENTICATED`.
 - All `/auth/*` responses send `Cache-Control: no-store`.
-- Every state-changing `/api/v1` operation requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations.
+- Every state-changing `/api/v1` operation authenticated by cookie (or not authenticated) requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations. Requests with an `Authorization` header are exempt (see API keys).
 
 | Code | Status | Meaning |
 |---|---|---|
 | `INVALID_CREDENTIALS` | 401 | Wrong email or password, unknown or inactive account (indistinguishable) |
 | `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
-| `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing request |
+| `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
+| `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
+| `SESSION_REQUIRED` | 403 | API key used for a session-only operation (key management) |
+| `API_KEY_NOT_FOUND` | 404 | No such unrevoked key for this user |
+| `API_KEY_LIMIT_REACHED` | 409 | 25 unrevoked keys already exist |
 | `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
 | `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
 | `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
