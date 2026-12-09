@@ -12,6 +12,23 @@ from redis import Redis
 ACL_RULES_PATH = Path(__file__).resolve().parents[2] / "infrastructure" / "redis" / "acl.rules"
 
 
+def _tokens(line: str) -> list[str]:
+    """Split on whitespace, keeping each parenthesised Redis 7 selector as one token."""
+    tokens: list[str] = []
+    depth = 0
+    for word in line.split():
+        if depth:
+            tokens[-1] += " " + word
+        else:
+            tokens.append(word)
+        depth += word.count("(") - word.count(")")
+        if depth < 0:
+            raise ValueError("unbalanced selector parentheses in acl.rules")
+    if depth:
+        raise ValueError("unbalanced selector parentheses in acl.rules")
+    return tokens
+
+
 def load_acl_rules(path: Path = ACL_RULES_PATH) -> dict[str, list[str]]:
     users: dict[str, list[str]] = {}
     for raw in path.read_text(encoding="ascii").splitlines():
@@ -21,7 +38,7 @@ def load_acl_rules(path: Path = ACL_RULES_PATH) -> dict[str, list[str]]:
         if "#" in line:
             # Same rule as infrastructure/redis/entrypoint.sh: "#<hex>" would be a password hash.
             raise ValueError("inline comments are not allowed in acl.rules")
-        name, *rules = line.split()
+        name, *rules = _tokens(line)
         if name in users:
             raise ValueError(f"duplicate ACL user {name}")
         users[name] = rules

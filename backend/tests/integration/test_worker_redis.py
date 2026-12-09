@@ -1,21 +1,16 @@
 """Celery worker against real Redis with the deployed ACL rules (T024, ADR-023)."""
 
-import contextlib
 import io
 import logging
 import pickle
 import queue
-import threading
 import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
-import celery
 import pytest
 from celery import Celery
-from celery.contrib.testing.worker import TestWorkController, setup_app_for_worker
-from celery.signals import task_postrun
 from kombu import Exchange
 from redis import Redis
 from redis.exceptions import NoPermissionError, ResponseError
@@ -31,6 +26,7 @@ from app.workers.celery_app import (
 from app.workers.heartbeat import HEARTBEAT_INTERVAL_SETTING, HEARTBEAT_PATH_SETTING, is_fresh
 from app.workers.logs import CeleryLogSanitizer
 from app.workers.publisher import enqueue_delivery
+from tests.celery_harness import TaskRuns, embedded_worker
 
 pytestmark = pytest.mark.integration
 
@@ -80,87 +76,27 @@ def _app(url: str, **overrides: Any) -> Celery:
     return app
 
 
-@pytest.fixture
-def ran() -> Iterator["queue.Queue[tuple[str, tuple[Any, ...]]]"]:
-    results: queue.Queue[tuple[str, tuple[Any, ...]]] = queue.Queue()
-
-    def on_postrun(sender: Any = None, args: Any = None, **_: Any) -> None:
-        results.put((sender.name, tuple(args or ())))
-
-    task_postrun.connect(on_postrun, weak=False)
-    yield results
-    task_postrun.disconnect(on_postrun)
-
-
-WORKER_START_TIMEOUT_SECONDS = 15
-
-
-@contextlib.contextmanager
-def _worker(app: Celery) -> Iterator[Any]:
-    """Embedded solo worker. Unlike celery's start_worker, a failed start fails the test
-    (with the worker's exception) instead of waiting forever. Restores the global logging
-    level and current app that ``setup_app_for_worker`` changes."""
-    root = logging.getLogger()
-    saved_level = root.level
-    previous_app = celery.current_app
-    setup_app_for_worker(app, "INFO", None)
-    worker = TestWorkController(
-        app=app,
-        concurrency=1,
-        pool="solo",
-        loglevel="INFO",
-        logfile=None,
-        ready_callback=None,
-        without_heartbeat=True,
-        without_mingle=True,
-        without_gossip=True,
-    )
-    errors: list[BaseException] = []
-
-    def run() -> None:
-        try:
-            worker.start()
-        except BaseException as exc:  # surfaced to the test thread below
-            errors.append(exc)
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    try:
-        # TestWorkController sets _on_started from on_consumer_ready.
-        if not worker._on_started.wait(WORKER_START_TIMEOUT_SECONDS):
-            raise AssertionError(f"worker did not start: {errors or 'timeout'}")
-        yield worker
-    finally:
-        worker.stop()
-        thread.join(10)
-        root.setLevel(saved_level)
-        previous_app.set_current()
-        previous_app.set_default()
-    assert not thread.is_alive(), "worker thread did not stop"
-    assert not errors, errors
-
-
 def test_published_before_worker_starts_is_consumed_once(
-    acl_urls: dict[str, str], ran: "queue.Queue[tuple[str, tuple[Any, ...]]]"
+    acl_urls: dict[str, str], ran: TaskRuns
 ) -> None:
     app = _app(acl_urls["wg_worker"])
     event_id = uuid.uuid4()
     enqueue_delivery(app, event_id)
 
-    with _worker(app):
+    with embedded_worker(app):
         assert ran.get(timeout=RUN_TIMEOUT_SECONDS) == (DELIVER_EVENT_TASK, (str(event_id),))
         with pytest.raises(queue.Empty):
             ran.get(timeout=QUIET_SECONDS)
 
 
 def test_every_broker_key_is_under_the_prefix(
-    acl_urls: dict[str, str], admin_redis: Redis, ran: "queue.Queue[tuple[str, tuple[Any, ...]]]"
+    acl_urls: dict[str, str], admin_redis: Redis, ran: TaskRuns
 ) -> None:
     # Compare against a snapshot: other suites may share this Redis database.
     before = set(admin_redis.scan_iter(match="*"))
     app = _app(acl_urls["wg_worker"])
     enqueue_delivery(app, uuid.uuid4())
-    with _worker(app):
+    with embedded_worker(app):
         ran.get(timeout=RUN_TIMEOUT_SECONDS)
         created = [k.decode() for k in set(admin_redis.scan_iter(match="*")) - before]
 
@@ -171,7 +107,7 @@ def test_every_broker_key_is_under_the_prefix(
 def test_pickle_message_is_refused_and_never_deserialized(
     acl_urls: dict[str, str],
     admin_redis: Redis,
-    ran: "queue.Queue[tuple[str, tuple[Any, ...]]]",
+    ran: TaskRuns,
 ) -> None:
     UNPICKLED.clear()
     app = _app(acl_urls["wg_worker"])
@@ -192,7 +128,7 @@ def test_pickle_message_is_refused_and_never_deserialized(
     # Both messages must really be queued, or the tripwire below proves nothing.
     assert admin_redis.llen(f"{KEY_PREFIX}{DELIVERY_QUEUE}") == 2
 
-    with _worker(app):
+    with embedded_worker(app):
         assert ran.get(timeout=RUN_TIMEOUT_SECONDS) == (DELIVER_EVENT_TASK, (str(good),))
         with pytest.raises(queue.Empty):
             ran.get(timeout=QUIET_SECONDS)
@@ -201,7 +137,7 @@ def test_pickle_message_is_refused_and_never_deserialized(
 
 
 def test_unacked_message_is_redelivered_after_visibility_timeout(
-    acl_urls: dict[str, str], ran: "queue.Queue[tuple[str, tuple[Any, ...]]]"
+    acl_urls: dict[str, str], ran: TaskRuns
 ) -> None:
     # Simulates a worker that took a message and died before acking (acks_late).
     # Kombu scans for expired unacked messages every interval x throttle seconds (~100 s).
@@ -217,18 +153,16 @@ def test_unacked_message_is_redelivered_after_visibility_timeout(
     assert taken is not None
     channel.qos.restore_at_shutdown = False  # a killed process restores nothing
     try:
-        with _worker(app):
+        with embedded_worker(app):
             assert ran.get(timeout=RUN_TIMEOUT_SECONDS) == (DELIVER_EVENT_TASK, (str(event_id),))
     finally:
         crashed.close()
 
 
-def test_worker_starts_on_an_empty_broker(
-    acl_urls: dict[str, str], ran: "queue.Queue[tuple[str, tuple[Any, ...]]]"
-) -> None:
+def test_worker_starts_on_an_empty_broker(acl_urls: dict[str, str], ran: TaskRuns) -> None:
     # Regression: the first start takes kombu's restore mutex, released with EVALSHA.
     app = _app(acl_urls["wg_worker"])
-    with _worker(app):
+    with embedded_worker(app):
         event_id = uuid.uuid4()
         enqueue_delivery(app, event_id)
         assert ran.get(timeout=RUN_TIMEOUT_SECONDS) == (DELIVER_EVENT_TASK, (str(event_id),))
@@ -314,7 +248,7 @@ def test_running_worker_keeps_refreshing_heartbeat(acl_urls: dict[str, str], tmp
         acl_urls["wg_worker"],
         **{HEARTBEAT_PATH_SETTING: str(path), HEARTBEAT_INTERVAL_SETTING: 0.2},
     )
-    with _worker(app):
+    with embedded_worker(app):
         assert is_fresh(path, max_age=5)
         first = path.stat().st_mtime_ns
         deadline = time.monotonic() + 5
@@ -326,10 +260,10 @@ def test_running_worker_keeps_refreshing_heartbeat(acl_urls: dict[str, str], tmp
 def test_worker_recovers_after_broker_connection_is_killed(
     acl_urls: dict[str, str],
     admin_redis: Redis,
-    ran: "queue.Queue[tuple[str, tuple[Any, ...]]]",
+    ran: TaskRuns,
 ) -> None:
     app = _app(acl_urls["wg_worker"])
-    with _worker(app):
+    with embedded_worker(app):
         killed = admin_redis.execute_command(  # type: ignore[no-untyped-call]
             "CLIENT", "KILL", "USER", "wg_worker"
         )
@@ -339,9 +273,7 @@ def test_worker_recovers_after_broker_connection_is_killed(
         assert ran.get(timeout=RUN_TIMEOUT_SECONDS) == (DELIVER_EVENT_TASK, (str(event_id),))
 
 
-def test_forged_argsrepr_never_reaches_logs(
-    acl_urls: dict[str, str], ran: "queue.Queue[tuple[str, tuple[Any, ...]]]"
-) -> None:
+def test_forged_argsrepr_never_reaches_logs(acl_urls: dict[str, str], ran: TaskRuns) -> None:
     # Anyone with broker write access controls argsrepr, which Celery logs on every task.
     secret = "forged-argsrepr-zz9"
     stream = io.StringIO()
@@ -359,7 +291,7 @@ def test_forged_argsrepr_never_reaches_logs(
             kwargsrepr=secret,
             queue=DELIVERY_QUEUE,
         )
-        with _worker(app):
+        with embedded_worker(app):
             ran.get(timeout=RUN_TIMEOUT_SECONDS)
     finally:
         root.removeHandler(handler)

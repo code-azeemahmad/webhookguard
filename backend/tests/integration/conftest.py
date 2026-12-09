@@ -18,6 +18,7 @@ from sqlalchemy.engine import make_url
 
 from app.common.config import AppEnv, Settings
 from app.db.engine import SYNC_DRIVER, create_migration_engine, to_driver_url
+from tests.celery_harness import ran  # noqa: F401  (re-exported fixture)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 POSTGRES_IMAGE = "postgres:16-alpine"

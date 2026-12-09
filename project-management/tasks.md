@@ -24,15 +24,15 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T022 Implement configurable dedupe key and uniqueness enforcement. `done` (ADR-022; migration `0007`)
 - [x] T023 Persist event and outbox in one transaction; acknowledge after commit. `done` with T020 (ADR-020)
 - [x] T024 Configure Celery/Redis and ID-only task payloads. Replace `requirepass` with a Redis ACL user lacking `@dangerous` (disable `default`); worker containers get no `--proxy-headers` and no egress (ADR-013).
-- [ ] T025 Implement idempotent outbox dispatcher and recovery. Add a publish-only `wg_dispatcher` Redis user; "published" means handed off; publish outside the claim transaction; declare the queue before publishing; no `countdown`/`eta` (ADR-023 follow-ups).
+- [x] T025 Implement idempotent outbox dispatcher and recovery (ADR-024). Add a publish-only `wg_dispatcher` Redis user; "published" means handed off; publish outside the claim transaction; no `countdown`/`eta` (ADR-023 follow-ups). Done: own DB role (outbox columns only), `wg_dispatcher` = `PING` + `LPUSH` (no queue declaration needed: anonymous exchange).
 
 ## Delivery and reliability
-- [ ] T030 Define event state machine, generation model (add `webhook_events.current_generation`, see reconnaissance #1), atomic claims. Treat task messages as hints (forged IDs possible); bound attempts per event so a poison event cannot redeliver forever (ADR-023).
-- [ ] T031 Implement SSRF-safe outbound HTTP transport. Dedicated egress network/proxy for the dispatcher; denylist includes Docker subnets and `127.0.0.11` (ADR-013). Worker gets a third internal network holding only the egress proxy; drop `SECRET_KEY` from the worker env (ADR-023).
+- [ ] T030 Define event state machine, generation model (add `webhook_events.current_generation`, see reconnaissance #1), atomic claims. Treat task messages as hints (forged IDs possible); bound attempts per event so a poison event cannot redeliver forever (ADR-023). Load event and tenant from PostgreSQL, never the message; ignore unknown/terminal IDs, with a forged/replayed-ID test; give the worker its own DB role like the dispatcher's (ADR-024).
+- [ ] T031 Implement SSRF-safe outbound HTTP transport. Dedicated egress network/proxy for the dispatcher; denylist includes Docker subnets and `127.0.0.11` (ADR-013). Worker gets a third internal network holding only the egress proxy; drop `SECRET_KEY` from the worker and dispatcher envs (ADR-023, ADR-024).
 - [ ] T032 Implement delivery attempt persistence and response bounds.
 - [ ] T033 Implement retry classification, exponential backoff, jitter, Retry-After.
 - [ ] T034 Implement dead-letter state and replay generation.
-- [ ] T035 Implement processing leases, renewal, and sweeper recovery. Re-enqueue events still unclaimed after a deadline (Redis restart/OOM loses messages; ADR-023).
+- [ ] T035 Implement processing leases, renewal, and sweeper recovery. Re-enqueue events still unclaimed after a deadline (Redis restart/OOM loses messages; ADR-023), including events published by the dispatcher but never claimed (ADR-024).
 - [ ] T036 Add failure-injection and concurrency integration tests.
 
 ## Security
@@ -40,7 +40,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T041 Implement inbound signature verification and timestamp tolerance. Wire the ADR-021 adapters into ingestion: per-endpoint provider + secret (encrypted, needs T042), and the policy for missing/invalid/expired signatures (open question); store the outcome on the event. Follow ADR-021's contracts: accept only `VERIFIED`, fail closed on unknown providers, pass `received_at` as `now`, any-secret-verifies during rotation. Follow ADR-022's dedupe contract: verify before claiming a dedupe key; only `VERIFIED` captures hold a key; never answer `200 duplicate` to a request that fails verification.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
-- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees. Also add `limit_conn` on `/webhooks/in/`, consider `uvicorn --limit-concurrency` and a total body deadline (ingestion buffers up to ~2x `MAX_REQUEST_SIZE` per in-flight request), and per-endpoint ingestion quotas (T020 review). Also limit per-tenant/per-credential endpoint writes (create/delete churn, rotate, pause/resume) so soft-deleted endpoints and audit rows cannot grow without bound (T014 review).
+- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees. Also add `limit_conn` on `/webhooks/in/`, consider `uvicorn --limit-concurrency` and a total body deadline (ingestion buffers up to ~2x `MAX_REQUEST_SIZE` per in-flight request), and per-endpoint ingestion quotas (T020 review). Also limit per-tenant/per-credential endpoint writes (create/delete churn, rotate, pause/resume) so soft-deleted endpoints and audit rows cannot grow without bound (T014 review). Consider per-tenant fairness in outbox claims (global FIFO today; ADR-024).
 - [ ] T045 Complete tenant isolation and security test matrix. Includes the PostgreSQL row-level security design review deferred by ADR-017 (worker/dispatcher/sweeper bypass, per-transaction tenant setting).
 
 ## Frontend
@@ -54,11 +54,11 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Operations and release
 - [ ] T060 Add Prometheus metrics, Grafana dashboards, alerts.
-- [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production. Consider shipping audit records to an external append-only sink (ADR-019 accepted limits).
+- [ ] T061 Add correlation-ID middleware (added after `register_exception_handlers`, ADR-011) and a redacting JSON access log (route templates, no query strings); consider omitting exception messages from logs in staging/production. Consider shipping audit records to an external append-only sink (ADR-019 accepted limits). Dispatcher metrics: pending outbox, oldest unpublished `available_at`, publish failures, lost claims (ADR-024).
 - [ ] T062 Add k6 load tests and establish baseline.
 - [ ] T063 Add CI Docker build and staging smoke tests. Publish to GHCR by digest on `main` only (`packages: write` scoped to that job); Trivy/Grype scan with fail threshold; SBOM + provenance attestation (`id-token`/`attestations: write` scoped); migration backward-compatibility and upgrade-from-previous-head tests; consider authenticated/mirrored image pulls if Docker Hub rate limits bite.
 - [ ] T064 Configure production deployment, TLS, private networks. File-based secrets (`*_FILE`), images pinned by digest, readiness on an internal-only port, `real_ip` handling if a load balancer fronts Nginx, migration/app roles via secret store. Fail migrations closed in deployed environments when `MIGRATION_APP_ROLE` is unset, so `alembic_version` and the append-only `audit_logs` are always restricted (ADR-019).
-- [ ] T065 Configure encrypted backups, restore drill, retention.
+- [ ] T065 Configure encrypted backups, restore drill, retention (include published `outbox` records, kept indefinitely until then; ADR-024).
 - [ ] T066 Verify end-to-end Definition of Done.
 - [ ] T067 Enable branch protection on `main` requiring `lint`, `test`, `security`, `smoke` checks (repository settings; needs owner action).
 - [ ] T068 Decide whether to pin the exact Python patch version (CI uses uv-selected 3.12.x; image uses `python:3.12-slim` digest, currently 3.12.16).

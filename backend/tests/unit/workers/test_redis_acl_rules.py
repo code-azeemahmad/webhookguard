@@ -12,7 +12,7 @@ from tests.redis_acl import ACL_RULES_PATH, load_acl_rules
 
 
 def test_expected_users_only() -> None:
-    assert set(load_acl_rules()) == {"wg_api", "wg_worker"}
+    assert set(load_acl_rules()) == {"wg_api", "wg_worker", "wg_dispatcher"}
 
 
 def test_api_user_may_only_ping() -> None:
@@ -40,6 +40,19 @@ def test_worker_cannot_enumerate_keys_or_switch_database() -> None:
         assert denied in rules
 
 
+def test_dispatcher_may_only_push_to_the_queue() -> None:
+    # Write-only access to the one queue key; no categories, no reads, no scripting.
+    assert load_acl_rules()["wg_dispatcher"] == ["%W~wg:celery:deliveries", "+ping", "+lpush"]
+
+
+@pytest.mark.parametrize("line", ["wg_x (+ping", "wg_x +ping)"])
+def test_unbalanced_selectors_are_rejected(tmp_path: Path, line: str) -> None:
+    path = tmp_path / "acl.rules"
+    path.write_text(line + "\n", encoding="ascii")
+    with pytest.raises(ValueError, match="unbalanced"):
+        load_acl_rules(path)
+
+
 def test_inline_comments_are_rejected(tmp_path: Path) -> None:
     path = tmp_path / "acl.rules"
     path.write_text("wg_api +ping # readiness\n", encoding="ascii")
@@ -48,7 +61,11 @@ def test_inline_comments_are_rejected(tmp_path: Path) -> None:
 
 
 ENTRYPOINT = ACL_RULES_PATH.parent / "entrypoint.sh"
-PASSWORDS = {"WG_REDIS_API_PASSWORD": "api-pw-zz9", "WG_REDIS_WORKER_PASSWORD": "worker pw zz9"}
+PASSWORDS = {
+    "WG_REDIS_API_PASSWORD": "api-pw-zz9",
+    "WG_REDIS_WORKER_PASSWORD": "worker pw zz9",
+    "WG_REDIS_DISPATCHER_PASSWORD": "dispatcher-pw-zz9",
+}
 
 
 def _render(
@@ -120,7 +137,7 @@ def test_entrypoint_fails_closed(
         assert password not in result.stderr
 
 
-@pytest.mark.parametrize("user", ["wg_api", "wg_worker"])
+@pytest.mark.parametrize("user", ["wg_api", "wg_worker", "wg_dispatcher"])
 def test_no_user_gets_channels_passwords_or_extra_users(user: str) -> None:
     for rule in load_acl_rules()[user]:
         assert not rule.startswith(("&", ">", "<", "#", "!", "nopass", "allchannels", "on", "off"))

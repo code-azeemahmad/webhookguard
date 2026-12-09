@@ -22,8 +22,10 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(rand)|" \
     -e "s|^WG_OWNER_DB_PASSWORD=.*|WG_OWNER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
+    -e "s|^WG_DISPATCHER_DB_PASSWORD=.*|WG_DISPATCHER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_API_PASSWORD=.*|WG_REDIS_API_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_WORKER_PASSWORD=.*|WG_REDIS_WORKER_PASSWORD=$(rand)|" \
+    -e "s|^WG_REDIS_DISPATCHER_PASSWORD=.*|WG_REDIS_DISPATCHER_PASSWORD=$(rand)|" \
     -e "s|^NGINX_HTTP_PORT=.*|NGINX_HTTP_PORT=${PORT}|" \
     -e "s|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=http://localhost:${PORT}|" \
     -e "s|^WG_PROXY_SUBNET=.*|WG_PROXY_SUBNET=${SUBNET}|" \
@@ -36,6 +38,7 @@ DB_NAME="$(env_value POSTGRES_DB)"
 APP_USER="$(env_value WG_APP_DB_USER)"
 REDIS_API_PASSWORD="$(env_value WG_REDIS_API_PASSWORD)"
 REDIS_WORKER_PASSWORD="$(env_value WG_REDIS_WORKER_PASSWORD)"
+REDIS_DISPATCHER_PASSWORD="$(env_value WG_REDIS_DISPATCHER_PASSWORD)"
 
 dc() { docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" "$@"; }
 
@@ -140,20 +143,22 @@ for line in sys.stdin:
 [ "$published" = "nginx " ] || fail "only nginx may publish ports; published: '$published'"
 pass "only nginx publishes ports"
 
-for svc in api worker; do
+for svc in api worker dispatcher; do
   if dc exec -T "$svc" python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" >/dev/null 2>&1; then
     fail "$svc must not have internet egress"
   fi
 done
-pass "api and worker have no internet egress"
+pass "api, worker and dispatcher have no internet egress"
 
-worker_networks="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-  "$(dc ps -q worker)")"
-[ "$worker_networks" = "${PROJECT}_backend " ] \
-  || fail "worker must be on the backend network only, got '$worker_networks'"
-dc exec -T worker printenv FORWARDED_ALLOW_IPS >/dev/null 2>&1 \
-  && fail "worker must not trust forwarded headers"
-pass "worker on the backend network only; no forwarded-header trust"
+for svc in worker dispatcher; do
+  svc_networks="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
+    "$(dc ps -q "$svc")")"
+  [ "$svc_networks" = "${PROJECT}_backend " ] \
+    || fail "$svc must be on the backend network only, got '$svc_networks'"
+  dc exec -T "$svc" printenv FORWARDED_ALLOW_IPS >/dev/null 2>&1 \
+    && fail "$svc must not trust forwarded headers"
+done
+pass "worker and dispatcher on the backend network only; no forwarded-header trust"
 
 # --- Database roles ----------------------------------------------------------------------
 [ "$(dc ps --all --format '{{.Service}} {{.ExitCode}}' | awk '$1=="migrate"{print $2}')" = "0" ] \
@@ -193,8 +198,8 @@ capture_status="$(http_status -X POST "$BASE/webhooks/in/$capture_token?src=smok
   -H 'X-Forwarded-For: 198.51.100.7' -H 'X-Provider-Signature: v1=abc' -H 'X-Request-Id: provider-req-1' \
   -d "{\"secret\":\"$payload_secret\"}")"
 [ "$capture_status" = "202" ] || fail "capture via nginx returned $capture_status, expected 202"
-[ "$(app_psql 'SELECT count(*) FROM webhook_events') $(app_psql 'SELECT count(*) FROM outbox WHERE published_at IS NULL')" = "1 1" ] \
-  || fail "capture must commit exactly one event and one unpublished outbox record"
+[ "$(app_psql 'SELECT count(*) FROM webhook_events') $(app_psql 'SELECT count(*) FROM outbox')" = "1 1" ] \
+  || fail "capture must commit exactly one event and one outbox record"
 [ "$(app_psql "SELECT convert_from(body, 'UTF8') FROM webhook_events")" = "{\"secret\":\"$payload_secret\"}" ] \
   || fail "captured body differs from the bytes sent"
 [ "$(app_psql 'SELECT query_string FROM webhook_events')" = "src=smoke" ] || fail "query string not preserved"
@@ -232,14 +237,15 @@ pass "dedupe through nginx: redelivery answered 200 with the original event, not
 [ "$(dc exec -T api id -u)" = "10001" ] || fail "api must run as uid 10001"
 [ "$(dc exec -T nginx id -u)" = "101" ] || fail "nginx must run as uid 101"
 [ "$(dc exec -T worker id -u)" = "10001" ] || fail "worker must run as uid 10001"
-pass "api, worker and nginx run as non-root"
+[ "$(dc exec -T dispatcher id -u)" = "10001" ] || fail "dispatcher must run as uid 10001"
+pass "api, worker, dispatcher and nginx run as non-root"
 
-for svc in api worker nginx; do
+for svc in api worker dispatcher nginx; do
   if dc exec -T "$svc" sh -c 'touch /smoke-write-test' >/dev/null 2>&1; then
     fail "$svc root filesystem must be read-only"
   fi
 done
-pass "api, worker and nginx root filesystems are read-only"
+pass "api, worker, dispatcher and nginx root filesystems are read-only"
 
 # --- Redis ACL users (ADR-023) ----------------------------------------------------------
 noauth="$(dc exec -T redis redis-cli ping 2>&1 || true)"
@@ -247,9 +253,9 @@ contains "$noauth" "NOAUTH" || fail "redis accepted unauthenticated command: $no
 acl_file="$(dc exec -T redis cat /tmp/users.acl)"
 [ "$(head -n 1 <<<"$acl_file")" = "user default off resetpass resetkeys resetchannels -@all" ] \
   || fail "redis default user must be disabled"
-for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD"; do
+for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD"; do
   contains "$acl_file" "$pw" && fail "redis ACL file must hold password hashes only"
-  for svc in redis api worker; do
+  for svc in redis api worker dispatcher; do
     cmdline="$(dc exec -T "$svc" sh -c 'tr "\0" " " < /proc/1/cmdline')"
     contains "$cmdline" "$pw" && fail "redis password visible in $svc process command line"
   done
@@ -274,13 +280,23 @@ for cmd in "FLUSHALL" "CONFIG GET *" "KEYS *" "INFO" "EVAL return 1 0" "SCRIPT F
   # shellcheck disable=SC2086
   contains "$(rcli wg_worker "$REDIS_WORKER_PASSWORD" $cmd)" "NOPERM" || fail "wg_worker allowed: $cmd"
 done
+# wg_dispatcher (ADR-024) may only PING and LPUSH to the delivery queue.
+[ "$(rcli wg_dispatcher "$REDIS_DISPATCHER_PASSWORD" ping)" = "PONG" ] || fail "wg_dispatcher must be able to PING"
+for cmd in "RPOP wg:celery:deliveries" "BRPOP wg:celery:deliveries 1" "LRANGE wg:celery:deliveries 0 -1" \
+           "LLEN wg:celery:deliveries" "DEL wg:celery:deliveries" "LPUSH wg:celery:other x" "SET wg:celery:x v" \
+           "SMEMBERS wg:celery:_kombu.binding.deliveries" "SADD wg:celery:_kombu.binding.deliveries x" "MULTI" \
+           "EVALSHA 0000000000000000000000000000000000000000 0" "KEYS *" "SCAN 0" "INFO" \
+           "FLUSHALL" "CONFIG GET *" "PUBLISH chan m"; do
+  # shellcheck disable=SC2086
+  contains "$(rcli wg_dispatcher "$REDIS_DISPATCHER_PASSWORD" $cmd)" "NOPERM" || fail "wg_dispatcher allowed: $cmd"
+done
 set +f
 contains "$(rcli wg_worker wrong-password ping)" "WRONGPASS" || fail "wrong redis password accepted"
 [ "$(dc exec -T redis id -u)" = "999" ] || fail "redis must run as uid 999"
 [ "$(dc exec -T redis awk '/^CapEff/ {print $2}' /proc/1/status)" = "0000000000000000" ] \
   || fail "redis must run with no capabilities"
 contains "$(dc exec -T redis cat /tmp/redis.conf)" "maxmemory 64mb" || fail "redis maxmemory not set"
-pass "redis: default disabled, per-service ACL users enforced, hashed passwords, none on argv, non-root, no capabilities, memory cap"
+pass "redis: default disabled, per-service ACL users (api, worker, dispatcher) enforced, hashed passwords, none on argv, non-root, no capabilities, memory cap"
 
 # --- Worker round trip (T024): ID-only message published and consumed ------------------
 event_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
@@ -301,6 +317,42 @@ done
 [ -n "$received" ] || fail "worker did not log delivery_task_received for $event_id"
 [ "$(dc ps --format '{{.Health}}' worker)" = "healthy" ] || fail "worker must be healthy"
 pass "worker consumed an ID-only task over the ACL user; heartbeat health check healthy"
+
+# --- Outbox dispatch (T025): captured events reach the worker via the dispatcher -----------
+captured_event="$(app_psql "SELECT id FROM webhook_events WHERE query_string = 'src=smoke'")"
+[ -n "$captured_event" ] || fail "captured event not found"
+dispatched=""
+for _ in $(seq 1 30); do
+  if [ "$(app_psql 'SELECT count(*) FROM outbox WHERE published_at IS NULL OR claim_token IS NOT NULL')" = "0" ] \
+    && dc logs --no-color --no-log-prefix worker | grep -F '"delivery_task_received"' | grep -qF "$captured_event"; then
+    dispatched=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$dispatched" ] || fail "captured event $captured_event was not published to the worker by the dispatcher"
+[ "$(app_psql 'SELECT count(*) FROM outbox WHERE publish_attempts <> 0')" = "0" ] \
+  || fail "dispatcher recorded publish failures against a healthy broker"
+[ "$(dc ps --format '{{.Health}}' dispatcher)" = "healthy" ] || fail "dispatcher must be healthy"
+pass "dispatcher published every outbox record; worker received the captured event; healthy"
+
+# The dispatcher's database role sees outbox claim columns only (ADR-024).
+dispatcher_psql() {
+  # A subshell: PGPASSWORD changes only for this call and is passed by name, never on argv.
+  (PGPASSWORD="$(env_value WG_DISPATCHER_DB_PASSWORD)"
+   dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_DISPATCHER_DB_USER)" \
+     -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
+}
+[ "$(dispatcher_psql 'SELECT count(*) FROM outbox WHERE published_at IS NOT NULL')" = "2" ] \
+  || fail "dispatcher role must read outbox claim columns"
+for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM webhook_endpoints' \
+              'SELECT user_id FROM outbox' 'SELECT count(*) FROM users' 'DELETE FROM outbox' \
+              'UPDATE outbox SET event_id = id' 'CREATE TABLE smoke_should_fail (i int)'; do
+  if dispatcher_psql "$denied" >/dev/null 2>&1; then fail "dispatcher role must not be able to: $denied"; fi
+done
+contains "$(dc exec -T dispatcher printenv DATABASE_URL)" "postgresql://$(env_value WG_DISPATCHER_DB_USER):" \
+  || fail "dispatcher must connect as its own database role"
+pass "dispatcher role: outbox claim columns only; no tenant data, no deletes, no DDL"
 
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"
@@ -328,17 +380,20 @@ for n, line in enumerate(sys.stdin, 1):
 ' <<<"$api_logs" || fail "api logs contain non-JSON lines"
 pass "api logs are all JSON and contain no capture token"
 
-worker_logs="$(dc logs --no-color --no-log-prefix worker)"
-for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD"; do
-  contains "$worker_logs" "$pw" && fail "redis password leaked to worker logs"
-done
-python3 -c '
+for svc in worker dispatcher; do
+  svc_logs="$(dc logs --no-color --no-log-prefix "$svc")"
+  for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD" "$(env_value WG_DISPATCHER_DB_PASSWORD)"; do
+    contains "$svc_logs" "$pw" && fail "password leaked to $svc logs"
+  done
+  contains "$svc_logs" "$payload_secret" && fail "payload leaked to $svc logs"
+  python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):
     if line.strip():
         json.loads(line)
-' <<<"$worker_logs" || fail "worker logs contain non-JSON lines"
-pass "worker logs are all JSON and contain no redis password"
+' <<<"$svc_logs" || fail "$svc logs contain non-JSON lines"
+done
+pass "worker and dispatcher logs are all JSON and contain no passwords or payload"
 
 # Force an upstream failure (502) on the capture path, then inspect all nginx output.
 dc stop api >/dev/null

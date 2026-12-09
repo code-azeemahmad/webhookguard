@@ -3,7 +3,7 @@
 #   proxy   : internal; Nginx -> API only. Nginx has a fixed address so the API trusts
 #             forwarding headers from exactly one hop.
 #   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
-# The API and worker have no internet egress. Delivery egress (T031) gets a separate path.
+# The API, worker and dispatcher have no internet egress. Delivery egress (T031) gets a separate path.
 # Usage: cp .env.example .env && docker compose up --build --wait
 # Third-party images are pinned by digest; Dependabot (docker-compose ecosystem) updates them.
 name: webhookguard
@@ -50,6 +50,8 @@ services:
       WG_OWNER_DB_PASSWORD: ${WG_OWNER_DB_PASSWORD:?}
       WG_APP_DB_USER: ${WG_APP_DB_USER:?}
       WG_APP_DB_PASSWORD: ${WG_APP_DB_PASSWORD:?}
+      WG_DISPATCHER_DB_USER: ${WG_DISPATCHER_DB_USER:?}
+      WG_DISPATCHER_DB_PASSWORD: ${WG_DISPATCHER_DB_PASSWORD:?}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -74,6 +76,7 @@ services:
     environment:
       WG_REDIS_API_PASSWORD: ${WG_REDIS_API_PASSWORD:?}
       WG_REDIS_WORKER_PASSWORD: ${WG_REDIS_WORKER_PASSWORD:?}
+      WG_REDIS_DISPATCHER_PASSWORD: ${WG_REDIS_DISPATCHER_PASSWORD:?}
       WG_REDIS_MAXMEMORY: ${WG_REDIS_MAXMEMORY:-64mb}
     volumes:
       - ./infrastructure/redis/entrypoint.sh:/etc/redis/entrypoint.sh:ro
@@ -97,6 +100,7 @@ services:
     environment:
       MIGRATION_DATABASE_URL: postgresql://${WG_OWNER_DB_USER:?}:${WG_OWNER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       MIGRATION_APP_ROLE: ${WG_APP_DB_USER:?}
+      MIGRATION_DISPATCHER_ROLE: ${WG_DISPATCHER_DB_USER:?}
       MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-5s}
     depends_on:
       postgres:
@@ -142,6 +146,32 @@ services:
       REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
     healthcheck:
       test: ["CMD", "python", "-m", "app.workers.heartbeat", "--max-age", "30"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks: [backend]
+    restart: unless-stopped
+
+  # Outbox dispatcher (ADR-024): claims committed outbox records in PostgreSQL and publishes
+  # ID-only delivery tasks. Backend network only; its Redis user may only push to the queue.
+  dispatcher:
+    <<: *app-hardening
+    image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
+    command: ["python", "-m", "app.workers.dispatcher"]
+    environment:
+      <<: *backend-env
+      # Its own database role: outbox columns only, no tenant data (ADR-024).
+      DATABASE_URL: postgresql://${WG_DISPATCHER_DB_USER:?}:${WG_DISPATCHER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+      REDIS_URL: redis://wg_dispatcher:${WG_REDIS_DISPATCHER_PASSWORD:?}@redis:6379/0
+    healthcheck:
+      # Max age = dispatcher.HEARTBEAT_MAX_AGE: a full publish backoff plus the slowest publish.
+      test: ["CMD", "python", "-m", "app.workers.heartbeat", "--path", "/tmp/dispatcher-heartbeat", "--max-age", "120"]
       interval: 10s
       timeout: 5s
       start_period: 20s

@@ -25,7 +25,7 @@ Implemented in T020/T023 (migration `0006`, ADR-020). `id UUID PK`, `user_id UUI
 `id UUID PK`, `user_id UUID FK` (tenant, ADR-017), `event_id UUID` (composite FK `(event_id, user_id)` → events), `generation INTEGER`, `attempt_number INTEGER`, `status VARCHAR`, `http_status_code INTEGER NULL`, `duration_ms INTEGER NULL`, `response_headers JSONB NULL`, `response_body_excerpt TEXT NULL`, `error_type VARCHAR NULL`, `error_message TEXT NULL`, `started_at TIMESTAMPTZ`, `completed_at TIMESTAMPTZ NULL`. Unique `(event_id, generation, attempt_number)`.
 
 ### outbox
-Implemented in T020/T023 (migration `0006`, ADR-020). `id UUID PK`, `user_id UUID` (tenant), `event_id UUID` (composite FK `(event_id, user_id)` → `webhook_events (id, user_id)`, cascade), `created_at TIMESTAMPTZ`, `published_at TIMESTAMPTZ NULL` (CHECK `published_at >= created_at`). Written in the same transaction as its event. Partial index `ix_outbox_unpublished_created_at` on `created_at WHERE published_at IS NULL`, and an index on `event_id`. Claim/lease columns arrive with the dispatcher (T025). `event_id` is not unique, so replay may add records.
+Implemented in T020/T023 (migration `0006`, ADR-020). `id UUID PK`, `user_id UUID` (tenant), `event_id UUID` (composite FK `(event_id, user_id)` → `webhook_events (id, user_id)`, cascade), `created_at TIMESTAMPTZ`, `published_at TIMESTAMPTZ NULL` (CHECK `published_at >= created_at`). Written in the same transaction as its event. An index on `event_id`. Claim columns (T025, migration `0008`, ADR-024): `available_at TIMESTAMPTZ` (next time the record may be claimed; set from the database clock on insert, backfilled from `created_at`), `claim_token UUID NULL`, `publish_attempts INTEGER` (CHECK `>= 0`), `last_publish_error VARCHAR(100) NULL` (exception type only); CHECK `published_at IS NULL OR claim_token IS NULL`. Partial index `ix_outbox_unpublished_available_at` on `(available_at, id) WHERE published_at IS NULL` serves the claim query (it replaced `ix_outbox_unpublished_created_at`). Published records are kept until retention (T065). The dispatcher's role has column-level SELECT/UPDATE on the claim columns only. `event_id` is not unique, so replay may add records.
 
 ### audit_logs
 Implemented in T014 (migration `0005`, ADR-019). `id UUID PK`, `user_id UUID` (tenant, cascades with the user), `action VARCHAR(64)` (`endpoint.created`, …, `api_key.revoked`), `resource_type VARCHAR(32)`, `resource_id UUID` (no FK: records outlive resources), `actor_type VARCHAR(16)` (`session` or `api_key`), `actor_api_key_id UUID NULL` and `actor_api_key_prefix VARCHAR(16) NULL` (set exactly when the actor is an API key), `details JSONB` (changed fields; never secrets or destination URL values), `created_at TIMESTAMPTZ`. Indexes `(user_id)` (from `TenantOwned`, as on every tenant table) and `(user_id, created_at)`. Written in the same transaction as the change. The application role has only `SELECT` and `INSERT` (append-only; `migrations/privileges.py`).
@@ -47,7 +47,7 @@ The tenant is the user. Every tenant-owned table, including children such as `we
 - Index `(endpoint_id, received_at DESC)`.
 - Index `(status, next_attempt_at)` for due work.
 - Index `(status, lease_expires_at)` for lease recovery.
-- Partial index on pending outbox records by creation time.
+- Partial index on pending outbox records by availability time (`available_at, id`).
 - Index attempts by `(event_id, generation, attempt_number)`.
 
 ## Sessions and transactions (implemented, T003)
