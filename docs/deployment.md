@@ -45,3 +45,6 @@ Implemented (T005, ADR-014): lint/types, unit + integration tests with an 80% co
 
 ## Backup, restore, retention
 Automate encrypted PostgreSQL backups and point-in-time recovery where supported. Perform restore drills. Define payload and attempt retention, deletion policies, and legal/privacy obligations before production.
+
+## Clock synchronisation
+Hosts running the API must keep their clocks synchronised (NTP). Stripe signature verification rejects timestamps more than 300 s from our clock, in either direction (ADR-021), and sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.

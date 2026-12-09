@@ -2,6 +2,13 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-09 — Inbound signature adapters (T021)
+### Added
+- `app/modules/security/signatures`: Stripe, GitHub and Shopify verifiers behind one interface (`get_verifier(provider).verify(request, secret, now)`), returning `verified`/`missing`/`invalid`/`expired`. Library only; T041 wires it into ingestion. ADR-021.
+
+### Security
+- Exact raw bytes, constant-time comparison, strict header parsing (repeated or ambiguous headers are invalid), Stripe 300 s tolerance in both directions, `expired` only for genuine signatures, secrets hidden from `repr`, pickling and equality.
+
 ## 2026-12-09 — Durable ingestion (T020 + T023)
 ### Added
 - `POST /webhooks/in/{token}`: bounded raw capture; event and outbox record committed in one transaction before `202 {"event_id"}`. ADR-020.

@@ -20,7 +20,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Ingestion and asynchronous processing
 - [x] T020 Implement bounded raw request capture and metadata preservation. `done` (ADR-020; merged with T023, migration `0006`) Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question). Re-read the endpoint `FOR SHARE` (token hash, `deleted_at IS NULL`) inside the ingestion transaction so a rotation or delete that commits first always wins; test the interleaving (ADR-018).
-- [ ] T021 Implement provider signature adapter interface and initial provider(s).
+- [x] T021 Implement provider signature adapter interface and initial provider(s). `done` (ADR-021; Stripe, GitHub, Shopify; library only)
 - [ ] T022 Implement configurable dedupe key and uniqueness enforcement.
 - [x] T023 Persist event and outbox in one transaction; acknowledge after commit. `done` with T020 (ADR-020)
 - [ ] T024 Configure Celery/Redis and ID-only task payloads. Replace `requirepass` with a Redis ACL user lacking `@dangerous` (disable `default`); worker containers get no `--proxy-headers` and no egress (ADR-013).
@@ -37,7 +37,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Security
 - [ ] T040 Implement destination SSRF/DNS rebinding/redirect defenses. Apply `is_public_address` (`app/modules/endpoints/destinations.py`) to every resolved address, connect to the checked IP, and enforce the destination port policy (open question; ADR-018).
-- [ ] T041 Implement inbound signature verification and timestamp tolerance.
+- [ ] T041 Implement inbound signature verification and timestamp tolerance. Wire the ADR-021 adapters into ingestion: per-endpoint provider + secret (encrypted, needs T042), and the policy for missing/invalid/expired signatures (open question); store the outcome on the event. Follow ADR-021's contracts: accept only `VERIFIED`, fail closed on unknown providers, pass `received_at` as `now`, any-secret-verifies during rotation.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
 - [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees. Also add `limit_conn` on `/webhooks/in/`, consider `uvicorn --limit-concurrency` and a total body deadline (ingestion buffers up to ~2x `MAX_REQUEST_SIZE` per in-flight request), and per-endpoint ingestion quotas (T020 review). Also limit per-tenant/per-credential endpoint writes (create/delete churn, rotate, pause/resume) so soft-deleted endpoints and audit rows cannot grow without bound (T014 review).
