@@ -14,6 +14,7 @@ dependencies = [
     "redis>=8.2.0",
     "sqlalchemy[asyncio]>=2.1.10",
     "uvicorn[standard]>=0.56.0",
+    "celery[redis]>=5.7.0",
 ]
 
 [dependency-groups]
@@ -47,6 +48,13 @@ files = ["app", "tests", "migrations"]
 [[tool.mypy.overrides]]
 module = ["testcontainers.*"]
 ignore_missing_imports = true
+
+# Celery and kombu ship no type information (no py.typed); treat them as Any rather than add
+# a third-party stubs package (ADR-023).
+[[tool.mypy.overrides]]
+module = ["celery.*", "kombu.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

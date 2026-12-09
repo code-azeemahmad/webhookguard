@@ -1,0 +1,15 @@
+# Redis ACL users (ADR-023). One user per line: <name> <rules...>. Permissions only:
+# comments must be whole lines (both parsers reject "#" after the user name).
+# passwords come from WG_REDIS_<NAME without wg_, uppercased>_PASSWORD at container start
+# (infrastructure/redis/entrypoint.sh) and from random values in tests (tests/redis_acl.py).
+# Every user is created with "reset on" first, so nothing is inherited, and "default" is off.
+#
+# wg_api: readiness PING only. T044 widens this for rate-limit keys.
+wg_api +ping
+# wg_worker: Celery broker keys only (global_keyprefix "wg:celery:"); no pub/sub channels,
+# because remote control and events are disabled; no admin or debug commands. Scripting is
+# denied except EVALSHA and SCRIPT LOAD: kombu's visibility-timeout restore releases a
+# redis-py lock with a Lua script. Redis applies this user's ACL to commands run inside
+# scripts, so they stay within wg:celery:* too. Key enumeration (SCAN, RANDOMKEY, DBSIZE),
+# SELECT and PUBSUB introspection are denied: key patterns do not limit them.
+wg_worker ~wg:celery:* +@all -@dangerous -@scripting +evalsha +script|load -scan -randomkey -dbsize -select -pubsub

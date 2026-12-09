@@ -70,7 +70,7 @@
 - Unknown `Host` headers are dropped (444). Public URLs (e.g. capture URLs, T013) must be built from configuration, never from the request Host.
 - Nginx: body limit and in-memory body buffer both equal `MAX_REQUEST_SIZE` (single source, envsubst template), so bodies are never written to disk. Error-log level is `error` globally and `crit` for `/webhooks/in/` because error lines embed the token-bearing request line. Access log is JSON with masked capture paths and no query strings. `underscores_in_headers on` so provider headers are captured transparently.
 - Database roles: schema-owner role for migrations, DML-only app role; the app role cannot create tables or temp tables, cannot connect to other databases, gets no default EXECUTE on new functions, and cannot write `alembic_version` (revoked after each migration via `MIGRATION_APP_ROLE`).
-- Containers: API, migrations, and Nginx run non-root with read-only root filesystems, `cap_drop: ALL`, and `no-new-privileges`; Redis gets its password via a tmpfs config file (never argv) with `maxmemory-policy noeviction` and no persistence.
+- Containers: API, migrations, and Nginx run non-root with read-only root filesystems, `cap_drop: ALL`, and `no-new-privileges`; Redis gets its password via a tmpfs config file (never argv) with `maxmemory-policy noeviction` and no persistence. *Superseded for Redis by ADR-023:* per-service ACL users replace `requirepass`, the `default` user is disabled, and Redis runs non-root with no capabilities and a `maxmemory` cap.
 - **Constraint for T024/T025/T031/T040:** workers that make outbound requests must not sit on `backend` and an unrestricted egress network simultaneously. Route delivery traffic through an egress proxy on its own network, and include Docker subnets and `127.0.0.11` in the private-range denylist.  
 **Reason:** T004 implementation and security review (2026-12-08).
 
@@ -311,6 +311,46 @@
 - **Accepted disclosure:** the duplicate response tells anyone holding the capture URL whether a key was seen, and returns that event's id. The id grants nothing: every event read is tenant-scoped. The owner chose this response shape.
 
 **Reason:** FR-08, NFR-02, glossary ("Deduplication key"), testing.md ("duplicate inbound event does not create duplicate logical event"), and the open question in reconnaissance.md that blocked T022.
+
+### ADR-023: Celery worker and Redis ACL users
+**Decision (product owner confirmed per-service users, no remote control, a validate-and-log task, and accepting the Lua exception with mitigations, 2026-12-09):**
+- **Worker:** Celery 5.7 (`celery[redis]`, kombu 5.7) in `app/workers/`. The `worker` Compose service runs `celery --quiet --app=app.workers.main:celery_app worker --pool=prefork` on the `deliveries` queue, with gossip, mingle and event heartbeats off. It uses the same image and hardening as the API: non-root, read-only rootfs, `cap_drop: ALL`. It sits on the `backend` network only: no internet egress (T031 adds the egress path), no `proxy`/`public` membership, no forwarded-header trust.
+- **Messages carry identifiers only (FR-10):** `enqueue_delivery(app, event_id: UUID)` is the only producer API. It sends `args=[str(event_id)]`, no kwargs and `retry=False`, and raises when the broker is unreachable (tested: within seconds). `deliver_event` accepts exactly one canonical lowercase UUID. Anything else is logged as `invalid_task_payload` (counts only, never content) and acked, because retrying cannot fix it. Until T030 the task only logs `delivery_task_received`: no database access.
+- **Serialization:** JSON only (`task_serializer`, `accept_content`, `result_accept_content`). Pickle messages are refused before deserialization (integration tripwire test). No result backend; `task_ignore_result`.
+- **At-least-once settings:**
+  - `task_acks_late`, `task_reject_on_worker_lost`, `worker_prefetch_multiplier=1`, `worker_cancel_long_running_tasks_on_connection_loss`.
+  - Hard limit 120 s, soft limit 100 s, visibility timeout 600 s. The timeout must exceed the hard limit, or a running task would be handed to a second worker.
+  - Kombu redelivers expired unacked messages on a scan roughly every `unacked_restore_interval` × `unacked_restore_throttle` (about 100 s by default), so recovery of a crashed worker's message takes up to about 12 minutes.
+  - PostgreSQL claims (T030) and the sweeper (T035) remain the authoritative recovery path.
+- **Key prefix:** kombu `global_keyprefix = "wg:celery:"`, so every broker key (queue, bindings, unacked index and mutex) is under one ACL pattern (tested by key snapshot).
+- **No remote control, events or pub/sub:** `worker_enable_remote_control=False`, `worker_send_task_events=False`, `task_send_sent_event=False`. The worker user needs no channel permissions, and nobody holding a credential can issue `inspect`/`control` commands.
+- **Health:** a consumer bootstep touches `/tmp/worker-heartbeat` every 10 s while the consumer is connected. The step stops on connection loss, and the worker reconnects after `CLIENT KILL` (tested). Compose's health check requires the file to be fresh within 30 s (`python -m app.workers.heartbeat`). Limits:
+  - The timer runs on the consumer's event loop, so it does not show that prefork children are making progress.
+  - `restart: unless-stopped` does not restart unhealthy containers; the check gates `up --wait`, smoke runs and orchestrators.
+- **Logging:** a `setup_logging` receiver installs the app's JSON formatter (`worker_hijack_root_logger=False`, `worker_redirect_stdouts=False`, `--quiet` for the banner). Celery logs task `argsrepr`/`kwargsrepr` (which a broker writer controls), return values, exception text and, on decode errors, whole message bodies, both as format arguments and in an `extra={"data": ...}` dict. `CeleryLogSanitizer` (a handler filter for `celery.*`/`kombu.*`) drops `data`, keeps only `id`, `name`, `runtime`, `hostname`, `description` and `internal` from task contexts, and withholds the arguments of `WARNING`+ templates. Tested with a forged `argsrepr` through a real worker.
+- **Redis ACL users** (`infrastructure/redis/acl.rules`, the single source used by Compose and by the integration tests via `ACL SETUSER`):
+  - `default` is `off`.
+  - `wg_api`: `+ping` only (readiness). T044 widens it for rate-limit keys.
+  - `wg_worker`: `~wg:celery:* +@all -@dangerous -@scripting +evalsha +script|load -scan -randomkey -dbsize -select -pubsub`. No channels. Key patterns do not limit enumeration commands, so those are denied explicitly. Kombu needs none of them with db 0 (tested).
+  - The entrypoint (`infrastructure/redis/entrypoint.sh`) renders `user <name> reset on #<sha256> <rules>` into tmpfs (mode 0600):
+    - passwords come from `WG_REDIS_<NAME>_PASSWORD`, are stored only as hashes, and never appear on argv;
+    - user names must match `wg_[a-z]+`, and inline comments are rejected (a `#<hex>` token would be read as a password hash);
+    - a missing password fails startup.
+  - Deployed settings reject a `REDIS_URL` without a username and password, or with `default`.
+- **Lua exception (deviation from "no scripting"):** kombu's `restore_visible` takes a `redis-py` `Lock`, whose release runs Lua through `EVALSHA` (after `SCRIPT LOAD`). Without these commands the worker crashes at startup on an empty broker (regression test). Redis 7 applies the user's ACL to commands run inside scripts, so scripts stay within `wg:celery:*` and denied commands stay denied. Residual risk, accepted: whoever holds the worker credential can run arbitrary Lua.
+  - A busy-loop script blocks Redis, and nobody can send `SCRIPT KILL`, so recovery is a restart. Redis is transport only (ADR-002), so a restart loses queued messages, which the outbox and sweeper recover.
+  - Loaded scripts are never evicted (`SCRIPT FLUSH` is denied), but they count against `maxmemory`.
+  - Mitigations: the image is pinned by digest (Redis 7.4.12); Redis runs as uid 999 with `cap_drop: ALL`; `maxmemory 64mb` (`WG_REDIS_MAXMEMORY`) under a 128 MiB container limit, with `noeviction`, so writes past the cap fail with OOM instead of evicting broker keys.
+  - Rejected alternative: a custom kombu transport whose lock releases with `WATCH`/`MULTI`. It drops scripting entirely, but subclasses kombu internals.
+- **Follow-ups:**
+  - **T025:** add a `wg_dispatcher` user (name `wg_[a-z]+`) with only what publishing needs (e.g. `PING`, `SMEMBERS`/`SADD` on the binding key, `LPUSH` on the queue; consider Redis 7 selectors), with a negative ACL test like the worker's. Treat "published" as "handed off": a Redis restart or OOM loses or refuses messages. Publish outside the outbox-claim transaction or under a lease, so a broker stall cannot hold row locks. Expect duplicate enqueues after a crash between publish and mark-published. A publisher must declare the queue (Celery's `send_task` does): kombu's Redis transport silently drops messages for an exchange with no binding yet. Never use `countdown`/`eta`, because delays past the visibility timeout cause duplicate delivery; PostgreSQL owns scheduling (ADR-005).
+  - **T030:** treat a message only as a hint (the worker credential can push forged IDs). Load tenant, endpoint and state from PostgreSQL and claim atomically. Bound attempts per event, so a poison event that kills prefork children (`task_reject_on_worker_lost`) cannot redeliver forever.
+  - **T031:** give the worker a third internal network that holds only the egress proxy, and keep the proxy off `backend`. The proxy denylist must include the backend and proxy subnets, `127.0.0.11`, and the Redis/PostgreSQL addresses. Before then, give the worker an env without `SECRET_KEY`; `Settings` currently requires it in deployed environments.
+  - **T035:** re-enqueue events still unclaimed after a deadline (covers Redis restarts and lost messages).
+  - **T044:** add rate-limit permissions to `wg_api` only.
+  - **T064:** file-based secrets for the Redis passwords.
+
+**Reason:** FR-10, ADR-002 (Redis transport only), ADR-010 (sync worker), ADR-013 (worker egress constraint, least privilege), CLAUDE.md (at-least-once, no unrestricted payload logging), T024 implementation findings and security/code review (2026-12-09).
 
 ## Decisions requiring confirmation
 - Replay data model and cancellation semantics.

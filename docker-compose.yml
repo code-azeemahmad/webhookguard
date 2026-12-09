@@ -3,7 +3,7 @@
 #   proxy   : internal; Nginx -> API only. Nginx has a fixed address so the API trusts
 #             forwarding headers from exactly one hop.
 #   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
-# The API has no internet egress. Workers needing egress (T031) get a separate egress path.
+# The API and worker have no internet egress. Delivery egress (T031) gets a separate path.
 # Usage: cp .env.example .env && docker compose up --build --wait
 # Third-party images are pinned by digest; Dependabot (docker-compose ecosystem) updates them.
 name: webhookguard
@@ -26,7 +26,6 @@ x-backend-env: &backend-env
   SESSION_ABSOLUTE_TIMEOUT_SECONDS: ${SESSION_ABSOLUTE_TIMEOUT_SECONDS:-604800}
   # Passwords are interpolated into URLs: they must be URL-safe (see .env.example).
   DATABASE_URL: postgresql://${WG_APP_DB_USER:?}:${WG_APP_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
-  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
   MAX_REQUEST_SIZE: ${MAX_REQUEST_SIZE:-1048576}
   MAX_REQUEST_HEADER_COUNT: ${MAX_REQUEST_HEADER_COUNT:-100}
   MAX_REQUEST_HEADER_BYTES: ${MAX_REQUEST_HEADER_BYTES:-32768}
@@ -64,23 +63,26 @@ services:
 
   redis:
     <<: *hardening
+    # Non-root (the image's redis user) with no capabilities: the custom entrypoint skips the
+    # official one, which is what normally drops root.
+    user: "999:1000"
+    cap_drop: [ALL]
+    mem_limit: ${WG_REDIS_MEM_LIMIT:-128m}
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # ACL users (default disabled) rendered into tmpfs from acl.rules; passwords never on argv.
+    entrypoint: ["/bin/sh", "/etc/redis/entrypoint.sh"]
     environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
-    # Password goes into a tmpfs config file, never onto the command line.
-    # Broker/cache only (ADR-002): no persistence; never evict broker keys.
-    command:
-      - sh
-      - -c
-      - >-
-        umask 077 &&
-        printf 'requirepass %s\nsave ""\nappendonly no\nmaxmemory-policy noeviction\n'
-        "$$REDIS_PASSWORD" > /tmp/redis.conf &&
-        exec redis-server /tmp/redis.conf
+      WG_REDIS_API_PASSWORD: ${WG_REDIS_API_PASSWORD:?}
+      WG_REDIS_WORKER_PASSWORD: ${WG_REDIS_WORKER_PASSWORD:?}
+      WG_REDIS_MAXMEMORY: ${WG_REDIS_MAXMEMORY:-64mb}
+    volumes:
+      - ./infrastructure/redis/entrypoint.sh:/etc/redis/entrypoint.sh:ro
+      - ./infrastructure/redis/acl.rules:/etc/redis/acl.rules:ro
     read_only: true
-    tmpfs: ["/tmp:size=1m", "/data:size=64m"]
+    tmpfs: ["/tmp:size=1m,uid=999,gid=1000,mode=0700", "/data:size=1m,uid=999,gid=1000,mode=0700"]
+    # Needs no credentials: with "default" disabled, an unauthenticated PING answers NOAUTH.
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "redis-cli ping 2>&1 | grep -q NOAUTH"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -107,6 +109,7 @@ services:
     image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
     environment:
       <<: *backend-env
+      REDIS_URL: redis://wg_api:${WG_REDIS_API_PASSWORD:?}@redis:6379/0
       # Trust X-Forwarded-* only from Nginx's fixed proxy-network address (never "*").
       FORWARDED_ALLOW_IPS: ${WG_NGINX_PROXY_IP:-10.243.0.10}
     depends_on:
@@ -115,6 +118,40 @@ services:
       redis:
         condition: service_healthy
     networks: [backend, proxy]
+    restart: unless-stopped
+
+  # Celery delivery worker (ADR-023). Backend network only: no internet egress until the
+  # egress proxy (T031), no proxy-network membership, no forwarded-header trust.
+  worker:
+    <<: *app-hardening
+    image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
+    command:
+      - celery
+      - --quiet  # no plain-text startup banner: worker logs stay JSON
+      - --app=app.workers.main:celery_app
+      - worker
+      - --pool=prefork
+      - --concurrency=${WORKER_CONCURRENCY:-2}
+      - --queues=deliveries
+      - --without-gossip
+      - --without-mingle
+      - --without-heartbeat
+      - --loglevel=${LOG_LEVEL:-INFO}
+    environment:
+      <<: *backend-env
+      REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.heartbeat", "--max-age", "30"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks: [backend]
     restart: unless-stopped
 
   nginx:

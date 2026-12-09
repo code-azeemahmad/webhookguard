@@ -73,6 +73,22 @@ def redis_url() -> Iterator[str]:
         yield f"redis://{host}:{port}/0"
 
 
+@pytest.fixture(scope="session")
+def redis_acl_urls(redis_url: str) -> dict[str, str]:
+    """``{user: url}`` for the deployed Redis ACL users (infrastructure/redis/acl.rules)."""
+    from redis import Redis
+
+    from tests.redis_acl import apply_acl_rules
+
+    parts = urlsplit(redis_url)
+    assert parts.hostname is not None and parts.port is not None
+    admin = Redis.from_url(redis_url)
+    try:
+        return apply_acl_rules(admin, parts.hostname, parts.port)
+    finally:
+        admin.close()
+
+
 @pytest.fixture
 def db_settings(postgres_url: str) -> Settings:
     return Settings(app_env=AppEnv.TEST, database_url=postgres_url)

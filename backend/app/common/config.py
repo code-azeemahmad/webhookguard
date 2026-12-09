@@ -167,6 +167,11 @@ class Settings(BaseSettings):
         ]
         if placeholders:
             raise ValueError(f"Placeholder values are not allowed for: {', '.join(placeholders)}")
+        assert self.redis_url is not None  # narrowed by the check above  # noqa: S101
+        redis_parts = urlsplit(self.redis_url.get_secret_value())
+        if redis_parts.username in (None, "", "default") or not redis_parts.password:
+            # The default user is disabled in deployed Redis (ADR-023).
+            raise ValueError("REDIS_URL must name a Redis ACL user and password")
         if not self.public_origin.startswith("https://"):
             raise ValueError("PUBLIC_BASE_URL must use https in deployed environments")
         assert self.secret_key is not None  # narrowed by the check above  # noqa: S101
