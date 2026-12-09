@@ -100,6 +100,8 @@ def _endpoint(**overrides: object) -> WebhookEndpoint:
         "destination_url": "https://example.com/h?token=s3cr3t",
         "max_attempts": 8,
         "timeout_seconds": 10,
+        "dedupe_strategy": "none",
+        "dedupe_header": None,
         "paused_at": None,
         "deleted_at": None,
         "created_at": now,
@@ -115,3 +117,76 @@ def test_endpoint_out_exposes_status_and_never_the_token_hash() -> None:
     assert active["status"] == "active" and paused.status == "paused"
     assert "capture_token_hash" not in active and "user_id" not in active
     assert active["capture_token_prefix"] == "wgc_abcdefgh"
+
+
+# --- dedupe settings (ADR-022) ---------------------------------------------------------
+
+CREATE = {"name": "Stripe", "destination_url": "https://example.com/h"}
+
+
+def test_create_defaults_to_no_dedupe() -> None:
+    body = CreateEndpointRequest.model_validate(CREATE)
+    assert (body.dedupe_strategy, body.dedupe_header) == ("none", None)
+
+
+@pytest.mark.parametrize("strategy", ["stripe", "github", "shopify"])
+def test_create_accepts_presets_without_a_header(strategy: str) -> None:
+    body = CreateEndpointRequest.model_validate({**CREATE, "dedupe_strategy": strategy})
+    assert body.dedupe.strategy == strategy and body.dedupe.header is None
+
+
+def test_create_header_strategy_lowercases_the_name() -> None:
+    body = CreateEndpointRequest.model_validate(
+        {**CREATE, "dedupe_strategy": "header", "dedupe_header": "Idempotency-Key"}
+    )
+    assert body.dedupe_header == "idempotency-key"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"dedupe_strategy": "header"},  # header required
+        {"dedupe_strategy": "github", "dedupe_header": "x-id"},  # header not allowed
+        {"dedupe_header": "x-id"},  # strategy "none" by default
+        {"dedupe_strategy": "header", "dedupe_header": "bad name"},
+        {"dedupe_strategy": "header", "dedupe_header": "x:id"},
+        {"dedupe_strategy": "header", "dedupe_header": ""},
+        {"dedupe_strategy": "header", "dedupe_header": "x" * 65},
+        {"dedupe_strategy": "header", "dedupe_header": "Authorization"},  # never captured
+        {"dedupe_strategy": "header", "dedupe_header": "cookie"},
+        {"dedupe_strategy": "header", "dedupe_header": "x-forwarded-for"},
+        {"dedupe_strategy": "header", "dedupe_header": "x-wg-request-id"},
+        {"dedupe_strategy": "header", "dedupe_header": "content-length"},
+        {"dedupe_strategy": "body-hash"},
+    ],
+)
+def test_create_rejects_invalid_dedupe_settings(fields: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        CreateEndpointRequest.model_validate({**CREATE, **fields})
+
+
+def test_update_sets_dedupe_settings_together() -> None:
+    body = UpdateEndpointRequest.model_validate(
+        {"dedupe_strategy": "header", "dedupe_header": "X-Request-Id"}
+    )
+    assert body.dedupe is not None
+    assert (body.dedupe.strategy, body.dedupe.header) == ("header", "x-request-id")
+    assert UpdateEndpointRequest.model_validate({"name": "x"}).dedupe is None
+
+
+def test_update_switching_strategy_clears_the_header() -> None:
+    body = UpdateEndpointRequest.model_validate({"dedupe_strategy": "none"})
+    assert body.dedupe is not None and body.dedupe.header is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"dedupe_header": "x-id"},  # header alone: send the strategy too
+        {"dedupe_strategy": "header"},
+        {"dedupe_strategy": None},
+    ],
+)
+def test_update_rejects_partial_or_null_dedupe_settings(fields: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        UpdateEndpointRequest.model_validate(fields)

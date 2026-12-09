@@ -84,7 +84,7 @@ async def _endpoint(factory: async_sessionmaker[AsyncSession]) -> IssuedEndpoint
 
 async def _ingest(factory: async_sessionmaker[AsyncSession], token: str) -> uuid.UUID:
     async with factory() as session:
-        return await IngestionService(session).ingest(token, REQUEST)
+        return (await IngestionService(session).ingest(token, REQUEST)).event_id
 
 
 async def _counts(factory: async_sessionmaker[AsyncSession]) -> tuple[int, int]:
@@ -350,8 +350,9 @@ async def test_composite_fks_reject_cross_tenant_children(
     statements = {
         "fk_webhook_events_endpoint_id_webhook_endpoints": (
             "INSERT INTO webhook_events (id, user_id, endpoint_id, method, query_string, "
-            "headers, body, status, received_at, created_at) VALUES (gen_random_uuid(), "
-            ":stranger, :endpoint, 'POST', '', '[]', '', 'pending', now(), now())"
+            "headers, body, dedupe_outcome, status, received_at, created_at) "
+            "VALUES (gen_random_uuid(), :stranger, :endpoint, 'POST', '', '[]', '', "
+            "'disabled', 'pending', now(), now())"
         ),
         "fk_outbox_event_id_webhook_events": (
             "INSERT INTO outbox (id, user_id, event_id, created_at) "
@@ -375,8 +376,9 @@ async def test_headers_must_be_a_json_array(
             other_connection.execute(
                 text(
                     "INSERT INTO webhook_events (id, user_id, endpoint_id, method, query_string, "
-                    "headers, body, status, received_at, created_at) SELECT gen_random_uuid(), "
-                    "user_id, id, 'POST', '', '{}', '', 'pending', now(), now() "
+                    "headers, body, dedupe_outcome, status, received_at, created_at) "
+                    "SELECT gen_random_uuid(), user_id, id, 'POST', '', '{}', '', "
+                    "'disabled', 'pending', now(), now() "
                     "FROM webhook_endpoints WHERE id = :id"
                 ),
                 {"id": issued.endpoint.id},

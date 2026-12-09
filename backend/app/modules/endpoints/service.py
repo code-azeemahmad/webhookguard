@@ -23,12 +23,18 @@ from app.modules.audit.models import AuditAction
 from app.modules.audit.trail import Actor, AuditTrail
 from app.modules.endpoints.audit import EndpointSettings, changed_details, created_details
 from app.modules.endpoints.capture import build_capture_url, generate_capture_token
+from app.modules.endpoints.dedupe import (
+    DedupeSettings,
+    InvalidDedupeSettingsError,
+    validate_dedupe,
+)
 from app.modules.endpoints.destinations import InvalidDestinationError, validate_destination_url
 from app.modules.endpoints.models import (
     MAX_ATTEMPTS,
     MAX_TIMEOUT_SECONDS,
     MIN_ATTEMPTS,
     MIN_TIMEOUT_SECONDS,
+    DedupeStrategy,
     WebhookEndpoint,
 )
 from app.modules.endpoints.repository import EndpointRepository
@@ -36,6 +42,7 @@ from app.modules.endpoints.repository import EndpointRepository
 # Provisional (ADR-018): bounds per-tenant resource use until quotas are decided (T044).
 MAX_ENDPOINTS_PER_USER = 100
 _DISPLAY_NAME = TypeAdapter(DisplayName)
+NO_DEDUPE = DedupeSettings(DedupeStrategy.NONE)
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,8 @@ class EndpointUpdate:
     destination_url: str | None = None
     max_attempts: int | None = None
     timeout_seconds: int | None = None
+    # Strategy and header are replaced together.
+    dedupe: DedupeSettings | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -128,6 +137,13 @@ def _valid_timeout(value: int) -> int:
     return _in_range(value, MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, "timeout_seconds")
 
 
+def _valid_dedupe(dedupe: DedupeSettings) -> DedupeSettings:
+    try:
+        return validate_dedupe(dedupe.strategy, dedupe.header)
+    except InvalidDedupeSettingsError as exc:
+        raise invalid_settings(str(exc)) from None
+
+
 def _validated(update: EndpointUpdate) -> EndpointUpdate:
     """Validate and normalise the given fields; runs before any row is locked."""
     if update.is_empty:  # before the lookup: an empty request is invalid for any ID
@@ -141,6 +157,7 @@ def _validated(update: EndpointUpdate) -> EndpointUpdate:
         destination_url=check(update.destination_url, _valid_destination),
         max_attempts=check(update.max_attempts, _valid_attempts),
         timeout_seconds=check(update.timeout_seconds, _valid_timeout),
+        dedupe=check(update.dedupe, _valid_dedupe),
     )
 
 
@@ -155,6 +172,10 @@ def _apply(current: EndpointSettings, update: EndpointUpdate) -> EndpointSetting
         timeout_seconds=(
             current.timeout_seconds if update.timeout_seconds is None else update.timeout_seconds
         ),
+        dedupe_strategy=(
+            current.dedupe_strategy if update.dedupe is None else update.dedupe.strategy
+        ),
+        dedupe_header=current.dedupe_header if update.dedupe is None else update.dedupe.header,
     )
 
 
@@ -199,7 +220,9 @@ class EndpointService:
         destination_url: str,
         max_attempts: int | None,
         timeout_seconds: int | None,
+        dedupe: DedupeSettings = NO_DEDUPE,
     ) -> IssuedEndpoint:
+        valid_dedupe = _valid_dedupe(dedupe)
         settings = EndpointSettings(
             name=_valid_name(name),
             destination_url=_valid_destination(destination_url),
@@ -209,6 +232,8 @@ class EndpointService:
             timeout_seconds=_valid_timeout(
                 self._defaults.timeout_seconds if timeout_seconds is None else timeout_seconds
             ),
+            dedupe_strategy=valid_dedupe.strategy,
+            dedupe_header=valid_dedupe.header,
         )
         endpoints = self._endpoints(tenant)
         await endpoints.lock_tenant()
@@ -224,6 +249,8 @@ class EndpointService:
             destination_url=settings.destination_url,
             max_attempts=settings.max_attempts,
             timeout_seconds=settings.timeout_seconds,
+            dedupe_strategy=settings.dedupe_strategy,
+            dedupe_header=settings.dedupe_header,
             created_at=now,
             updated_at=now,
         )
@@ -260,6 +287,8 @@ class EndpointService:
         endpoint.destination_url = after.destination_url
         endpoint.max_attempts = after.max_attempts
         endpoint.timeout_seconds = after.timeout_seconds
+        endpoint.dedupe_strategy = after.dedupe_strategy
+        endpoint.dedupe_header = after.dedupe_header
         endpoint.updated_at = now
         await self._commit_with_audit(
             tenant, actor, AuditAction.ENDPOINT_UPDATED, endpoint, now, details

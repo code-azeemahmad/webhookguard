@@ -24,6 +24,16 @@ from app.db.tenancy import TenantOwned
 
 METHOD_MAX_LENGTH = 16
 STATUS_MAX_LENGTH = 16
+DEDUPE_OUTCOME_MAX_LENGTH = 16
+DEDUPE_KEY_MAX_LENGTH = 512
+
+
+class DedupeOutcome(StrEnum):
+    """Why an event was or was not deduplicable (ADR-022)."""
+
+    DISABLED = "disabled"  # the endpoint does not deduplicate
+    KEYED = "keyed"
+    MISSING = "missing"  # configured, but the request had no usable key: stored as new
 
 
 class EventStatus(StrEnum):
@@ -49,6 +59,21 @@ class WebhookEvent(TenantOwned, Base):
         # Alembic does not compare CHECK text: a test pins the database to EventStatus.
         CheckConstraint(f"status IN ({_sql_values(EventStatus)})", name="status_known"),
         CheckConstraint("jsonb_typeof(headers) = 'array'", name="headers_array"),
+        CheckConstraint(
+            f"dedupe_outcome IN ({_sql_values(DedupeOutcome)})", name="dedupe_outcome_known"
+        ),
+        CheckConstraint(
+            "(dedupe_outcome = 'keyed') = (dedupe_key IS NOT NULL)", name="dedupe_key_iff_keyed"
+        ),
+        CheckConstraint(f"length(dedupe_key) <= {DEDUPE_KEY_MAX_LENGTH}", name="dedupe_key_length"),
+        # A key is remembered for as long as its event exists (ADR-022).
+        Index(
+            "uq_webhook_events_endpoint_id_dedupe_key",
+            "endpoint_id",
+            "dedupe_key",
+            unique=True,
+            postgresql_where="dedupe_key IS NOT NULL",
+        ),
         Index("ix_webhook_events_user_id_received_at", "user_id", "received_at"),
         Index("ix_webhook_events_endpoint_id_received_at", "endpoint_id", "received_at"),
     )
@@ -63,6 +88,9 @@ class WebhookEvent(TenantOwned, Base):
     # Exact bytes as received (FR-07); never parsed and re-serialised.
     body: Mapped[bytes] = mapped_column(LargeBinary)
     content_type: Mapped[str | None] = mapped_column(Text, default=None)
+    # Namespaced by source, e.g. "github:<delivery id>"; NULL unless dedupe_outcome = keyed.
+    dedupe_key: Mapped[str | None] = mapped_column(Text, default=None)
+    dedupe_outcome: Mapped[str] = mapped_column(String(DEDUPE_OUTCOME_MAX_LENGTH))
     status: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

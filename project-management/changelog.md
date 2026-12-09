@@ -2,6 +2,17 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-09 — Deduplication (T022)
+### Added
+- Endpoint settings `dedupe_strategy` (`none` default, `stripe`, `github`, `shopify`, `header`) and `dedupe_header`. Redeliveries with a known key get `200 {"event_id": <original>, "duplicate": true}` and store nothing. ADR-022.
+- `webhook_events.dedupe_key` / `dedupe_outcome` with a per-endpoint partial unique index (migration `0007`). Requests without a usable key are stored and marked `missing`.
+
+### Changed
+- Capture `202` responses now include `"duplicate": false`.
+
+### Security
+- Keys are namespaced by source and long or non-printable values are hashed, so a raw value cannot collide with a digest. Credential, proxy and hop-by-hop headers can't be chosen as the dedupe header. Concurrent duplicates store exactly one event.
+
 ## 2026-12-09 — Inbound signature adapters (T021)
 ### Added
 - `app/modules/security/signatures`: Stripe, GitHub and Shopify verifiers behind one interface (`get_verifier(provider).verify(request, secret, now)`), returning `verified`/`missing`/`invalid`/`expired`. Library only; T041 wires it into ingestion. ADR-021.

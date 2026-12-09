@@ -17,10 +17,10 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 
 ### Endpoint contract (implemented, T014, ADR-018)
 - Accepts a dashboard session or an API key (no `SESSION_REQUIRED`: only key management is session-only). All `/endpoints` responses send `Cache-Control: no-store`.
-- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","status": "active"|"paused","paused_at","created_at","updated_at"}`. It never contains the capture token or its hash.
-- `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The stored destination is normalised (lowercase scheme and host).
+- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at"}`. It never contains the capture token or its hash.
+- `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30, "dedupe_strategy"?: "none"|"stripe"|"github"|"shopify"|"header", "dedupe_header"?: "<header name>"}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The stored destination is normalised (lowercase scheme and host).
 - `GET /endpoints` → `200` list, newest first. `GET /endpoints/{id}` → `200` endpoint object.
-- `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`; empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused.
+- `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`, `dedupe_strategy` (+ `dedupe_header`, only together with `dedupe_strategy`; switching away from `header` clears it); empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused.
 - `POST /endpoints/{id}/pause`, `/resume` → `200` endpoint object; idempotent.
 - `POST /endpoints/{id}/rotate-token` → `200` endpoint object plus a new `capture_token` and `capture_url`; the old token stops working immediately. Not idempotent: each call issues a new token.
 - `DELETE /endpoints/{id}` → `200` `data: null`. Soft delete: the capture token stops working, the endpoint disappears from all reads, and its history is kept. A second delete returns `404`.
@@ -93,7 +93,8 @@ Use database aggregation and bounded date ranges.
 
 ## Public ingestion
 `POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements; other methods get `405`. Implemented in T020/T023 (ADR-020):
-- `202` `{"success": true, "data": {"event_id": "…"}}`: sent only after the event and its outbox record commit. Any body and content type is accepted, including an empty body.
+- `202` `{"success": true, "data": {"event_id": "…", "duplicate": false}}`: sent only after the event and its outbox record commit. Any body and content type is accepted, including an empty body.
+- `200` `{"success": true, "data": {"event_id": "<original>", "duplicate": true}}`: the endpoint deduplicates and this key was already captured; nothing new is stored (ADR-022).
 - `404 CAPTURE_NOT_FOUND`: unknown, malformed, rotated or deleted token, or an endpoint whose owner is deactivated. All of these get the same response.
 - `503 ENDPOINT_PAUSED` with `Retry-After: 60`: the endpoint is paused.
 - `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change held its lock for over 2 s.

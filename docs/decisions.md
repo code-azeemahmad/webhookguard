@@ -282,8 +282,37 @@
 
 **Reason:** FR-19 and security.md (exact raw bytes, constant-time comparison, timestamp tolerance where the scheme supports it, provider-specific adapters), and the PRD's example providers.
 
+### ADR-022: Deduplication
+**Decision (product owner confirmed the first four bullets, 2026-12-09):**
+- **Key source:** a per-endpoint setting, `dedupe_strategy`, `none` by default.
+  - Presets: `stripe` reads the body's top-level JSON `id`; `github` reads `X-GitHub-Delivery`; `shopify` reads `X-Shopify-Webhook-Id`.
+  - `header` reads a custom request header named by `dedupe_header` (e.g. `Idempotency-Key`).
+  - Identical payloads are never duplicates by themselves (FR-08); there is no body-hash fallback.
+- **No usable key:** the request is stored as a new event and marked `dedupe_outcome = missing`, never rejected. This covers a configured header that is absent, empty or repeated, and for `stripe` a body that is not a JSON object or has no non-empty string `id`.
+- **Duplicates:** a duplicate gets `200 {"event_id": <original>, "duplicate": true}`. Nothing is stored and no delivery is scheduled. First captures now return `202 {"event_id", "duplicate": false}`.
+- **Window:** a key is remembered for as long as its event exists. It is unique per endpoint via a partial unique index `(endpoint_id, dedupe_key) WHERE dedupe_key IS NOT NULL`, so retention (later) ends it naturally.
+- **Concurrency:** the event is inserted with `INSERT … ON CONFLICT DO NOTHING`. A concurrent capture with the same key waits for the first to commit or roll back, so exactly one event and one outbox record are stored (tested with 10 parallel captures, and deterministically for the commit and rollback cases). The wait is bounded by the capture `lock_timeout` (2 s); past it the capture gets `503 ENDPOINT_BUSY`. The duplicate path then reads the original's id and rolls back. If that event has vanished in between, the capture also gets `503 ENDPOINT_BUSY` so the sender retries.
+- **Order:** pause and unknown-token checks come first (`503`/`404`), then dedupe.
+- **Key format:** keys are namespaced by source (`stripe:…`, `github:…`, `shopify:…`, `header:<name>:…`), so changing the strategy never matches keys taken from somewhere else. Values that are printable ASCII up to 200 characters are stored as received (case-sensitive, unnormalised). Anything else is stored as `<namespace>:sha256:<hex>`, including values that themselves start with `sha256:`, so a raw value can never equal a digest. Keys are at most 512 characters (CHECK).
+- **Stored on the event:** `dedupe_key` (NULL unless keyed) and `dedupe_outcome` (`disabled`/`keyed`/`missing`), with CHECKs tying them together and pinning the enum.
+- **Settings rules:**
+  - `dedupe_header` is required with, and only allowed with, `header`.
+  - It must be a valid field name of at most 64 characters, stored lowercase, and a header ingestion actually keeps. Credential, hop-by-hop, proxy and `X-WG-` headers are refused. So are headers that cannot identify one delivery: provider signature headers (keying on a body HMAC would make identical payloads duplicates, against FR-08 and ADR-021) and content/client headers such as `Content-Type`, `User-Agent`, `Accept*` and `Date` (every event after the first would be dropped).
+  - In `PATCH`, the two fields change together: `dedupe_header` only alongside `dedupe_strategy`, and switching away from `header` clears it.
+  - Changes are audited like other settings.
+- **Stripe parsing:** the body is parsed read-only, the stored bytes are never rewritten, and nested `id`s are ignored. The body must be strict UTF-8 (no BOM, no UTF-16/32 guessing). Duplicate object keys anywhere, invalid encodings and nesting deep enough to hit the recursion limit all count as no key, so such payloads are never deduplicated. The body is bounded by `MAX_REQUEST_SIZE`; parsing (~60 ms per MiB in the worst case) runs in a worker thread so the event loop is not blocked, while the endpoint lock is held for that time.
+- **Not replay protection:** delivery IDs from GitHub and Shopify, and custom headers, are not signed (ADR-021). Dedupe gives idempotency against provider retries, not protection against someone with the capture URL resending a request under a new ID.
+- **Suppression risk, and the T041 contract:** until T041 verifies signatures, anyone holding the capture URL can claim a key first. A later genuine delivery with that ID is then acknowledged as a duplicate and dropped, and rotating the token does not release claimed keys. T041 must therefore:
+  - verify before the key is claimed;
+  - let only `VERIFIED` captures hold a `dedupe_key`. If unverified captures are stored flagged rather than rejected, they are stored with `dedupe_key = NULL` and their own outcome (e.g. `unverified`);
+  - never answer `200 duplicate` (or reveal an `event_id`) to a request whose own signature fails.
+
+  Even then, GitHub and Shopify delivery IDs and custom headers are outside the signature, so someone holding the URL and one genuine signed request can resend its body under a predicted ID. That residual risk is accepted for those presets; Stripe's `id` is inside the signed body. Owners will need a way to release a key or purge an event; this is recorded as an open question.
+- **Accepted disclosure:** the duplicate response tells anyone holding the capture URL whether a key was seen, and returns that event's id. The id grants nothing: every event read is tenant-scoped. The owner chose this response shape.
+
+**Reason:** FR-08, NFR-02, glossary ("Deduplication key"), testing.md ("duplicate inbound event does not create duplicate logical event"), and the open question in reconnaissance.md that blocked T022.
+
 ## Decisions requiring confirmation
-- Exact dedupe behavior when provider event ID is absent.
 - Replay data model and cancellation semantics.
 - Redirect policy (recommended: disabled).
 - Payload encryption and retention defaults.

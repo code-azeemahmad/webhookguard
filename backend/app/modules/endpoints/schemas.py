@@ -14,12 +14,14 @@ from pydantic import (
 )
 
 from app.common.text import DisplayName
+from app.modules.endpoints.dedupe import DedupeSettings, validate_dedupe
 from app.modules.endpoints.destinations import validate_destination_url
 from app.modules.endpoints.models import (
     MAX_ATTEMPTS,
     MAX_TIMEOUT_SECONDS,
     MIN_ATTEMPTS,
     MIN_TIMEOUT_SECONDS,
+    DedupeStrategy,
 )
 
 DestinationUrl = Annotated[str, AfterValidator(validate_destination_url)]
@@ -35,6 +37,17 @@ class CreateEndpointRequest(BaseModel):
     # None: use the deployment defaults (DEFAULT_RETRY_LIMIT / DEFAULT_DELIVERY_TIMEOUT).
     max_attempts: Attempts | None = None
     timeout_seconds: TimeoutSeconds | None = None
+    dedupe_strategy: DedupeStrategy = DedupeStrategy.NONE
+    dedupe_header: str | None = None
+
+    @model_validator(mode="after")
+    def _valid_dedupe(self) -> "CreateEndpointRequest":
+        self.dedupe_header = validate_dedupe(self.dedupe_strategy, self.dedupe_header).header
+        return self
+
+    @property
+    def dedupe(self) -> DedupeSettings:
+        return DedupeSettings(self.dedupe_strategy, self.dedupe_header)
 
 
 class UpdateEndpointRequest(BaseModel):
@@ -46,6 +59,9 @@ class UpdateEndpointRequest(BaseModel):
     destination_url: DestinationUrl | None = None
     max_attempts: Attempts | None = None
     timeout_seconds: TimeoutSeconds | None = None
+    # Dedupe settings change together: dedupe_header only alongside dedupe_strategy.
+    dedupe_strategy: DedupeStrategy | None = None
+    dedupe_header: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -60,7 +76,17 @@ class UpdateEndpointRequest(BaseModel):
     def _require_a_change(self) -> "UpdateEndpointRequest":
         if not self.model_fields_set:
             raise ValueError("provide at least one field to change")
+        if self.dedupe_header is not None and self.dedupe_strategy is None:
+            raise ValueError("set dedupe_strategy together with dedupe_header")
+        if self.dedupe_strategy is not None:
+            self.dedupe_header = validate_dedupe(self.dedupe_strategy, self.dedupe_header).header
         return self
+
+    @property
+    def dedupe(self) -> DedupeSettings | None:
+        if self.dedupe_strategy is None:
+            return None
+        return DedupeSettings(self.dedupe_strategy, self.dedupe_header)
 
 
 class EndpointOut(BaseModel):
@@ -73,6 +99,8 @@ class EndpointOut(BaseModel):
     capture_token_prefix: str
     max_attempts: int
     timeout_seconds: int
+    dedupe_strategy: DedupeStrategy
+    dedupe_header: str | None
     paused_at: datetime | None
     created_at: datetime
     updated_at: datetime

@@ -83,6 +83,11 @@ def _excluded(name: str, connection_tokens: set[str]) -> bool:
     )
 
 
+def is_stored_header(name: str) -> bool:
+    """Whether ingestion keeps a header with this (lowercase) name, ignoring Connection."""
+    return not _excluded(name, set())
+
+
 def select_headers(raw: list[tuple[bytes, bytes]], limits: CaptureLimits) -> Headers:
     """Headers to store, in received order with duplicates kept.
 

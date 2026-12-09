@@ -49,7 +49,13 @@ async def create_endpoint(
     service: EndpointServiceDep,
 ) -> dict[str, Any]:
     issued = await service.create(
-        tenant, actor, body.name, body.destination_url, body.max_attempts, body.timeout_seconds
+        tenant,
+        actor,
+        body.name,
+        body.destination_url,
+        body.max_attempts,
+        body.timeout_seconds,
+        dedupe=body.dedupe,
     )
     return success(_issued_out(issued))
 
@@ -74,7 +80,8 @@ async def update_endpoint(
     actor: CurrentActor,
     service: EndpointServiceDep,
 ) -> dict[str, Any]:
-    update = EndpointUpdate(**body.model_dump(exclude_unset=True))
+    fields = body.model_dump(exclude_unset=True, exclude={"dedupe_strategy", "dedupe_header"})
+    update = EndpointUpdate(**fields, dedupe=body.dedupe)
     return success(_out(await service.update(tenant, actor, endpoint_id, update)))
 
 
