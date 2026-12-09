@@ -82,8 +82,28 @@
 - Dependabot covers actions, uv, Dockerfile, and Compose images with a 7-day cooldown (14 for majors); majors arrive as individual PRs. CI service images are updated manually alongside Compose.  
 **Reason:** T005 implementation and security review (2026-12-08).
 
+### ADR-015: Server-side sessions for the dashboard
+**Decision (confirmed by product owner 2026-12-08):**
+- Browser authentication uses server-side sessions: a 256-bit random session token in an `HttpOnly` cookie; PostgreSQL stores only its SHA-256 hash with idle and absolute expiry. No JWTs.
+- Cookie: `__Host-wg_session` with `Secure; HttpOnly; SameSite=Lax; Path=/` in staging/production; `wg_session` without `Secure` in dev/test (local Compose is plain HTTP).
+- Lifetimes: idle timeout and absolute lifetime are configurable (`SESSION_IDLE_TIMEOUT_SECONDS`, `SESSION_ABSOLUTE_TIMEOUT_SECONDS`). **Provisional defaults** 30 minutes idle / 7 days absolute; confirm before production.
+- Login always issues a new session (and revokes any session presented with the request) to prevent fixation. Logout revokes the session server-side and clears the cookie.
+- `POST /auth/refresh` is removed: sessions extend on activity up to the absolute lifetime.
+- CSRF: `SameSite=Lax` plus an `Origin` check against `PUBLIC_BASE_URL` (fallback `Sec-Fetch-Site: same-origin`) on every state-changing cookie-authenticated request and on register/login/logout. Requests with neither header are rejected.
+- Programmatic clients use API keys via `Authorization: Bearer` (T011); both credential types resolve to the same current-user dependency.
+- Passwords: Argon2id (`argon2-cffi` defaults), hashed off the event loop; length 12–128. Login failures return one generic error and perform a dummy hash for unknown emails to reduce timing-based account enumeration. Registration of an existing email returns 409 (enumeration via registration is accepted for the MVP; mitigated by rate limits in T044).
+- No email verification or password reset in the MVP (no email provider).
+
+**Implementation constraints (T010 review, 2026-12-08):**
+- Argon2id parameters are pinned to RFC 9106 low-memory (t=3, 64 MiB, p=4), not library defaults. Hashing runs on a dedicated pool of 4 threads (never the loop's default executor, which serves DNS lookups for DB/Redis connections); more than 32 in-flight hash jobs per process fail fast with `503 SERVICE_BUSY`. Peak hashing memory is ~256 MiB per API process. Rate limits (T044) are still required.
+- Passwords are NFKC-normalized before length checks and hashing (register and login).
+- `last_seen_at` is written at most every `min(60s, idle_timeout/4)`. The `CurrentUser` dependency may commit that update, so it must be resolved before handlers write.
+- The request `Origin` must be a bare serialized origin (no userinfo/path/query; no surrounding whitespace). `PUBLIC_BASE_URL` may not contain userinfo.
+- Every state-changing `/api/v1` operation must reject cross-site requests (test over all OpenAPI operations). For T011: CSRF applies whenever the cookie is the credential; a request presenting both a cookie and a Bearer key must be handled explicitly (reject, or authenticate by the key alone with no cookie fallback).
+- Rehashing outdated hashes on login adds one hash to that successful login (accepted timing difference). The cookie `Max-Age` equals the absolute lifetime (survives browser restarts; the server enforces idle expiry).  
+**Reason:** Same-origin dashboard, PostgreSQL already consulted per request, immediate revocation required; least security-critical code. See the options analysis in the 2026-12-08 session notes (`project-management/progress.md`).
+
 ## Decisions requiring confirmation
-- Session/JWT/cookie model and CSRF strategy.
 - Multi-tenant identity model: individual users only for MVP or organization/workspace abstraction from day one.
 - Provider signature adapters included in MVP and first supported providers.
 - Exact dedupe behavior when provider event ID is absent.

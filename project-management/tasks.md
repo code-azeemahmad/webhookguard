@@ -11,11 +11,12 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T006 Allow `uv run pytest|ruff|mypy` and `uv sync` in `.claude/settings.json`; fix README "Fastapi" casing.
 
 ## Identity and endpoints
-- [ ] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults.
-- [ ] T011 Implement API key generation, hashing, listing, revocation.
+- [x] T010 Implement users, password hashing, authentication/session lifecycle. Add a session-scoped "schema at head" test fixture; verify `compare_server_default` has no false positives with real server defaults. `done` (ADR-015; migration `0002`)
+- [ ] T011 Implement API key generation, hashing, listing, revocation. Must resolve to the same `CurrentUser`; define cookie+Bearer precedence and keep CSRF for cookie credentials (ADR-015 constraints).
 - [ ] T012 Add tenant-scoped repository/service patterns and isolation tests.
 - [ ] T013 Implement endpoint model, capture token generation/hash lookup. Build capture URLs from a configured `PUBLIC_BASE_URL`, never the request Host (ADR-013).
 - [ ] T014 Implement endpoint CRUD, pause/resume, audit records.
+- [ ] T015 Purge expired/revoked `user_sessions` rows periodically (scheduler/sweeper process) with an `expires_at` index; consider a per-user active-session cap, "log out other sessions", and revoking all sessions on deactivation.
 
 ## Ingestion and asynchronous processing
 - [ ] T020 Implement bounded raw request capture and metadata preservation.
@@ -39,7 +40,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T041 Implement inbound signature verification and timestamp tolerance.
 - [ ] T042 Implement outbound signing and secret encryption/rotation.
 - [ ] T043 Implement sensitive-data redaction.
-- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` (values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees.
+- [ ] T044 Implement distributed rate limits and quotas, including Nginx `limit_req`/`limit_conn` on `/webhooks/in/` and on `/api/v1/auth/(login|register)` (unauthenticated Argon2 work; values need approval); add a runtime test that a forged `X-Forwarded-For` does not change the client address the app sees.
 - [ ] T045 Complete tenant isolation and security test matrix.
 
 ## Frontend

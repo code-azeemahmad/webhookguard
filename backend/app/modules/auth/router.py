@@ -1,0 +1,78 @@
+"""Auth HTTP endpoints (docs/api.md). Thin: validation via schemas, behaviour in AuthService."""
+
+from http import HTTPStatus
+from typing import Any
+
+from fastapi import APIRouter, Depends, Response
+
+from app.api.dependencies import AppSettings
+from app.common.config import Settings
+from app.common.envelope import success
+from app.modules.auth.csrf import verify_same_origin
+from app.modules.auth.dependencies import (
+    AuthServiceDep,
+    CurrentUser,
+    SessionToken,
+    no_store,
+)
+from app.modules.auth.models import User
+from app.modules.auth.schemas import LoginRequest, RegisterRequest, UserOut
+
+# verify_same_origin runs before the handler and before body *validation*, so a cross-site
+# request with a well-formed body gets 403 and nothing is processed. FastAPI still reads and
+# JSON-parses the body first, so malformed JSON yields 422 regardless of origin.
+router = APIRouter(
+    prefix="/auth",
+    tags=["auth"],
+    dependencies=[Depends(verify_same_origin), Depends(no_store)],
+)
+
+
+def _user_body(user: User) -> dict[str, Any]:
+    return success(UserOut.model_validate(user).model_dump(mode="json"))
+
+
+def _cookie_options(settings: Settings) -> dict[str, Any]:
+    return {
+        "key": settings.session_cookie_name,
+        "path": "/",
+        "secure": settings.session_cookie_secure,
+        "httponly": True,
+        "samesite": "lax",
+    }
+
+
+@router.post("/register", status_code=HTTPStatus.CREATED)
+async def register(body: RegisterRequest, service: AuthServiceDep) -> dict[str, Any]:
+    return _user_body(await service.register(body.email, body.password))
+
+
+@router.post("/login")
+async def login(
+    body: LoginRequest,
+    response: Response,
+    service: AuthServiceDep,
+    settings: AppSettings,
+    presented: SessionToken,
+) -> dict[str, Any]:
+    issued = await service.login(body.email, body.password, presented)
+    response.set_cookie(
+        value=issued.token,
+        max_age=settings.session_absolute_timeout_seconds,
+        **_cookie_options(settings),
+    )
+    return _user_body(issued.user)
+
+
+@router.post("/logout")
+async def logout(
+    response: Response, service: AuthServiceDep, settings: AppSettings, token: SessionToken
+) -> dict[str, Any]:
+    await service.logout(token)
+    response.delete_cookie(**_cookie_options(settings))
+    return success(None)
+
+
+@router.get("/me")
+async def me(user: CurrentUser) -> dict[str, Any]:
+    return _user_body(user)

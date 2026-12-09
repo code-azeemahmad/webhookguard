@@ -24,6 +24,7 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
     -e "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(rand)|" \
     -e "s|^NGINX_HTTP_PORT=.*|NGINX_HTTP_PORT=${PORT}|" \
+    -e "s|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=http://localhost:${PORT}|" \
     -e "s|^WG_PROXY_SUBNET=.*|WG_PROXY_SUBNET=${SUBNET}|" \
     -e "s|^WG_NGINX_PROXY_IP=.*|WG_NGINX_PROXY_IP=${NGINX_IP}|" \
     -e "s|^BACKEND_IMAGE_TAG=.*|BACKEND_IMAGE_TAG=${IMAGE_TAG}|" \
@@ -74,6 +75,24 @@ ready="$(dc exec -T api python -c "import urllib.request; print(urllib.request.u
 [ "$ready" = '{"success":true,"data":{"status":"ready","checks":{"database":"ok","redis":"ok"}}}' ] \
   || fail "internal readiness: $ready"
 pass "internal readiness: database and redis ok"
+
+# --- Auth round trip (app role can write new tables; cookie + CSRF behave via nginx) -------
+ORIGIN="http://localhost:${PORT}"
+JAR="$WORK/cookies"
+creds='{"email":"smoke@example.com","password":"smoke-test-password-123"}'
+[ "$(http_status -X POST "$BASE/api/v1/auth/register" -H "Origin: $ORIGIN" \
+     -H 'Content-Type: application/json' -d "$creds")" = "201" ] || fail "register via nginx"
+[ "$(http_status -X POST "$BASE/api/v1/auth/login" -H 'Origin: https://evil.example' \
+     -H 'Content-Type: application/json' -d "$creds")" = "403" ] || fail "cross-site login must be 403"
+login_headers="$(curl -s -o /dev/null -D - -c "$JAR" -X POST "$BASE/api/v1/auth/login" \
+  -H "Origin: $ORIGIN" -H 'Content-Type: application/json' -d "$creds")"
+contains "$login_headers" "HttpOnly" || fail "session cookie must be HttpOnly"
+contains "$login_headers" "no-store" || fail "login response must be no-store"
+[ "$(http_status -b "$JAR" "$BASE/api/v1/auth/me")" = "200" ] || fail "/auth/me with session"
+[ "$(http_status -b "$JAR" -X POST "$BASE/api/v1/auth/logout" -H "Origin: $ORIGIN")" = "200" ] \
+  || fail "logout"
+[ "$(http_status -b "$JAR" "$BASE/api/v1/auth/me")" = "401" ] || fail "session must be revoked"
+pass "auth: register, CSRF rejection, login cookie, me, server-side logout"
 
 # --- Proxy trust (client IP spoofing) ---------------------------------------------------
 rendered="$(dc exec -T nginx cat /etc/nginx/wg_proxy_headers.conf)"
@@ -157,6 +176,7 @@ pass "oversized body rejected (413)"
 
 api_logs="$(dc logs --no-color --no-log-prefix api)"
 contains "$api_logs" "$token" && fail "token leaked to api logs"
+contains "$api_logs" "smoke-test-password-123" && fail "password leaked to api logs"
 python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):

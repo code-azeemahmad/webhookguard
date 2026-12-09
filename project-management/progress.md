@@ -2,10 +2,12 @@
 
 ## Current state
 - Milestone 0 complete: repository inspected; baseline was documentation-only (see `docs/reconnaissance.md`).
-- Milestone 1 started: backend skeleton (T002) implemented with tests.
+- Milestone 1 complete; Milestone 2 started with dashboard session auth (T010).
 
 ## Current milestone
-**Milestone 1 — Backend foundation** (T001–T005 done; milestone complete pending first green CI run on GitHub). Next: T006, then Milestone 2 (T010) once the session/JWT decision is made.
+**Milestone 1 — Backend foundation** complete (T001–T005; CI green on GitHub for PR #1). T006 pending approval (edits `.claude/settings.json`).
+
+**Milestone 2 — Identity and endpoints** in progress: T010 done (branch `feat/auth-sessions`). Next: T011 (API keys).
 
 ## Session log
 | Date | Work | Verification |
@@ -43,3 +45,6 @@ For each completed task, record:
 - Remaining risks and next task.
 
 Do not mark work complete based solely on code generation; require tests and review.
+| 2026-12-08 | **T005 follow-up:** CI ran on GitHub-hosted runners for PR #1: lint, test, security, and smoke all passed. | GitHub Actions checks on PR #1 |
+| 2026-12-08 | **T010** dashboard auth (ADR-015, options analysis: server-side sessions chosen over JWT/refresh; no email recovery): `app/modules/auth/` (passwords, tokens, csrf, models, schemas, repository, service, dependencies, router), `app/api/dependencies.py`, migration `0002` (`users`, `user_sessions`), `PUBLIC_BASE_URL` + `SESSION_*` settings, `.env.example`/Compose wiring, smoke auth round trip. Session-scoped schema-at-head fixture added; `compare_server_default` drift test passes with real server defaults. Coverage now traces greenlets (`concurrency = ["greenlet", "thread"]`): async ORM code was previously under-reported. | ruff/mypy clean; 251 tests, 98% coverage; smoke 17/17 |
+| 2026-12-08 | **T010 review fixes** (security-reviewer: 0 HIGH, 1 MEDIUM, 8 LOW; code-reviewer: 1 HIGH, 4 MEDIUM, 7 LOW). Fixed: unbounded Argon2 work on the shared default executor (dedicated 4-thread pool, 32 in-flight cap → `503 SERVICE_BUSY`, parameters pinned to RFC 9106 low-memory); idle timeout < 60s killed active sessions (write interval `min(60s, idle/4)`); latent MissingGreenlet on `updated_at` after rehash (`eager_defaults`); dependency commit could carry other pending writes (targeted `UPDATE` for touch/revoke); DB check violation on register → 500 (now `422 INVALID_EMAIL`); lenient request-Origin parsing and userinfo in `PUBLIC_BASE_URL`; no password Unicode normalization (NFKC); CSRF read settings outside DI; misleading 403-vs-422 comment. Added tests: production `__Host-` cookie set+delete attributes, failed login keeps session, last-seen throttling, API-level rehash, route-wide CSRF test over all OpenAPI operations (mutation-verified). Deferred with tracking: session purge/cap (T015), auth rate limits (T044), cookie+Bearer precedence (T011). | ruff/mypy clean; 289 tests, 98% coverage; smoke 17/17 (adds password-not-in-logs check) |

@@ -10,6 +10,7 @@ PRODUCTION_REQUIRED: dict[str, Any] = {
     "database_url": "postgresql://u:p@db/wg",
     "redis_url": "redis://redis:6379/0",
     "secret_key": STRONG_SECRET,
+    "public_base_url": "https://wg.example.com",
 }
 
 
@@ -144,3 +145,66 @@ def test_dev_allows_placeholder_secrets() -> None:
     settings = Settings(app_env=AppEnv.DEV, secret_key="change-me-anything")  # noqa: S106
 
     assert settings.secret_key is not None
+
+
+def test_session_defaults_are_provisional_values_from_adr_015() -> None:
+    settings = Settings(app_env=AppEnv.DEV)
+
+    assert settings.session_idle_timeout_seconds == 30 * 60
+    assert settings.session_absolute_timeout_seconds == 7 * 24 * 60 * 60
+
+
+def test_idle_timeout_cannot_exceed_absolute_lifetime() -> None:
+    with pytest.raises(ValidationError, match="SESSION_IDLE_TIMEOUT"):
+        Settings(
+            app_env=AppEnv.DEV,
+            session_idle_timeout_seconds=7200,
+            session_absolute_timeout_seconds=3600,
+        )
+
+
+@pytest.mark.parametrize(
+    ("env", "name", "secure"),
+    [
+        (AppEnv.DEV, "wg_session", False),
+        (AppEnv.TEST, "wg_session", False),
+        (AppEnv.PRODUCTION, "__Host-wg_session", True),
+    ],
+)
+def test_session_cookie_name_and_secure_flag_follow_environment(
+    env: AppEnv, name: str, secure: bool
+) -> None:
+    values: dict[str, Any] = PRODUCTION_REQUIRED if env is AppEnv.PRODUCTION else {}
+    settings = Settings(app_env=env, **values)
+
+    assert settings.session_cookie_name == name
+    assert settings.session_cookie_secure is secure
+
+
+def test_public_base_url_is_normalized_to_origin() -> None:
+    settings = Settings(app_env=AppEnv.DEV, public_base_url="HTTP://LocalHost:8080/")
+
+    assert settings.public_origin == "http://localhost:8080"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "localhost:8080",
+        "ftp://x",
+        "http://x/path",
+        "https://x?q=1",
+        "https://user:pass@x",
+        "https://user@x",
+    ],
+)
+def test_public_base_url_must_be_a_bare_http_origin(url: str) -> None:
+    with pytest.raises(ValidationError, match="PUBLIC_BASE_URL"):
+        Settings(app_env=AppEnv.DEV, public_base_url=url)
+
+
+def test_deployed_environments_require_https_public_base_url() -> None:
+    values: dict[str, Any] = {**PRODUCTION_REQUIRED, "public_base_url": "http://wg.example.com"}
+
+    with pytest.raises(ValidationError, match="PUBLIC_BASE_URL"):
+        Settings(app_env=AppEnv.PRODUCTION, **values)

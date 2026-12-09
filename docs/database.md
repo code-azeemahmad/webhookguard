@@ -5,7 +5,12 @@ PostgreSQL is the source of truth. Use SQLAlchemy 2.x models, Alembic migrations
 ## Entities
 
 ### users
-`id UUID PK`, `email VARCHAR UNIQUE NOT NULL`, `password_hash VARCHAR NOT NULL`, `is_active BOOLEAN`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
+`id UUID PK`, `email VARCHAR(320) UNIQUE NOT NULL`, `password_hash VARCHAR NOT NULL`, `is_active BOOLEAN NOT NULL DEFAULT true`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`. Emails are stored lowercased (check `email = lower(email)`), so the unique constraint is case-insensitive. `password_hash` is Argon2id (PHC string). Implemented in migration `0002` (T010).
+
+### user_sessions
+`id UUID PK`, `user_id UUID FK → users ON DELETE CASCADE` (indexed), `token_hash BYTEA UNIQUE NOT NULL` (SHA-256 of the cookie token; check `octet_length = 32`), `created_at`, `last_seen_at`, `expires_at TIMESTAMPTZ NOT NULL` (check `expires_at > created_at`), `revoked_at TIMESTAMPTZ NULL`. A session is valid only if not revoked, `now < expires_at` (absolute lifetime), and `now - last_seen_at < idle timeout`; `last_seen_at` is written at most once per minute. Plaintext tokens are never stored (ADR-015). Revoked/expired rows are not yet purged (tracked as T015, which adds an `expires_at` index). `users.updated_at` is maintained by the ORM (`onupdate`, fetched eagerly); raw SQL updates must set it explicitly. UUID primary keys are generated application-side (no `server_default`), so raw-SQL inserts must supply `id`.
+
+**Transaction note:** the `CurrentUser` dependency (`get_current_user`) may commit a `last_seen_at` update. Resolve it before any handler writes, so its commit never carries other pending changes.
 
 ### api_keys
 `id UUID PK`, `user_id UUID FK`, `name VARCHAR`, `key_prefix VARCHAR`, `key_hash VARCHAR UNIQUE`, `last_used_at TIMESTAMPTZ NULL`, `revoked_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ`. Never store plaintext keys.

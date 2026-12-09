@@ -3,7 +3,7 @@
 Priority labels: **P0** required for MVP correctness; **P1** production-readiness; **P2** later enhancement.
 
 ## Functional requirements
-- FR-01 (P0): Users can register, log in, refresh/logout sessions, and retrieve their current profile.
+- FR-01 (P0): Users can register, log in, log out (server-side session revocation), and retrieve their current profile. Sessions extend on activity; no refresh endpoint (ADR-015). No email verification or password reset in the MVP.
 - FR-02 (P0): Users can create and revoke API keys. Plaintext keys are shown only at creation; only hashes are stored.
 - FR-03 (P0): Users can create, list, retrieve, update, pause, resume, and delete owned endpoints.
 - FR-04 (P0): Capture tokens are cryptographically random, high entropy, and stored only as hashes.

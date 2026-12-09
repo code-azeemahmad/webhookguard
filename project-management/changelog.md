@@ -2,6 +2,20 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-08 — Dashboard authentication (T010)
+### Added
+- `POST /api/v1/auth/register`, `/login`, `/logout`, `GET /api/v1/auth/me` with server-side sessions (`users`, `user_sessions`; migration `0002`).
+- Settings: `PUBLIC_BASE_URL`, `SESSION_IDLE_TIMEOUT_SECONDS`, `SESSION_ABSOLUTE_TIMEOUT_SECONDS`.
+
+### Changed
+- `POST /auth/refresh` removed from the API contract; sessions extend on activity up to the absolute lifetime.
+- Coverage now measures async ORM code correctly (greenlet concurrency).
+
+### Security
+- Session tokens (256-bit) stored only as SHA-256 hashes; `HttpOnly`, `SameSite=Lax`, `__Host-` + `Secure` when deployed; rotation on login and server-side revocation on logout.
+- Origin-based CSRF protection on every state-changing API operation.
+- Argon2id with pinned parameters on a bounded worker pool (fail-fast 503 under load); generic login errors with dummy verification for unknown emails; NFKC password normalization. ADR-015.
+
 ## 2026-12-08 — CI baseline (T005)
 ### Added
 - GitHub Actions CI: lint/format/types, unit + integration tests on PostgreSQL/Redis with an 80% coverage gate, dependency audit (pip-audit) and workflow lint (zizmor), Docker image + Compose smoke test.
