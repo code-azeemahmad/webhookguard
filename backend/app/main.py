@@ -11,6 +11,7 @@ from app.common.config import Settings, get_settings
 from app.common.errors import register_exception_handlers
 from app.common.redis_client import create_redis_client
 from app.db.engine import create_async_db_engine, create_async_session_factory
+from app.modules.ingestion.router import router as ingestion_router
 
 Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
 
@@ -59,4 +60,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health.router)
     app.include_router(api_v1_router)
+    # Public ingestion, outside /api/v1 (docs/api.md).
+    app.include_router(ingestion_router)
     return app

@@ -117,21 +117,26 @@ async def test_capture_lookup_resolves_only_live_tokens(
 
     async with factory() as session:
         lookup = CaptureTokenLookup(session)
-        found = await lookup.resolve(token)
-        assert found is not None and found.id == created.endpoint.id
-        assert await lookup.resolve("wgc_" + "A" * 43) is None
-        assert await lookup.resolve("not-a-token") is None
+        found = await lookup.lock_for_capture(token)
+        assert found is not None and found.endpoint_id == created.endpoint.id
+        assert found.tenant == tenant and not found.paused
+        assert await lookup.lock_for_capture("wgc_" + "A" * 43) is None
+        assert await lookup.lock_for_capture("not-a-token") is None
 
         await session.execute(
-            update(WebhookEndpoint).where(WebhookEndpoint.id == found.id).values(paused_at=NOW)
+            update(WebhookEndpoint)
+            .where(WebhookEndpoint.id == found.endpoint_id)
+            .values(paused_at=NOW)
         )
-        paused = await lookup.resolve(token)
-        assert paused is not None and paused.paused_at == NOW  # T020 decides on paused
+        paused = await lookup.lock_for_capture(token)
+        assert paused is not None and paused.paused  # ingestion decides on paused
 
         await session.execute(
-            update(WebhookEndpoint).where(WebhookEndpoint.id == found.id).values(deleted_at=NOW)
+            update(WebhookEndpoint)
+            .where(WebhookEndpoint.id == found.endpoint_id)
+            .values(deleted_at=NOW)
         )
-        assert await lookup.resolve(token) is None
+        assert await lookup.lock_for_capture(token) is None
 
 
 async def test_endpoints_are_tenant_scoped(factory: async_sessionmaker[AsyncSession]) -> None:

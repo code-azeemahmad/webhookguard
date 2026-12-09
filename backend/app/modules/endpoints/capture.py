@@ -1,11 +1,14 @@
 """Capture tokens: generation, URL building, and the ingestion lookup (ADR-018)."""
 
 import re
+import uuid
 from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.tenancy import TenantContext
+from app.modules.auth.models import User
 from app.modules.auth.tokens import generate_token, hash_token
 from app.modules.endpoints.models import WebhookEndpoint
 
@@ -41,22 +44,50 @@ def build_capture_url(public_origin: str, token: str) -> str:
     return f"{public_origin}{CAPTURE_PATH_PREFIX}{token}"
 
 
+@dataclass(frozen=True)
+class CaptureTarget:
+    """An endpoint that may receive a capture, and the tenant it belongs to."""
+
+    endpoint_id: uuid.UUID
+    tenant: TenantContext
+    paused: bool
+
+
 class CaptureTokenLookup:
     """Unscoped by design (ADR-017, category 2): ingestion finds the tenant from the token.
 
-    Returns non-deleted endpoints, paused or not; the ingestion path decides on paused.
+    Returns non-deleted endpoints of active owners, paused or not; ingestion decides on paused.
     """
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def resolve(self, token: str) -> WebhookEndpoint | None:
+    async def lock_for_capture(self, token: str) -> CaptureTarget | None:
+        """Resolve and lock the endpoint for the rest of the ingestion transaction.
+
+        FOR SHARE conflicts with the FOR NO KEY UPDATE that rotation, deletion and pause
+        hold, so a change that commits first wins: PostgreSQL re-checks the token hash and
+        ``deleted_at`` after waiting (ADR-018). Endpoints of deactivated owners resolve to
+        nothing, like unknown tokens (ADR-020).
+        """
         if not looks_like_capture_token(token):
             return None
         result = await self._session.execute(
-            select(WebhookEndpoint).where(
+            select(WebhookEndpoint.id, WebhookEndpoint.user_id, WebhookEndpoint.paused_at)
+            .join(User, User.id == WebhookEndpoint.user_id)
+            .where(
                 WebhookEndpoint.capture_token_hash == hash_token(token),
                 WebhookEndpoint.deleted_at.is_(None),
+                User.is_active.is_(True),
             )
+            .with_for_update(read=True, of=WebhookEndpoint)
         )
-        return result.scalar_one_or_none()
+        row = result.first()
+        if row is None:
+            return None
+        # Category 2 of ADR-017: the token, not a principal, identifies the tenant.
+        return CaptureTarget(
+            endpoint_id=row.id,
+            tenant=TenantContext(tenant_id=row.user_id),
+            paused=row.paused_at is not None,
+        )

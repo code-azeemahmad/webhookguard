@@ -9,6 +9,9 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_MAX_REQUEST_SIZE = 1_048_576  # 1 MiB starting value; see assumptions #9
+# Application-level ingestion header bounds; Nginx allows up to 4 x 16 KiB (ADR-020).
+DEFAULT_MAX_REQUEST_HEADER_COUNT = 100
+DEFAULT_MAX_REQUEST_HEADER_BYTES = 32_768
 DEFAULT_RETRY_LIMIT = 8  # provisional default; endpoints may override (ADR-018)
 DEFAULT_DELIVERY_TIMEOUT_SECONDS = 10.0
 MIN_SECRET_KEY_LENGTH = 32
@@ -72,6 +75,8 @@ class Settings(BaseSettings):
     secret_key: SecretStr | None = None
 
     max_request_size: int = Field(default=DEFAULT_MAX_REQUEST_SIZE, gt=0)
+    max_request_header_count: int = Field(default=DEFAULT_MAX_REQUEST_HEADER_COUNT, gt=0)
+    max_request_header_bytes: int = Field(default=DEFAULT_MAX_REQUEST_HEADER_BYTES, gt=0)
     # Bounded like per-endpoint settings (ADR-018).
     default_retry_limit: int = Field(default=DEFAULT_RETRY_LIMIT, ge=1, le=20)
     default_delivery_timeout: float = Field(default=DEFAULT_DELIVERY_TIMEOUT_SECONDS, ge=1, le=30)
