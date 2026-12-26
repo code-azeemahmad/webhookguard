@@ -24,6 +24,7 @@ _SUMMARY: tuple[Any, ...] = (
     WebhookEvent.attempt_count,
     WebhookEvent.next_attempt_at,
     WebhookEvent.last_error,
+    WebhookEvent.signature_verified,
     WebhookEvent.received_at,
     WebhookEvent.delivered_at,
 )

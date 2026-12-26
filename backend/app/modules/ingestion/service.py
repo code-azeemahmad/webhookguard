@@ -16,14 +16,18 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.clock import Clock, utc_now
+from app.common.encryption import SecretCipher
 from app.common.errors import AppError
-from app.modules.endpoints.capture import CaptureTokenLookup
+from app.modules.endpoints.capture import CaptureTarget, CaptureTokenLookup
 from app.modules.events.models import EventStatus, WebhookEvent
 from app.modules.events.repository import EventRepository
 from app.modules.ingestion.dedupe import dedupe_key
 from app.modules.ingestion.request_capture import CapturedRequest
 from app.modules.outbox.models import OutboxRecord
 from app.modules.outbox.repository import OutboxRepository
+from app.modules.security.signatures import SignedRequest
+from app.modules.verification.check import CannotVerifyError, CaptureVerifier
+from app.modules.verification.service import verification_unavailable
 
 # Providers retry 5xx with backoff, so events sent during a short pause usually arrive later.
 PAUSED_RETRY_AFTER_SECONDS = 60
@@ -57,6 +61,15 @@ def endpoint_busy() -> AppError:
     )
 
 
+def signature_invalid() -> AppError:
+    """Missing, wrong and expired signatures get the same answer; the owner sees which."""
+    return AppError(
+        "SIGNATURE_INVALID",
+        "The request has no valid signature for this endpoint.",
+        HTTPStatus.UNAUTHORIZED,
+    )
+
+
 def _is_lock_timeout(exc: DBAPIError) -> bool:
     return getattr(exc.orig, "sqlstate", None) == LOCK_NOT_AVAILABLE
 
@@ -69,8 +82,11 @@ class IngestResult:
 
 
 class IngestionService:
-    def __init__(self, session: AsyncSession, clock: Clock = utc_now) -> None:
+    def __init__(
+        self, session: AsyncSession, cipher: SecretCipher | None = None, clock: Clock = utc_now
+    ) -> None:
         self._session = session
+        self._verifier = CaptureVerifier(session, cipher)
         self.clock = clock
 
     async def ingest(self, token: str, request: CapturedRequest) -> IngestResult:
@@ -87,10 +103,13 @@ class IngestionService:
             await self._session.rollback()
             raise capture_not_found() if target is None else endpoint_paused()
 
+        # Before duplicates: a forged request must not learn of an event, or claim its key.
+        verified = await self._verified(target, request)
+
         now = self.clock()
         # JSON parsing (stripe strategy) takes ~60 ms per MiB: keep it off the event loop.
         dedupe = await asyncio.to_thread(
-            dedupe_key, target.dedupe_strategy, target.dedupe_header, request
+            dedupe_key, target.dedupe_strategy, target.dedupe_header, request, verified=verified
         )
         event = WebhookEvent(
             id=uuid.uuid4(),
@@ -102,6 +121,7 @@ class IngestionService:
             content_type=request.content_type,
             dedupe_key=dedupe.key,
             dedupe_outcome=dedupe.outcome,
+            signature_verified=verified,
             status=EventStatus.PENDING,
             # Explicit: insert_unless_duplicate() copies attributes, so an unset default
             # would be inserted as NULL.
@@ -134,6 +154,25 @@ class IngestionService:
         )
         await self._session.commit()
         return IngestResult(event_id=event.id, duplicate=False)
+
+    async def _verified(self, target: CaptureTarget, request: CapturedRequest) -> bool:
+        """True: the signature is valid. False: the endpoint does not check any. Raises, and ends
+        the transaction, for everything else."""
+        signed = SignedRequest(body=request.body, headers=request.headers)
+        try:
+            verdict = await self._verifier.check(
+                target.tenant, target.endpoint_id, signed, request.received_at
+            )
+        except CannotVerifyError:
+            await self._session.rollback()
+            raise verification_unavailable() from None
+        if verdict is None:
+            return False
+        if verdict.outcome.accepted:
+            return True
+        await self._session.rollback()
+        await self._verifier.note_rejection(target.tenant, verdict, request.received_at)
+        raise signature_invalid()
 
     @asynccontextmanager
     async def _busy_on_lock_timeout(self) -> AsyncIterator[None]:

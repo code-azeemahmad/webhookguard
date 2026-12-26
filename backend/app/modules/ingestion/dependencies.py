@@ -12,9 +12,9 @@ from app.modules.ingestion.service import IngestionService
 
 
 def get_ingestion_service(
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    session: Annotated[AsyncSession, Depends(get_db_session)], settings: AppSettings
 ) -> IngestionService:
-    return IngestionService(session)
+    return IngestionService(session, settings.secret_cipher)
 
 
 def get_capture_limits(settings: AppSettings) -> CaptureLimits:

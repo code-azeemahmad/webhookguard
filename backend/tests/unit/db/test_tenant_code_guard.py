@@ -36,7 +36,7 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
         " sign it with (ADR-034)",
     ),
     ("app/modules/signing/reencrypt.py", "SecretReencryptor"): (
-        frozenset({"EndpointSigningSecret"}),
+        frozenset({"EndpointSigningSecret", "EndpointVerificationSecret"}),
         "command (system process): encrypts every secret with the new key (ADR-034)",
     ),
     ("app/modules/delivery/attempts.py", "AttemptRecorder"): (

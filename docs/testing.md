@@ -70,5 +70,7 @@ Scenario 10 (expired lease) is covered by `tests/integration/test_sweeper.py`: a
 
 Signing (ADR-034) is covered by `tests/integration/test_signing.py`: the routes, simultaneous rotations, signatures checked as a receiver would over real TLS, secrets that cannot be decrypted, and changing the encryption key. `tests/unit/signing` checks a signature against a value computed with `openssl`. The smoke test shows that the deployed worker's database role and key can read a secret; its destination does not resolve, so no signed request leaves the stack.
 
+Checking signatures (ADR-036) is covered by `tests/integration/test_verification.py`: genuine, forged and old requests for each provider, requests that cannot be checked, duplicates, replacing secrets, and a capture that waits for a change of the settings. `tests/unit/verification` covers several secrets at once. The smoke test sends a forged capture through Nginx.
+
 ## Load scenarios
 The source plan suggests 100, 500, and 1,000 concurrent request scenarios plus sustained traffic and failure injection. These are test scenarios, not guaranteed throughput. Establish and record numeric SLOs after a baseline.

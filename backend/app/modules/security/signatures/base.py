@@ -16,7 +16,7 @@ Headers = tuple[tuple[str, str], ...]
 
 
 class SignatureProvider(StrEnum):
-    """Stored in endpoint configuration (T041): values are part of the data model."""
+    """Stored with an endpoint's secrets (ADR-036): values are part of the data model."""
 
     STRIPE = "stripe"
     GITHUB = "github"

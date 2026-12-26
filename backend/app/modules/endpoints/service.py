@@ -39,6 +39,7 @@ from app.modules.endpoints.models import (
 )
 from app.modules.endpoints.repository import EndpointRepository
 from app.modules.signing.repository import SigningSecretRepository
+from app.modules.verification.repository import VerificationSecretRepository
 
 # Provisional (ADR-018): bounds per-tenant resource use until quotas are decided (T044).
 MAX_ENDPOINTS_PER_USER = 100
@@ -346,10 +347,11 @@ class EndpointService:
         return self._issued(endpoint, token.plaintext)
 
     async def delete(self, tenant: TenantContext, actor: Actor, endpoint_id: uuid.UUID) -> None:
-        """Soft delete (ADR-018): the token stops resolving at once; history is kept, signing
-        secrets are not (ADR-034)."""
+        """Soft delete (ADR-018): the token stops resolving at once; history is kept, secrets
+        are not (ADR-034, ADR-036)."""
         endpoint = await self._locked(tenant, endpoint_id)
         await SigningSecretRepository(self._session, tenant).delete_for(endpoint_id)
+        await VerificationSecretRepository(self._session, tenant).delete_for(endpoint_id)
         now = self._clock()
         endpoint.deleted_at = now
         endpoint.updated_at = now

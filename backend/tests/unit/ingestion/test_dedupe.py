@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from app.modules.endpoints.models import DedupeStrategy
-from app.modules.events.models import DedupeOutcome
+from app.modules.events.models import DEDUPE_KEY_MAX_LENGTH, DedupeOutcome
 from app.modules.ingestion.dedupe import (
     MAX_RAW_VALUE_LENGTH,
     DedupeKey,
@@ -183,3 +183,16 @@ def test_header_strategy_without_a_name_is_a_programming_error() -> None:
 )
 def test_stripe_body_must_be_strict_utf8(body: bytes) -> None:
     assert dedupe_key(DedupeStrategy.STRIPE, None, _request(body)) == MISSING
+
+
+def test_verified_requests_have_their_own_keys() -> None:
+    request = _request(b"{}", ("x-github-delivery", "d-1"))
+
+    unchecked = dedupe_key(DedupeStrategy.GITHUB, None, request)
+    verified = dedupe_key(DedupeStrategy.GITHUB, None, request, verified=True)
+    longest = dedupe_key(
+        DedupeStrategy.HEADER, "h" * 64, _request(b"", ("h" * 64, "v" * 200)), verified=True
+    )
+
+    assert (unchecked.key, verified.key) == ("github:d-1", "verified:github:d-1")
+    assert longest.key is not None and len(longest.key) <= DEDUPE_KEY_MAX_LENGTH

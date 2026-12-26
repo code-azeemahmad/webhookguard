@@ -104,10 +104,18 @@ ENDPOINT = "/api/v1/endpoints/{endpoint_id}"
 EVENT = "/api/v1/events/{event_id}"
 
 
+VERIFICATION = {"provider": "github", "secret": "isolation-secret-1"}
+OTHER_VERIFICATION = {"provider": "shopify", "secret": "isolation-secret-2"}
+
+
 async def _create_signed_endpoint(owner: httpx.AsyncClient) -> Ids:
     ids = await _create_endpoint(owner)
     response = await owner.post(f"/api/v1/endpoints/{ids['endpoint_id']}/signing-secret")
     assert response.status_code == 201
+    response = await owner.put(
+        f"/api/v1/endpoints/{ids['endpoint_id']}/signature-verification", json=VERIFICATION
+    )
+    assert response.status_code == 200
     return ids
 
 
@@ -148,6 +156,8 @@ RESOURCE_FAMILIES = (
             Probe("POST", ENDPOINT + "/rotate-token"),
             Probe("POST", ENDPOINT + "/signing-secret", lambda _: {"expire_old_now": True}),
             Probe("DELETE", ENDPOINT + "/signing-secret"),
+            Probe("PUT", ENDPOINT + "/signature-verification", lambda _: OTHER_VERIFICATION),
+            Probe("DELETE", ENDPOINT + "/signature-verification"),
         ),
         id_key="endpoint_id",
         accepts_api_keys=False,

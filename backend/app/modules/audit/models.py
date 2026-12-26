@@ -31,6 +31,9 @@ class AuditAction(StrEnum):
     ENDPOINT_SIGNING_SECRET_CREATED = "endpoint.signing_secret_created"  # noqa: S105
     ENDPOINT_SIGNING_SECRET_ROTATED = "endpoint.signing_secret_rotated"  # noqa: S105
     ENDPOINT_SIGNING_SECRET_REMOVED = "endpoint.signing_secret_removed"  # noqa: S105
+    ENDPOINT_VERIFICATION_ENABLED = "endpoint.verification_enabled"
+    ENDPOINT_VERIFICATION_SECRET_REPLACED = "endpoint.verification_secret_replaced"  # noqa: S105
+    ENDPOINT_VERIFICATION_DISABLED = "endpoint.verification_disabled"
     API_KEY_CREATED = "api_key.created"
     API_KEY_REVOKED = "api_key.revoked"
     EVENT_REPLAYED = "event.replayed"

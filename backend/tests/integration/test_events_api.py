@@ -165,6 +165,7 @@ async def test_list_shows_the_delivery_state_but_no_payload(
                     "attempt_count": 0,
                     "next_attempt_at": None,
                     "last_error": None,
+                    "signature_verified": False,
                     "received_at": "2026-12-26T09:00:00Z",
                     "delivered_at": None,
                 }

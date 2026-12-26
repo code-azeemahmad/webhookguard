@@ -142,6 +142,7 @@ DATA_TABLES = (
     "webhook_events",
     "audit_logs",
     "endpoint_signing_secrets",
+    "endpoint_verification_secrets",
     "webhook_endpoints",
     "api_keys",
     "user_sessions",

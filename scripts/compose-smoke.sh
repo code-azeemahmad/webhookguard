@@ -134,8 +134,24 @@ signing_secret="$(curl -sf -b "$JAR" -X POST "$BASE/api/v1/endpoints/$endpoint_i
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["signing_secret"])')" \
   || fail "create a signing secret via nginx"
 case "$signing_secret" in whsec_*) ;; *) fail "unexpected signing secret format" ;; esac
-[ "$(http_status -b "$JAR" -X POST "$BASE/api/v1/auth/logout" -H "Origin: $ORIGIN")" = "200" ] || fail "second logout"
+
+# --- Checking signatures (T041, ADR-036): on for this step only, so that the captures below are
+# accepted unsigned.
+provider_secret="smoke-provider-secret-$(rand)"
+verification_url="$BASE/api/v1/endpoints/$endpoint_id/signature-verification"
+[ "$(http_status -b "$JAR" -X PUT "$verification_url" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
+     -d "{\"provider\":\"github\",\"secret\":\"${provider_secret}\"}")" = "200" ] || fail "turn signature checks on"
+forged="$(curl -s -X POST "$BASE/webhooks/in/$capture_token" -d '{}' \
+  -H "X-Hub-Signature-256: sha256=$(printf '0%.0s' {1..64})")"
+contains "$forged" '"SIGNATURE_INVALID"' || fail "a forged capture must be refused: $forged"
+contains "$(curl -sf -b "$JAR" "$BASE/api/v1/endpoints/$endpoint_id")" '"last_rejection_reason":"invalid"' \
+  || fail "the owner must see the rejection"
 dc exec -T api python -m app.modules.signing.reencrypt >/dev/null || fail "re-encryption command"
+[ "$(http_status -b "$JAR" -X DELETE "$verification_url" -H "Origin: $ORIGIN")" = "200" ] \
+  || fail "turn signature checks off"
+pass "forged capture refused and shown to the owner"
+
+[ "$(http_status -b "$JAR" -X POST "$BASE/api/v1/auth/logout" -H "Origin: $ORIGIN")" = "200" ] || fail "second logout"
 pass "signing secret created with a session only"
 
 # --- Proxy trust (client IP spoofing) ---------------------------------------------------
@@ -437,7 +453,7 @@ worker_psql() {
 for denied in 'SELECT capture_token_hash FROM webhook_endpoints' 'SELECT dedupe_key FROM webhook_events' \
               'SELECT email FROM users' 'SELECT id FROM outbox' 'DELETE FROM webhook_events' \
               'DELETE FROM delivery_attempts' 'SELECT response_body_excerpt FROM delivery_attempts' \
-              'DELETE FROM endpoint_signing_secrets' \
+              'DELETE FROM endpoint_signing_secrets' 'SELECT id FROM endpoint_verification_secrets' \
               'UPDATE webhook_endpoints SET paused_at = NULL' 'CREATE TABLE smoke_should_fail (i int)'; do
   if worker_psql "$denied" >/dev/null 2>&1; then fail "worker role must not be able to: $denied"; fi
 done
@@ -454,7 +470,8 @@ dispatcher_psql() {
 }
 [ "$(dispatcher_psql 'SELECT count(DISTINCT event_id) FROM outbox WHERE published_at IS NOT NULL')" = "2" ] \
   || fail "dispatcher role must read outbox claim columns"
-for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM endpoint_signing_secrets' 'SELECT destination_url FROM webhook_endpoints' \
+for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM endpoint_signing_secrets' \
+              'SELECT id FROM endpoint_verification_secrets' 'SELECT destination_url FROM webhook_endpoints' \
               'SELECT email FROM users' "UPDATE webhook_events SET status = 'dead'" 'DELETE FROM outbox' \
               'UPDATE outbox SET event_id = id' 'CREATE TABLE smoke_should_fail (i int)'; do
   if dispatcher_psql "$denied" >/dev/null 2>&1; then fail "dispatcher role must not be able to: $denied"; fi
@@ -485,7 +502,8 @@ sweeper_psql() {
 }
 [ "$(sweeper_psql "SELECT count(*) FROM webhook_events WHERE status <> 'pending'")" = "2" ] \
   || fail "sweeper role must read event state"
-for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM endpoint_signing_secrets' "UPDATE webhook_events SET status = 'pending'" \
+for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM endpoint_signing_secrets' \
+              'SELECT id FROM endpoint_verification_secrets' "UPDATE webhook_events SET status = 'pending'" \
               'SELECT destination_url FROM webhook_endpoints' 'SELECT email FROM users' \
               'UPDATE outbox SET published_at = NULL' 'DELETE FROM outbox' \
               'CREATE TABLE smoke_should_fail (i int)'; do
@@ -600,6 +618,7 @@ contains "$api_logs" "$capture_token" && fail "issued capture token leaked to ap
 contains "$api_logs" "$dest_secret" && fail "destination URL leaked to api logs"
 contains "$api_logs" "$payload_secret" && fail "webhook payload leaked to api logs"
 contains "$api_logs" "$signing_secret" && fail "signing secret leaked to api logs"
+contains "$api_logs" "$provider_secret" && fail "provider secret leaked to api logs"
 python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):
@@ -615,6 +634,7 @@ for svc in worker dispatcher sweeper; do
   done
   contains "$svc_logs" "$payload_secret" && fail "payload leaked to $svc logs"
   contains "$svc_logs" "$signing_secret" && fail "signing secret leaked to $svc logs"
+  contains "$svc_logs" "$provider_secret" && fail "provider secret leaked to $svc logs"
   contains "$svc_logs" "$dest_secret" && fail "destination URL leaked to $svc logs"
   python3 -c '
 import json, sys

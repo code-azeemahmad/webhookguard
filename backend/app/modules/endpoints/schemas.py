@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     StrictBool,
     computed_field,
     model_validator,
@@ -24,6 +25,8 @@ from app.modules.endpoints.models import (
     MIN_TIMEOUT_SECONDS,
     DedupeStrategy,
 )
+from app.modules.security.signatures import SignatureOutcome, SignatureProvider
+from app.modules.verification.secrets import validate_secret
 
 DestinationUrl = Annotated[str, AfterValidator(validate_destination_url)]
 Attempts = Annotated[int, Field(ge=MIN_ATTEMPTS, le=MAX_ATTEMPTS)]
@@ -103,6 +106,33 @@ class SigningOut(BaseModel):
     enabled: bool
     secret_created_at: datetime | None
     old_secret_expires_at: datetime | None
+
+
+class ConfigureVerificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: SignatureProvider
+    secret: SecretStr
+    # False: a replaced secret is accepted for a while. True: for a leaked one.
+    expire_old_now: StrictBool = False
+
+    @model_validator(mode="after")
+    def _valid_secret(self) -> "ConfigureVerificationRequest":
+        validate_secret(self.provider, self.secret.get_secret_value())
+        return self
+
+
+class VerificationOut(BaseModel):
+    """Never the secret, not even once: the owner has it from the provider."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    enabled: bool
+    provider: SignatureProvider | None
+    secret_created_at: datetime | None
+    old_secret_expires_at: datetime | None
+    last_rejected_at: datetime | None
+    last_rejection_reason: SignatureOutcome | None
 
 
 class IssuedSigningSecretOut(BaseModel):

@@ -38,6 +38,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Validate timestamps and tolerance where provider scheme supports them.
 - Implement provider-specific adapters; do not assume one header or algorithm works for every provider.
 - Reject invalid signatures according to endpoint/provider configuration.
+- Implemented (T021, T041, ADR-021, ADR-036): opt-in per endpoint, for Stripe, GitHub and Shopify. Requests without a valid signature get `401` and are not stored. If a signature cannot be checked, the request is refused, never accepted. Only a dashboard session can change the check. GitHub and Shopify sign no time or delivery ID, so a genuine request can be resent under a new ID.
 
 ### Secrets and sensitive data
 - Encrypt endpoint signing secrets using authenticated encryption and a managed/rotatable key. Implemented in T042 (ADR-034): AES-256-GCM, bound to owner, endpoint and row; only the API and the worker hold `ENCRYPTION_KEYS`. Secrets are shown once, and only a dashboard session may create, replace or remove them. A delivery that cannot be signed is not sent.

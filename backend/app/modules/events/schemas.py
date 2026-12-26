@@ -57,6 +57,7 @@ class EventOut(BaseModel):
     attempt_count: int
     next_attempt_at: datetime | None
     last_error: str | None
+    signature_verified: bool  # False: the endpoint did not check signatures
     received_at: datetime
     delivered_at: datetime | None
 

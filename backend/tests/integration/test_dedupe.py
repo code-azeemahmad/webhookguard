@@ -5,6 +5,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from enum import StrEnum
 from typing import Any
 
 import httpx
@@ -29,6 +30,7 @@ from app.modules.endpoints.service import EndpointDefaults, EndpointService
 from app.modules.events.models import DedupeOutcome, WebhookEvent
 from app.modules.events.repository import EventRepository
 from app.modules.ingestion import service as ingestion_service
+from app.modules.security.signatures import SignatureProvider
 
 pytestmark = pytest.mark.integration
 
@@ -280,10 +282,11 @@ async def test_dedupe_settings_are_validated_audited_and_returned(
     [
         ("ck_webhook_endpoints_dedupe_strategy_known", DedupeStrategy),
         ("ck_webhook_events_dedupe_outcome_known", DedupeOutcome),
+        ("ck_endpoint_verification_secrets_provider_known", SignatureProvider),
     ],
 )
 async def test_check_constraints_match_their_enums(
-    clean_database: str, constraint: str, enum: type[DedupeStrategy] | type[DedupeOutcome]
+    clean_database: str, constraint: str, enum: type[StrEnum]
 ) -> None:
     engine = create_migration_engine(clean_database)
     try:
