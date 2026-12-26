@@ -6,6 +6,7 @@ import pytest
 
 from app.modules.events.models import EventStatus
 from app.modules.events.states import (
+    REPLAYABLE_STATUSES,
     TERMINAL_STATUSES,
     InvalidTransitionError,
     ensure_transition,
@@ -39,3 +40,7 @@ def test_every_transition_is_allowed_or_rejected(current: S, new: S) -> None:
 
 def test_terminal_statuses_have_no_way_out() -> None:
     assert TERMINAL_STATUSES == {S.DELIVERED, S.DEAD, S.CANCELLED}
+
+
+def test_only_delivered_and_dead_events_can_be_replayed() -> None:
+    assert REPLAYABLE_STATUSES == {S.DELIVERED, S.DEAD}

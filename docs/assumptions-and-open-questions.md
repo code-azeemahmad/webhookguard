@@ -26,7 +26,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - What are per-tenant quotas and rate limits?
 - ~~What is the authentication/session model and frontend token storage strategy?~~ Resolved: ADR-015 (server-side sessions, no refresh, no email recovery in MVP). Still open: final session idle/absolute lifetimes.
 - Which cloud/VPS, secrets manager, email/notification provider, and domain will be used?
-- ~~What are endpoint deletion, pause semantics?~~ Resolved: pause holds deliveries; delete is soft (ADR-018). Still open: event cancellation and replay semantics.
+- ~~What are endpoint deletion, pause semantics?~~ Resolved: pause holds deliveries; delete is soft (ADR-018). Replay: ADR-031. Still open: event cancellation.
 - ~~Destination port policy?~~ Resolved: only 443 and 8443 (ADR-026).
 - Confirm provisional endpoint limits (100 per user; 1–20 attempts; 1–30 s timeout) and that destination URLs with credentials (userinfo) are rejected (ADR-018).
 - ~~What happens to undelivered events when an account is deactivated?~~ Resolved: held until reactivation (ADR-026).

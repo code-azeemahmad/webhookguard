@@ -30,11 +30,12 @@ def _response(
 def test_forwards_every_stored_header_and_identifies_the_event() -> None:
     stored = [["stripe-signature", "t=1,v1=x"], ["x-tag", "a"], ["x-tag", "b"]]
 
-    assert forwarded_headers(stored, EVENT_ID, 3) == (
+    assert forwarded_headers(stored, EVENT_ID, 2, 3) == (
         ("stripe-signature", "t=1,v1=x"),
         ("x-tag", "a"),
         ("x-tag", "b"),
         ("X-WebhookGuard-Event-Id", str(EVENT_ID)),
+        ("X-WebhookGuard-Generation", "2"),
         ("X-WebhookGuard-Attempt", "3"),
     )
 
@@ -42,13 +43,13 @@ def test_forwards_every_stored_header_and_identifies_the_event() -> None:
 def test_provider_cannot_set_our_headers() -> None:
     stored = [["x-webhookguard-event-id", "forged"], ["X_WebhookGuard_Other", "forged"]]
 
-    assert "forged" not in dict(forwarded_headers(stored, EVENT_ID, 1)).values()
+    assert "forged" not in dict(forwarded_headers(stored, EVENT_ID, 1, 1)).values()
 
 
 @pytest.mark.parametrize("name", ["x-webhookguard-event-id", "X_WebhookGuard_Event_Id"])
 def test_recognises_our_own_deliveries(name: str) -> None:
     assert is_own_delivery([["a", "b"], [name, "x"]])
-    assert is_own_delivery(forwarded_headers([], EVENT_ID, 1))
+    assert is_own_delivery(forwarded_headers([], EVENT_ID, 1, 1))
     assert not is_own_delivery([["x-event-id", "x"]])
 
 

@@ -1,7 +1,7 @@
 """Event state machine (T030, ADR-025).
 
-Transitions within one delivery generation. Terminal states have no way out: a replay (T034)
-starts a new generation instead of reviving the old one.
+Transitions within one delivery generation. Terminal states have no way out: a replay
+starts a new generation instead of reviving the old one (ADR-031).
 """
 
 from collections.abc import Mapping
@@ -22,6 +22,8 @@ ALLOWED_TRANSITIONS: Mapping[EventStatus, frozenset[EventStatus]] = {
     _S.CANCELLED: frozenset(),
 }
 TERMINAL_STATUSES = frozenset(s for s, targets in ALLOWED_TRANSITIONS.items() if not targets)
+# Not cancelled: that happens only when the endpoint is deleted, which cannot be undone.
+REPLAYABLE_STATUSES = frozenset({_S.DELIVERED, _S.DEAD})
 
 
 class InvalidTransitionError(RuntimeError):

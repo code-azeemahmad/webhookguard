@@ -52,14 +52,16 @@ class Probe:
 @dataclass(frozen=True)
 class ResourceFamily:
     name: str
-    list_path: str
-    create_path: str
+    list_path: str | None  # None: no such operation
+    create_path: str | None
     create: Callable[[httpx.AsyncClient], Awaitable[Ids]]
-    # The owner's view of the resource; compared before/after foreign probes.
-    view: Callable[[httpx.AsyncClient, Ids], Awaitable[Any]]
+    # The owner's view of the resource; compared before/after foreign probes. None: the API has
+    # none, and the test compares the rows of ``table`` instead.
+    view: Callable[[httpx.AsyncClient, Ids], Awaitable[Any]] | None
     probes: tuple[Probe, ...]
     id_key: str  # which Ids entry is the resource's own ID (for list membership)
     accepts_api_keys: bool  # False: session-only family (keys must get 403, never data)
+    table: str | None = None
 
 
 async def _create_api_key(owner: httpx.AsyncClient) -> Ids:
@@ -84,6 +86,14 @@ async def _view_endpoint(owner: httpx.AsyncClient, ids: Ids) -> Any:
     response = await owner.get(f"/api/v1/endpoints/{ids['endpoint_id']}")
     assert response.status_code == 200
     return response.json()["data"]
+
+
+async def _create_event(owner: httpx.AsyncClient) -> Ids:
+    body = {"name": "isolation", "destination_url": "https://receiver.example.com/h"}
+    endpoint = (await owner.post("/api/v1/endpoints", json=body)).json()["data"]
+    response = await owner.post(f"/webhooks/in/{endpoint['capture_token']}", content=b"{}")
+    assert response.status_code == 202
+    return {"event_id": str(response.json()["data"]["event_id"])}
 
 
 ENDPOINT = "/api/v1/endpoints/{endpoint_id}"
@@ -115,6 +125,17 @@ RESOURCE_FAMILIES = (
         ),
         id_key="endpoint_id",
         accepts_api_keys=True,
+    ),
+    ResourceFamily(
+        name="events",
+        list_path=None,
+        create_path=None,  # captured through /webhooks/in/{token}
+        create=_create_event,
+        view=None,
+        probes=(Probe("POST", "/api/v1/events/{event_id}/replay"),),
+        id_key="event_id",
+        accepts_api_keys=True,
+        table="webhook_events",
     ),
 )
 
@@ -180,6 +201,25 @@ def _audit_count(database_url: str) -> int:
         engine.dispose()
 
 
+def _table_rows(database_url: str, table: str) -> list[Any]:
+    engine = create_migration_engine(database_url)
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text(f"SELECT * FROM {table} ORDER BY id"))  # noqa: S608
+            return [tuple(row) for row in rows]
+    finally:
+        engine.dispose()
+
+
+async def _view(
+    family: ResourceFamily, database_url: str, owner: httpx.AsyncClient, ids: Ids
+) -> Any:
+    if family.view is not None:
+        return await family.view(owner, ids)
+    assert family.table is not None
+    return _table_rows(database_url, family.table) or None
+
+
 async def _send(client: httpx.AsyncClient, probe: Probe, ids: Ids) -> httpx.Response:
     body = probe.body(ids) if probe.body else None
     return await client.request(probe.method, probe.url(ids), json=body)
@@ -196,11 +236,12 @@ async def test_other_tenants_cannot_see_or_touch_resources(
         other_key = await _api_key(other)
         ids = await family.create(owner)
         missing = {name: str(uuid.uuid4()) for name in ids}
-        before = await family.view(owner, ids)
+        before = await _view(family, clean_database, owner, ids)
         assert before is not None
         audit_before = _audit_count(clean_database)
 
-        assert ids[family.id_key] not in _listed_ids(await other.get(family.list_path))
+        if family.list_path is not None:
+            assert ids[family.id_key] not in _listed_ids(await other.get(family.list_path))
 
         async with _client(app, Authorization=f"Bearer {other_key}") as other_by_key:
             for probe in family.probes:
@@ -219,7 +260,8 @@ async def test_other_tenants_cannot_see_or_touch_resources(
                     absent_by_key.json(),
                 ), f"{label} via API key"
 
-        assert await family.view(owner, ids) == before, "foreign probes changed the resource"
+        after = await _view(family, clean_database, owner, ids)
+        assert after == before, "foreign probes changed the resource"
         assert _audit_count(clean_database) == audit_before, "foreign probes were audited"
 
         # Positive control: the probes reach a real handler for the owner.
@@ -237,8 +279,11 @@ async def test_every_operation_is_classified(app: FastAPI) -> None:
     in_families = {
         op
         for f in RESOURCE_FAMILIES
-        for op in [("GET", f.list_path), ("POST", f.create_path)]
-        + [(p.method, p.path) for p in f.probes]
+        for op in [
+            *([("GET", f.list_path)] if f.list_path else []),
+            *([("POST", f.create_path)] if f.create_path else []),
+            *((p.method, p.path) for p in f.probes),
+        ]
     }
     classified = in_families | set(OPERATION_EXEMPT)
 

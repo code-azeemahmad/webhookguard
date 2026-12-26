@@ -53,7 +53,7 @@ Business rules belong in services, data access in repositories, and transport co
 7. Worker and sweeper use the same claim mechanism; neither may bypass it.
 
 ## Data flow and state
-Event states (ADR-025): `pending`, `processing`, `retry_scheduled`, `delivered`, `dead`, `cancelled`, with explicit transition validation in `app/modules/events/states.py`. Replay should create a delivery generation or replay entity rather than erase historical attempts. Pausing an endpoint holds its undelivered events; deleting it cancels them; an attempt already in flight finishes (ADR-018).
+Event states (ADR-025): `pending`, `processing`, `retry_scheduled`, `delivered`, `dead`, `cancelled`, with explicit transition validation in `app/modules/events/states.py`. A replay (ADR-031) starts the next generation of a `delivered` or `dead` event and queues it; earlier attempts are kept. Pausing an endpoint holds its undelivered events; deleting it cancels them; an attempt already in flight finishes (ADR-018).
 
 ## Deployment topology
 Nginx is the only internet-facing entry point. Frontend and API are upstreams. PostgreSQL and Redis stay on private networks. The worker reaches destinations only through the egress proxy, on a separate internal network (ADR-026). API, worker, scheduler, dispatcher, Prometheus, and Grafana are separate Compose services as operationally required.

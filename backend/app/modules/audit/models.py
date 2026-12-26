@@ -30,6 +30,7 @@ class AuditAction(StrEnum):
     ENDPOINT_TOKEN_ROTATED = "endpoint.token_rotated"  # noqa: S105 - action name
     API_KEY_CREATED = "api_key.created"
     API_KEY_REVOKED = "api_key.revoked"
+    EVENT_REPLAYED = "event.replayed"
 
     @property
     def resource_type(self) -> str:
