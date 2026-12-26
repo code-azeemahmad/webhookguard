@@ -58,6 +58,8 @@ Scenario 4 (broker outage, then recovery) and scenario 12 (publish, then crash b
 
 Real sending (T032) is covered by `tests/integration/test_delivery.py`: real PostgreSQL, and a TLS receiver behind a small CONNECT proxy (`tests/tls_receiver.py`). It checks the exact request, each outcome, the attempt limit, proxy outages, lost workers (scenario 5) and stale workers.
 
+**Security matrix (T045):** `tests/integration/test_tenant_isolation.py` tries every operation of the API as another customer, with a session and an API key, and with missing, forged, revoked and deactivated credentials. `tests/unit/auth/test_route_protection.py` tries every change from a foreign site. All take the operations from the OpenAPI schema, so a new one cannot be forgotten.
+
 Reading events (ADR-032) is covered by `tests/integration/test_events_api.py` (pages, filters, what API keys must not see) and the unit tests of cursors and payloads in `tests/unit/events/`.
 
 Hiding secrets (ADR-038) is covered by `tests/unit/security/test_redaction.py`: names, whole values, previews cut at every position, unchanged text elsewhere, and work that grows only with the size.

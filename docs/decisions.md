@@ -862,6 +862,7 @@
 
 ## Decisions requiring confirmation
 - Cancellation semantics.
+- Row-level security in PostgreSQL (`docs/rls-review.md`).
 - Payload encryption and retention defaults.
 - Numeric SLOs, daily event and storage quotas, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.
