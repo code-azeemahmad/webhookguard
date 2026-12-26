@@ -23,6 +23,13 @@ SENSITIVE_KEY_MARKERS = (
     "secret",
     "token",
     "signature",
+    "hmac",  # X-Shopify-Hmac-Sha256
+    "x-auth",
+    "access-key",
+    "apikey",
+    "credential",
+    "jwt",
+    "passwd",
     "database-url",
     "redis-url",
 )
@@ -48,7 +55,8 @@ def _normalize_key(key: object) -> str:
     return text.lower().replace("_", "-")
 
 
-def _is_sensitive(key: object) -> bool:
+def is_sensitive_key(key: object) -> bool:
+    """Whether a field or header with this name may hold a credential or signature."""
     normalized = _normalize_key(key)
     return any(marker in normalized for marker in SENSITIVE_KEY_MARKERS)
 
@@ -69,11 +77,12 @@ def redact(value: Any) -> Any:
     if isinstance(value, BaseModel):
         return redact(value.model_dump())
     if isinstance(value, Mapping):
-        return {k: REDACTED if _is_sensitive(k) else redact(v) for k, v in value.items()}
+        return {k: REDACTED if is_sensitive_key(k) else redact(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
         if _is_header_pairs(value):
             return [
-                [_decode(k), REDACTED if _is_sensitive(k) else redact(_decode(v))] for k, v in value
+                [_decode(k), REDACTED if is_sensitive_key(k) else redact(_decode(v))]
+                for k, v in value
             ]
         return [redact(item) for item in value]
     if isinstance(value, Set):

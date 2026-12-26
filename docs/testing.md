@@ -38,6 +38,8 @@ Scenario 4 (broker outage, then recovery) and scenario 12 (publish, then crash b
 
 Real sending (T032) is covered by `tests/integration/test_delivery.py`: real PostgreSQL, and a TLS receiver behind a small CONNECT proxy (`tests/tls_receiver.py`). It checks the exact request, each outcome, the attempt limit, proxy outages, lost workers (scenario 5) and stale workers.
 
+Reading events (ADR-032) is covered by `tests/integration/test_events_api.py` (pages, filters, what API keys must not see) and the unit tests of cursors and payloads in `tests/unit/events/`.
+
 Replay (ADR-031) is covered by `tests/integration/test_replay.py`: state, history, queueing, refusals, simultaneous replays, and delivery over real TLS.
 
 The retry schedule (ADR-030) is covered by `tests/unit/delivery/test_retries.py`; `tests/integration/test_delivery.py` covers its effect on events, exhaustion included.

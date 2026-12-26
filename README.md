@@ -35,6 +35,6 @@ scripts/compose-smoke.sh
 
 ## Repository status
 
-The backend captures webhooks durably and queues them, with accounts, API keys and endpoint management. It delivers them with retries, and finished events can be replayed. Listing events and the dashboard are not built yet. See `project-management/progress.md` for the current state.
+The backend captures webhooks durably and queues them, with accounts, API keys and endpoint management. It delivers them with retries, and finished events can be replayed. Events and their delivery attempts can be listed through the API. The dashboard is not built yet. See `project-management/progress.md` for the current state.
 
 See `docs/assumptions-and-open-questions.md` for unresolved choices.

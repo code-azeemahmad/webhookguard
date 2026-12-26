@@ -614,7 +614,7 @@
 
 **Limits:**
 - Replays are not rate limited (T044). One customer can send the same event again and again without sending us its body, but only one delivery at a time (ADR-029). Every replay adds an audit record and at least one attempt. T044 must cover this before untrusted users get access.
-- Someone with a stolen API key who knows an event's ID can change the endpoint's destination and replay the event to receive its payload. Both steps are audited. No API lists event IDs yet; decide on this again when one does (FR-15).
+- Someone with a stolen API key who knows an event's ID can change the endpoint's destination and replay the event to receive its payload. Both steps are audited. API keys can list event IDs since ADR-032, which leaves the question open.
 - Cancelling an event (`POST /events/{id}/cancel`) is still undefined.
 
 **Rejected:**
@@ -624,7 +624,29 @@
 
 **Reason:** FR-15, FR-16, ADR-007, ADR-025, ADR-027.
 
+### ADR-032: Reading events
+**Decision (product owner approved the routes and who sees what, 2026-12-26):** `GET /events`, `GET /events/{id}` and `GET /events/{id}/attempts`, for a session or an API key (FR-15).
+- **Payloads are for the dashboard only.** The captured query string, headers and body, and the destination's response headers and excerpt, are shown to a session. An API key gets `null` in their place, and the captured request is not even read. A leaked key must not be able to read every payload through these routes. The one exception is `content_type`, which keys may see.
+- **Hidden values:** headers whose names suggest a signature, token or key show `[redacted]`, in the dashboard too. The rule is the one the logs use (`is_sensitive_key`, extended by `hmac`, `x-auth`, `access-key`, `apikey`, `credential`, `jwt` and `passwd`), plus names with the part `key`, `mac`, `sig` or `passcode`, and two providers' signature headers whose names say nothing. `Idempotency-Key` stays visible.
+- **Body:** the first 64 KiB, as text if that is valid UTF-8, otherwise as base64, with the full size and a `truncated` flag.
+- **Pages:** 50 rows by default, 100 at most. A cursor holds the last row's position (`received_at` and ID, or generation and attempt number), so new events never shift a page. An event that is still being received while a client reads can appear behind the client's position: clients that poll by time should overlap their ranges and ignore known IDs. Cursors are not signed: they only pick a starting point within the caller's own rows. There is no total count, which would read the whole history.
+- **Order:** events newest first; attempts oldest first, across all generations. Attempts have pages too, because replays are not limited in number.
+- **Filters:** status, endpoint, `received_from` (included) and `received_to` (not included). Times need a time zone. Unknown parameters are refused, so a mistyped filter cannot return everything.
+- **Deleted endpoints:** their events stay visible.
+
+**Limits:**
+- **An API key can still reach payloads in two steps:** list the event IDs, then point the endpoint at another server and replay (ADR-031). Both steps are audited. Whether changing a destination or replaying should need a session is open.
+- Hiding headers by name can never be complete: a customer's own `x-partner-id: <secret>` is shown.
+- Values in the query string and the body are not redacted, even if they are secrets (T043).
+- **Filtering by a status that few events have (`dead`, `cancelled`) is slow:** PostgreSQL reads the whole table (about 70 ms with 200,000 events, growing with the table). Without rate limits (T044), a few clients could use up the API's database connections, which captures need too. All other lists took under 1 ms. An index on `(user_id, status, received_at)` brings every case to 0.3 ms or less, at about 6 MB per 100,000 events. It is a schema change and waits for approval.
+
+**Rejected:** `GET /attempts/{id}` (the attempts list already has the same data); page numbers, which skip or repeat events while new ones arrive.
+
+**Reason:** FR-15, FR-21, ADR-016, ADR-017, ADR-020.
+
 ## Decisions requiring confirmation
+- Whether API keys may change destinations and replay events, now that they can list events (ADR-031, ADR-032).
+- An index on `webhook_events (user_id, status, received_at)` for the status filter (ADR-032).
 - Cancellation semantics.
 - Payload encryption and retention defaults.
 - Numeric SLOs, quotas, rate limits, and pricing.

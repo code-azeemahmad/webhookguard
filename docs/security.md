@@ -41,7 +41,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 
 ### Secrets and sensitive data
 - Encrypt endpoint signing secrets using authenticated encryption and a managed/rotatable key.
-- Redact `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and configured sensitive fields in UI/logs.
+- Redact `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and configured sensitive fields in UI/logs. The events API hides the values of signature, token and key headers, and shows payloads to dashboard sessions only, never to API keys (ADR-032).
 - Treat destination URLs as potentially secret-bearing.
 - Preserve original request material securely only as required for replay; define retention and access policy.
 - Never log full payloads by default.
