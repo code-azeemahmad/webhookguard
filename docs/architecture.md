@@ -28,7 +28,7 @@ flowchart TD
 - Worker (implemented, ADR-025, ADR-026, ADR-028): claim the event, record the attempt and load the payload in one transaction; send through the egress proxy with no transaction open; record the outcome and the next state in another. Failures are retried with exponential backoff, full jitter and `Retry-After`, except `410` and blocked destinations (ADR-030).
 - Dispatcher (implemented, ADR-024): claim due outbox records under a 120 s lease and claim token, with tenants taking turns and each limited to `TENANT_DELIVERY_LIMIT` deliveries in progress (ADR-029), publish event IDs outside any transaction, mark each published under the same token; failed publishes back off per record and process-wide (1 s doubling to 60 s, jittered) and are retried forever. Runs with its own database role (outbox columns and event state) and a push-only Redis user. Duplicate publication is possible after a crash and is tolerated.
 - Sweeper (implemented, ADR-027): every 5 s, find pending events, due retries and expired leases that have no message on its way, and add an outbox record for each. Tenants take turns. It never changes an event: recovery goes through the dispatcher and the same atomic claim. Unpublished outbox records are the dispatcher's own to retry (ADR-024). Runs with its own database role and without Redis.
-- Frontend: dashboard and management UI; backend remains authoritative for permissions and filtering.
+- Frontend (shell implemented, ADR-041): dashboard and management UI. Its server only serves pages; the browser calls the API on the same origin, and the backend remains authoritative for permissions and filtering.
 
 ## Module boundaries
 - `auth`: users, sessions/tokens, API keys.

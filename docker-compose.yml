@@ -2,6 +2,7 @@
 #   public  : Nginx's published port (normal bridge).
 #   proxy   : internal; Nginx -> API only. Nginx has a fixed address so the API trusts
 #             forwarding headers from exactly one hop.
+#   web     : internal; Nginx -> dashboard only. The dashboard's server cannot reach the API.
 #   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
 #   delivery: internal; worker -> egress proxy only.
 #   egress  : the egress proxy's route to the internet; nothing else joins it.
@@ -243,6 +244,15 @@ services:
     networks: [backend]
     restart: unless-stopped
 
+  # Serves the dashboard's pages (ADR-041). It holds no secrets and calls nothing: the browser
+  # talks to the API through Nginx.
+  frontend:
+    <<: *app-hardening
+    build: ./frontend
+    image: webhookguard-frontend:${FRONTEND_IMAGE_TAG:-dev}
+    networks: [web]
+    restart: unless-stopped
+
   nginx:
     <<: *app-hardening
     # Unprivileged image: runs as uid 101, no root master process.
@@ -267,8 +277,11 @@ services:
     depends_on:
       api:
         condition: service_healthy
+      frontend:
+        condition: service_healthy
     networks:
       public: {}
+      web: {}
       proxy:
         ipv4_address: ${WG_NGINX_PROXY_IP:-10.243.0.10}
     restart: unless-stopped
@@ -280,6 +293,8 @@ networks:
     ipam:
       config:
         - subnet: ${WG_PROXY_SUBNET:-10.243.0.0/24}
+  web:
+    internal: true
   backend:
     internal: true
   delivery:

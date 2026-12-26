@@ -1,0 +1,72 @@
+"use client";
+
+import { zodResolver } from "@hookform/resolvers/zod";
+import type { UseMutationResult } from "@tanstack/react-query";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
+
+import { ErrorAlert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/field";
+import type { Credentials, User } from "@/lib/session";
+
+const MIN_PASSWORD = 12;
+const MAX_PASSWORD = 128;
+
+const signInSchema = z.object({
+  email: z.string().trim().min(1, "Enter your email address."),
+  password: z.string().min(1, "Enter your password."),
+});
+// The API has the last word; these save a round trip.
+const registerSchema = z.object({
+  email: z.string().trim().pipe(z.email("Enter an email address, such as ada@example.com.")),
+  password: z
+    .string()
+    .min(MIN_PASSWORD, `Use at least ${MIN_PASSWORD} characters.`)
+    .max(MAX_PASSWORD, `Use at most ${MAX_PASSWORD} characters.`),
+});
+
+type Props = {
+  purpose: "sign-in" | "register";
+  mutation: UseMutationResult<User, Error, Credentials>;
+  onDone: () => void;
+};
+
+export function CredentialsForm({ purpose, mutation, onDone }: Props) {
+  const registering = purpose === "register";
+  const { register, handleSubmit, formState } = useForm<Credentials>({
+    resolver: zodResolver(registering ? registerSchema : signInSchema),
+    defaultValues: { email: "", password: "" },
+  });
+  const { errors } = formState;
+
+  return (
+    <form
+      noValidate
+      // Without JavaScript the browser would otherwise put the password into the address.
+      method="post"
+      className="space-y-5"
+      onSubmit={handleSubmit((values) => mutation.mutate(values, { onSuccess: onDone }))}
+    >
+      <ErrorAlert error={mutation.error} />
+      <Field
+        label="Email"
+        type="email"
+        autoComplete="email"
+        error={errors.email?.message}
+        {...register("email")}
+      />
+      <Field
+        label="Password"
+        type="password"
+        autoComplete={registering ? "new-password" : "current-password"}
+        hint={registering ? `At least ${MIN_PASSWORD} characters.` : undefined}
+        error={errors.password?.message}
+        {...register("password")}
+      />
+      <Button type="submit" pending={mutation.isPending} className="w-full">
+        {registering ? "Create account" : "Sign in"}
+      </Button>
+    </form>
+  );
+}

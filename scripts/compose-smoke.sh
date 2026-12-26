@@ -34,6 +34,7 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^WG_PROXY_SUBNET=.*|WG_PROXY_SUBNET=${SUBNET}|" \
     -e "s|^WG_NGINX_PROXY_IP=.*|WG_NGINX_PROXY_IP=${NGINX_IP}|" \
     -e "s|^BACKEND_IMAGE_TAG=.*|BACKEND_IMAGE_TAG=${IMAGE_TAG}|" \
+    -e "s|^FRONTEND_IMAGE_TAG=.*|FRONTEND_IMAGE_TAG=${IMAGE_TAG}|" \
     "$ROOT/.env.example" > "$ENV_FILE"
 
 env_value() { grep "^$1=" "$ENV_FILE" | cut -d= -f2-; }
@@ -52,7 +53,7 @@ cleanup() {
     dc logs --no-color --tail 40 >&2 || true
   fi
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
-  docker image rm "webhookguard-backend:${IMAGE_TAG}" >/dev/null 2>&1 || true
+  docker image rm "webhookguard-backend:${IMAGE_TAG}" "webhookguard-frontend:${IMAGE_TAG}" >/dev/null 2>&1 || true
   rm -rf "$WORK"
   exit "$status"
 }
@@ -83,6 +84,25 @@ ready="$(dc exec -T api python -c "import urllib.request; print(urllib.request.u
 [ "$ready" = '{"success":true,"data":{"status":"ready","checks":{"database":"ok","redis":"ok"}}}' ] \
   || fail "internal readiness: $ready"
 pass "internal readiness: database and redis ok"
+
+# --- Dashboard (ADR-041) ----------------------------------------------------------------
+login_page="$(curl -s -D - "$BASE/login")"
+contains "$login_page" "Sign in" || fail "the dashboard's sign-in page is not served"
+nonce="$(grep -io "script-src 'nonce-[^']*'" <<<"$login_page" | head -1 | cut -d"'" -f2)"
+[ -n "$nonce" ] || fail "no content security policy on the dashboard"
+unsafe="$(grep -i '^content-security-policy:' <<<"$login_page" | grep -c 'unsafe' || true)"
+[ "$unsafe" = "0" ] || fail "the dashboard's policy must not allow unsafe sources"
+[ "$(grep -o '<script[^>]*>' <<<"$login_page" | grep -vcF "nonce=\"${nonce#nonce-}\"" || true)" = "0" ] \
+  || fail "a script of the dashboard lacks the nonce, so browsers would block it"
+[ "$(curl -s -D - -o /dev/null "$BASE/login" | grep -ic "$nonce" || true)" = "0" ] || fail "the nonce must change"
+contains "$login_page" "X-Powered-By" && fail "the dashboard names its framework"
+[ "$(dc exec -T frontend id -u)" = "10002" ] || fail "frontend must run as uid 10002"
+if dc exec -T frontend sh -c 'touch /smoke-write-test' >/dev/null 2>&1; then
+  fail "frontend root filesystem must be read-only"
+fi
+dc exec -T frontend node -e "fetch('http://api:8000/health').then(() => process.exit(0), () => process.exit(1))" \
+  >/dev/null 2>&1 && fail "frontend must not reach the API"
+pass "dashboard: served with a strict policy, non-root, read-only, no route to the API"
 
 # --- Auth round trip (app role can write new tables; cookie + CSRF behave via nginx) -------
 ORIGIN="http://localhost:${PORT}"

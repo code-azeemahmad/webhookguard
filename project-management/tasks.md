@@ -49,7 +49,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [ ] T049 Let customers name more fields to hide (`docs/security.md`: "configured sensitive fields"). Needs a list per endpoint, so a schema and API change (ADR-038).
 
 ## Frontend
-- [ ] T050 Build auth pages and authenticated dashboard shell.
+- [x] T050 Build auth pages and authenticated dashboard shell. `done` (ADR-041).
 - [ ] T051 Build overview metrics and recent activity.
 - [ ] T052 Build endpoint list/create/edit/detail/pause/resume.
 - [ ] T053 Build event list, filters, and cursor pagination.

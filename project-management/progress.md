@@ -2,7 +2,7 @@
 
 ## Current state
 - Milestones 0–4 complete (reconnaissance, backend foundation, identity and tenant boundary, endpoint lifecycle, durable ingestion). Milestone numbering follows `docs/implementation-plan.md`.
-- PRs #1–#27 are merged. #2–#10 had merged into each other's branches; #11 brought all of that work (T010–T025) to `main` on 2026-12-26. New branches start from `main`.
+- PRs #1–#30 are merged. #2–#10 had merged into each other's branches; #11 brought all of that work (T010–T025) to `main` on 2026-12-26. New branches start from `main`.
 - Milestones 5, 6 and 7 complete: outbox and workers, delivery engine, retry and recovery (T024, T025, T030–T037). Also done: T044 (rate limits, limits on deliveries per customer and per destination host).
 - The worker delivers captured events and records every attempt. Failed ones are retried with growing, random delays; `410` and blocked destinations are not. Finished events can be replayed.
 

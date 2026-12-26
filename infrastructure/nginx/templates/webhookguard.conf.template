@@ -5,6 +5,10 @@ upstream wg_api {
     server api:8000;
     keepalive 16;
 }
+upstream wg_frontend {
+    server frontend:3000;
+    keepalive 16;
+}
 
 # Unknown Host headers: drop the connection (prevents host-header poisoning, ADR-013).
 server {
@@ -65,9 +69,19 @@ server {
         include /etc/nginx/wg_proxy_headers.conf;
     }
 
-    location / {
+    # The rest of the API. /docs and /openapi.json exist outside production only (ADR-011).
+    location ~ ^/(api/|webhooks/|health$|docs|openapi\.json$) {
         limit_req zone=wg_general burst=100 nodelay;
         proxy_pass http://wg_api;
         include /etc/nginx/wg_proxy_headers.conf;
+    }
+
+    # The dashboard's pages. Its server never needs to know who is asking, so it is not told.
+    location / {
+        limit_req zone=wg_general burst=100 nodelay;
+        proxy_pass http://wg_frontend;
+        include /etc/nginx/wg_proxy_headers.conf;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
     }
 }

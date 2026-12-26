@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+/* Neutral placeholders until a brand is approved (docs/design.md). Colour belongs to the state of
+   a delivery; everything else is ink, line and one action colour. */
+@theme {
+  --color-ink: #17212b;
+  --color-muted: #52616f;
+  --color-line: #cdd7df;
+  --color-wash: #eef2f5;
+  --color-paper: #ffffff;
+  --color-action: #0b5c8a;
+  --color-action-strong: #084566;
+  --color-delivered: #1a6b43;
+  --color-delivered-wash: #e3f3ea;
+  --color-waiting: #7d4b00;
+  --color-waiting-wash: #fcf0d9;
+  --color-dead: #a8261f;
+  --color-dead-wash: #fbe7e5;
+  --font-sans: ui-sans-serif, system-ui, "Segoe UI", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
+  body {
+    @apply bg-wash text-ink antialiased;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-action;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
