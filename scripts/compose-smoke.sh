@@ -474,6 +474,40 @@ contains "$(dc exec -T sweeper printenv DATABASE_URL)" "postgresql://$(env_value
   || fail "sweeper must connect as its own database role"
 pass "sweeper queued a due retry again; its role reads state and adds outbox records only"
 
+# --- Replay (T034, ADR-031): a dead event is delivered again as its next generation ---------
+replay_status() {
+  curl -s -o /dev/null -w '%{http_code}' -K - -X POST "$BASE/api/v1/events/$captured_event/replay" \
+    <<<"header = \"Authorization: Bearer ${api_key}\"" || true
+}
+given_up=""
+for _ in $(seq 1 60); do
+  # In the loop: a retry may be running at first.
+  app_psql "UPDATE webhook_events SET status = 'dead', next_attempt_at = NULL
+            WHERE id = '$captured_event' AND status = 'retry_scheduled'" >/dev/null
+  if [ "$(app_psql "SELECT status FROM webhook_events WHERE id = '$captured_event'")" = "dead" ]; then
+    given_up=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$given_up" ] || fail "captured event did not reach the dead state"
+code="$(replay_status)"
+[ "$code" = "202" ] || fail "replay of a dead event returned $code"
+replayed=""
+for _ in $(seq 1 60); do
+  if [ "$(app_psql "SELECT count(*) FROM delivery_attempts WHERE event_id = '$captured_event'
+                    AND generation = 2 AND attempt_number = 1 AND status = 'failed'")" = "1" ]; then
+    replayed=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$replayed" ] || fail "worker did not attempt the replayed event"
+[ "$(app_psql "SELECT count(*) > 0 FROM delivery_attempts
+               WHERE event_id = '$captured_event' AND generation = 1")" = "t" ] \
+  || fail "replay must keep the attempts of the first generation"
+pass "replay: a dead event was queued and attempted again; earlier attempts kept"
+
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"
 http_status -X POST "$BASE/webhooks/in/$token?sig=query-secret" -d '{}' >/dev/null

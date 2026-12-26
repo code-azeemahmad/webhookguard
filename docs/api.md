@@ -51,6 +51,9 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
 | `SESSION_REQUIRED` | 403 | API key used for a session-only operation (key management) |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
+| `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |
+| `EVENT_IN_PROGRESS` | 409 | Replay of an event that is still being delivered or waiting for a retry |
+| `ENDPOINT_DELETED` | 409 | Replay of an event whose endpoint was deleted |
 | `ENDPOINT_LIMIT_REACHED` | 409 | 100 endpoints already exist |
 | `INVALID_DESTINATION` | 422 | Destination rejected by the service's save-time validation. HTTP clients normally get `VALIDATION_ERROR` first from the request schema; messages never echo the URL |
 | `INVALID_ENDPOINT_SETTINGS` | 422 | Name or delivery settings rejected by the service (HTTP clients normally get `VALIDATION_ERROR` first) |
@@ -78,10 +81,15 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 |---|---|---|
 | GET | `/events` | Filtered, cursor-paginated event list |
 | GET | `/events/{id}` | Event detail with redacted request data |
-| POST | `/events/{id}/replay` | Start a new delivery generation |
+| POST | `/events/{id}/replay` | Deliver a finished event again (implemented, ADR-031) |
 | POST | `/events/{id}/cancel` | Cancel only work that has not entered an unsafe/in-flight state |
 | GET | `/events/{id}/attempts` | Attempt history |
 | GET | `/attempts/{attempt_id}` | Attempt detail |
+
+Only replay is implemented so far. `POST /events/{id}/replay` takes no body and accepts a session or an API key:
+- `202` `{"success": true, "data": {"id": "…", "status": "pending", "generation": 2}}`: queued. Delivery happens later, to the endpoint's current URL; a paused endpoint holds it until it is resumed.
+- Works for `delivered` and `dead` events. Earlier attempts are kept.
+- Errors: `404 EVENT_NOT_FOUND`, `409 EVENT_IN_PROGRESS`, `409 ENDPOINT_DELETED`.
 
 ## Analytics
 - `GET /analytics/overview`
@@ -107,8 +115,9 @@ Use database aggregation and bounded date ranges.
 Implemented in T032 (ADR-028).
 - `POST` to the endpoint's destination URL over HTTPS, with the exact captured body. The captured query string is appended to the URL's own.
 - Headers: every captured header except credentials (`Authorization`, `Proxy-Authorization`, `Cookie`), connection and proxy headers, plus:
-  - `X-WebhookGuard-Event-Id`: the event's ID, the same on every attempt. **Use it to ignore duplicates:** delivery is at-least-once.
-  - `X-WebhookGuard-Attempt`: the attempt number, from 1.
+  - `X-WebhookGuard-Event-Id`: the event's ID, the same on every attempt and replay. **Use it to ignore duplicates:** delivery is at-least-once.
+  - `X-WebhookGuard-Generation`: 1 for the original delivery, one more for each manual replay (ADR-031). To process replays but ignore other duplicates, compare the event ID and the generation together.
+  - `X-WebhookGuard-Attempt`: the attempt number, from 1 in each generation.
 - An event that WebhookGuard itself delivered is not forwarded again, so endpoints cannot be chained or form loops.
 - Answer with any 2xx within the endpoint's `timeout_seconds`. Anything else, redirects included, counts as a failure and is retried up to `max_attempts` times in total.
 

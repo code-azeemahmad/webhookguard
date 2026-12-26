@@ -135,7 +135,9 @@ class DeliveryClaimer:
         return OutboundWebhook(
             url=row.destination_url,
             query_string=row.query_string,
-            headers=forwarded_headers(row.headers, claim.event_id, claim.attempt_number),
+            headers=forwarded_headers(
+                row.headers, claim.event_id, claim.generation, claim.attempt_number
+            ),
             body=row.body,
             timeout_seconds=row.timeout_seconds,
             loops=is_own_delivery(row.headers),

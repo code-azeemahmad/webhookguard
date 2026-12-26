@@ -14,6 +14,7 @@ from app.modules.ingestion.request_capture import CREDENTIAL_HEADERS, header_key
 Headers = tuple[tuple[str, str], ...]
 
 EVENT_ID_HEADER = "X-WebhookGuard-Event-Id"
+GENERATION_HEADER = "X-WebhookGuard-Generation"
 ATTEMPT_HEADER = "X-WebhookGuard-Attempt"
 _OWN_HEADER_PREFIX = "x-webhookguard-"
 
@@ -58,12 +59,17 @@ class AttemptResult:
 
 
 def forwarded_headers(
-    stored: Iterable[Iterable[str]], event_id: uuid.UUID, attempt_number: int
+    stored: Iterable[Iterable[str]], event_id: uuid.UUID, generation: int, attempt_number: int
 ) -> Headers:
     """Every stored header, plus ours. A provider cannot set ours: receivers rely on them."""
     pairs = ((name, value) for name, value in stored)
     kept = tuple(pair for pair in pairs if not header_key(pair[0]).startswith(_OWN_HEADER_PREFIX))
-    return (*kept, (EVENT_ID_HEADER, str(event_id)), (ATTEMPT_HEADER, str(attempt_number)))
+    return (
+        *kept,
+        (EVENT_ID_HEADER, str(event_id)),
+        (GENERATION_HEADER, str(generation)),
+        (ATTEMPT_HEADER, str(attempt_number)),
+    )
 
 
 def is_own_delivery(stored: Iterable[Iterable[str]]) -> bool:

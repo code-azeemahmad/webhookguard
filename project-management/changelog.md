@@ -2,6 +2,14 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Replay (T034)
+### Added
+- `POST /api/v1/events/{id}/replay` delivers a `delivered` or `dead` event again, with all its attempts available anew. Earlier attempts are kept, and the replay is audited. ADR-031.
+- Destinations receive `X-WebhookGuard-Generation`: 1 for the original delivery, one more for each replay.
+
+### Security
+- Replays are not rate limited yet (T044); each customer's limit on deliveries in progress applies.
+
 ## 2026-12-26 — More attempts by default
 ### Changed
 - `DEFAULT_RETRY_LIMIT` is 12 instead of 8, so retries cover about 10 hours on average. Only new endpoints get it: existing ones keep the number they were created with. An `.env` file that sets the old value still overrides it.

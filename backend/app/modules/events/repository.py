@@ -1,12 +1,23 @@
 """Tenant-scoped access to captured events (ADR-017)."""
 
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy import inspect, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.tenancy import TenantMismatchError, TenantScopedRepository
-from app.modules.events.models import WebhookEvent
+from app.modules.events.models import EventStatus, WebhookEvent
+from app.modules.events.states import REPLAYABLE_STATUSES
+
+
+@dataclass(frozen=True)
+class DeliveryState:
+    """An event's delivery state, without the captured request (up to 1 MiB)."""
+
+    endpoint_id: uuid.UUID
+    status: EventStatus
+    generation: int
 
 
 class EventRepository(TenantScopedRepository[WebhookEvent]):
@@ -48,3 +59,32 @@ class EventRepository(TenantScopedRepository[WebhookEvent]):
             )
         )
         return result.scalar_one_or_none()
+
+    async def lock_state(self, event_id: uuid.UUID) -> DeliveryState | None:
+        """Lock the event until the transaction ends, as a worker's claim does."""
+        result = await self._session.execute(
+            select(WebhookEvent.endpoint_id, WebhookEvent.status, WebhookEvent.current_generation)
+            .where(self._owned(), WebhookEvent.id == event_id)
+            .with_for_update(key_share=True)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return DeliveryState(row.endpoint_id, EventStatus(row.status), row.current_generation)
+
+    async def start_generation(self, event_id: uuid.UUID, generation: int) -> None:
+        """Make a delivered or dead event pending again, with no attempts. Lock it first."""
+        started = await self._update_one(
+            event_id,
+            WebhookEvent.status.in_(REPLAYABLE_STATUSES),
+            WebhookEvent.current_generation == generation - 1,
+            values={
+                "status": EventStatus.PENDING,
+                "current_generation": generation,
+                "attempt_count": 0,
+                "delivered_at": None,
+                "last_error": None,
+            },
+        )
+        if not started:
+            raise RuntimeError("only a delivered or dead event can start its next generation")

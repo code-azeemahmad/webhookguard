@@ -129,7 +129,7 @@ class WebhookEvent(TenantOwned, Base):
     dedupe_key: Mapped[str | None] = mapped_column(Text, default=None)
     dedupe_outcome: Mapped[str] = mapped_column(String(DEDUPE_OUTCOME_MAX_LENGTH))
     status: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
-    # A replay (T034) starts a new generation; attempts are counted per generation.
+    # A replay (ADR-031) starts a new generation; attempts are counted per generation.
     current_generation: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     # Attempts claimed so far, including ones whose worker crashed (ADR-025).
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))

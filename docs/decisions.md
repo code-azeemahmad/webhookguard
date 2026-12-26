@@ -201,7 +201,7 @@
 ### ADR-019: Audit records
 **Decision (product owner confirmed the first three bullets, 2026-12-09):**
 - **Lifetime:** `audit_logs` is an ordinary tenant-owned table: rows cascade when their user is deleted. Revisit with account deletion and retention periods (NFR-10).
-- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins come with rate limiting (T044). Replay comes with T03x.
+- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins come with rate limiting (T044). Replay: `event.replayed` (ADR-031).
 - **Content:**
   - actor: `session` or `api_key`, with the key's ID and display prefix (never the key);
   - action, resource type and resource ID;
@@ -434,7 +434,7 @@
 **Decision (product owner confirmed the `cancelled` state and counting crashed claims, 2026-12-26):**
 - **States:** `pending`, `processing`, `retry_scheduled`, `delivered`, `dead`, `cancelled`. Allowed transitions are one table in `app/modules/events/states.py`. The last three are terminal within a generation.
 - **Deleted endpoint:** its undelivered events become `cancelled`, separate from `dead`, so dead-letter counts show real failures. This happens when a claim meets the event, not at deletion. A live attempt is not interrupted (ADR-018).
-- **Generation:** `webhook_events.current_generation` (from 1). Attempts are counted per generation; replay (T034) will start a new one.
+- **Generation:** `webhook_events.current_generation` (from 1). Attempts are counted per generation; a replay starts a new one (ADR-031).
 - **Crashed claims count:** `attempt_count` rises when the claim commits, before any work. An event that keeps killing its workers therefore ends up `dead` once it is claimed again after its last lease. The cost is that a crash before sending also uses an attempt.
 - **Claim** (`DeliveryClaimer`, `app/modules/delivery/claims.py`, ADR-017 category 3):
   - A message is only a hint. Tenant, endpoint and state come from PostgreSQL.
@@ -594,7 +594,7 @@
 - **The sweeper's 40 events a second are enough:** a worker process that needs 100 ms per delivery completes at most 10 a second, so the 2 default workers cannot keep up with 40. Raise its `BATCH_SIZE` when more than about 4 such processes run. A retry starts up to 5 s after it is due (the sweeper's poll interval).
 
 **Limits:**
-- Replay does not exist yet (T034), so a `dead` event cannot be sent again. An event blocked by a mistake in the egress policy is lost to delivery until then.
+- A `dead` event is sent again only by a manual replay (ADR-031). After a mistake in the egress policy, every blocked event has to be replayed.
 - An event that WebhookGuard sent itself (`loop_detected`, ADR-028) also uses all its attempts before it is `dead`. Nothing is sent, so this only delays the result.
 - All events of an endpoint that is down are retried separately. There is no circuit breaker.
 
@@ -602,8 +602,30 @@
 
 **Reason:** FR-13, ADR-005, ADR-027, ADR-028.
 
+### ADR-031: Replay
+**Decision (product owner approved the design, 2026-12-26):** `POST /api/v1/events/{id}/replay` delivers a finished event again as its next generation (ADR-007). It accepts a session or an API key.
+- **Which events:** `delivered` and `dead`. Any unfinished event gets `409 EVENT_IN_PROGRESS`, so a double click cannot send twice while the first replay runs. An event of a deleted endpoint gets `409 ENDPOINT_DELETED`; `cancelled` events are always in this group. Unknown and foreign events get the same `404`.
+- **One transaction:** lock the event row as a worker's claim does, start the next generation (`pending`, no attempts, `delivered_at` and `last_error` cleared), replace the event's outbox records with one new record, and write the audit record `event.replayed` (generation and previous status).
+- **History:** `delivery_attempts` is not touched. The new generation's attempts are numbered from 1, and it gets all of `max_attempts` again.
+- **Outbox:** the event's old records are deleted, because the sweeper waits longer with every message sent for an event (ADR-027). They hold no history. If the dispatcher holds one of them, it finds its claim lost, which it already handles.
+- **What is sent:** the captured request, to the endpoint's *current* URL with its current settings. The retry schedule (ADR-030) and the limit per customer (ADR-029) apply. A paused endpoint holds the replay until it is resumed.
+- **Receivers:** the event ID stays the same. The new header `X-WebhookGuard-Generation` (from 1) tells a replay from a retry; like all our headers, a provider cannot set it. A receiver that ignores known event IDs also ignores replays.
+- **No schema change** and no new database rights.
+
+**Limits:**
+- Replays are not rate limited (T044). One customer can send the same event again and again without sending us its body, but only one delivery at a time (ADR-029). Every replay adds an audit record and at least one attempt. T044 must cover this before untrusted users get access.
+- Someone with a stolen API key who knows an event's ID can change the endpoint's destination and replay the event to receive its payload. Both steps are audited. No API lists event IDs yet; decide on this again when one does (FR-15).
+- Cancelling an event (`POST /events/{id}/cancel`) is still undefined.
+
+**Rejected:**
+- a separate replay table, or a copy of the event: `current_generation` already separates the histories (ADR-025);
+- counting only the current generation's outbox records: it needs a generation column on `outbox`;
+- a new event ID for each replay: receivers could not connect it to the original.
+
+**Reason:** FR-15, FR-16, ADR-007, ADR-025, ADR-027.
+
 ## Decisions requiring confirmation
-- Replay data model and cancellation semantics.
+- Cancellation semantics.
 - Payload encryption and retention defaults.
 - Numeric SLOs, quotas, rate limits, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.
