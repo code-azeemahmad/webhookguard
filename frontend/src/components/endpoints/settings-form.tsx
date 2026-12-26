@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 
 import { ErrorAlert } from "@/components/ui/alert";
@@ -40,25 +40,41 @@ type Props = {
 
 export function SettingsFields({ endpoint, submitLabel, save, error }: Props) {
   const isNew = !endpoint;
-  const { register, handleSubmit, formState, control, reset, setError } = useForm<SettingsForm>({
+  const form = useForm<SettingsForm>({
     resolver: zodResolver(settingsSchema(isNew)),
     defaultValues: endpoint ? toForm(endpoint) : EMPTY,
   });
+  const { register, handleSubmit, formState, control, reset, setError } = form;
   const [saved, setSaved] = useState(false);
-  const { errors, isSubmitting, isDirty, dirtyFields } = formState;
+  const { errors, isSubmitting, isDirty, dirtyFields, defaultValues } = formState;
   const strategy = useWatch({ control, name: "dedupe_strategy" });
   const refusedFields = [...validationMessages(error, FIELDS).keys()];
   const shownAtFields = refusedFields.length > 0 && !refusedFields.includes("");
 
-  const submit = handleSubmit(async (form) => {
-    const settings = toSettings(form);
+  /** Takes over the API's values, except in fields that no longer hold what they did in `before`. */
+  const takeOver = (current: Endpoint, before: Partial<SettingsForm>) => {
+    const typed = form.getValues();
+    reset(toForm(current), { keepErrors: true });
+    for (const name of Object.keys(typed) as (keyof SettingsForm)[]) {
+      if (typed[name] !== before[name]) form.setValue(name, typed[name], { shouldDirty: true });
+    }
+  };
+  // The endpoint was changed elsewhere, or loaded again.
+  const onEndpoint = useEffectEvent((current: Endpoint) => takeOver(current, defaultValues ?? {}));
+  useEffect(() => {
+    if (endpoint) onEndpoint(endpoint);
+  }, [endpoint]);
+
+  const submit = handleSubmit(async (values) => {
+    const settings = toSettings(values);
+    const sent = form.getValues();
     setSaved(false);
     try {
       const answer = await save(
         (isNew ? settings : changesOnly(settings, dirtyFields)) as EndpointSettings,
       );
       if (isNew) return;
-      reset(toForm(answer));
+      takeOver(answer, sent);
       setSaved(true);
     } catch (refusal) {
       for (const [field, message] of validationMessages(refusal, FIELDS)) {

@@ -8,6 +8,7 @@ import { ErrorAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Confirm } from "@/components/ui/confirm";
 import { Section } from "@/components/ui/section";
+import { ApiError } from "@/lib/api";
 import {
   type Endpoint,
   useDeleteEndpoint,
@@ -24,6 +25,8 @@ import { VerificationSection } from "./verification-section";
 
 export function EndpointDetail({ id }: { id: string }) {
   const endpoint = useEndpoint(id);
+  // Deleted: do not offer to change what is still in the cache.
+  const gone = endpoint.error instanceof ApiError && endpoint.error.code === "ENDPOINT_NOT_FOUND";
   return (
     <>
       <p className="mb-4 text-sm">
@@ -33,7 +36,7 @@ export function EndpointDetail({ id }: { id: string }) {
       </p>
       <ErrorAlert error={endpoint.error} onRetry={() => void endpoint.refetch()} />
       {endpoint.isPending && <p role="status">Loading endpoint…</p>}
-      {endpoint.data && <Detail endpoint={endpoint.data} />}
+      {endpoint.data && !gone && <Detail endpoint={endpoint.data} />}
     </>
   );
 }

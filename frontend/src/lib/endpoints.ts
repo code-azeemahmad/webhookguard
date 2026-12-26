@@ -58,7 +58,8 @@ function remember(client: QueryClient, endpoint: Endpoint | IssuedEndpoint): voi
   delete kept.capture_token;
   delete kept.capture_url;
   client.setQueryData(one(endpoint.id), kept);
-  void client.invalidateQueries({ queryKey: ALL, exact: true });
+  // The entry just set, too: an older answer may still be on its way and would replace it.
+  void client.invalidateQueries({ queryKey: ALL });
 }
 
 export function useEndpoints() {
@@ -111,7 +112,9 @@ export function useDeleteEndpoint(id: string) {
   return useMutation({
     mutationFn: () => request<null>("DELETE", path(id)),
     // The endpoint's own entry stays until its page is left, or that page would ask for it again.
-    onSuccess: () => client.invalidateQueries({ queryKey: ALL, exact: true }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ALL, exact: true });
+    },
   });
 }
 
@@ -121,7 +124,10 @@ function useSecretChange<Input, Output>(change: (input: Input) => Promise<Output
   return useMutation({
     mutationFn: change,
     gcTime: 0,
-    onSuccess: () => client.invalidateQueries({ queryKey: ALL }),
+    // Not returned: the caller would get the new secret only once the refresh is done.
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ALL });
+    },
   });
 }
 

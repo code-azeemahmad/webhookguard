@@ -53,6 +53,7 @@ export function SigningSection({ endpoint }: { endpoint: Endpoint }) {
       )}
       {secret && (
         <ShownOnce
+          key={secret}
           label="Signing secret"
           value={secret}
           hint="Store it on your server. Copy it now: it is not shown again."
@@ -79,12 +80,23 @@ export function SigningSection({ endpoint }: { endpoint: Endpoint }) {
           onConfirm={issue}
           onCancel={close}
         >
-          <p>
-            For 24 hours, deliveries are signed with both secrets, so you can change your server
-            without a gap.
-          </p>
+          {old_secret_expires_at ? (
+            <p>
+              The secret was replaced recently, and the one before it still signs until{" "}
+              <Time value={old_secret_expires_at} />. Wait until then, or end all older secrets now.
+            </p>
+          ) : (
+            <p>
+              For 24 hours, deliveries are signed with both secrets, so you can change your server
+              without a gap.
+            </p>
+          )}
           <Checkbox
-            label="The old secret has leaked: stop using it now"
+            label={
+              old_secret_expires_at
+                ? "Stop using all older secrets now"
+                : "The old secret has leaked: stop using it now"
+            }
             checked={expireOldNow}
             onChange={(event) => setExpireOldNow(event.target.checked)}
           />

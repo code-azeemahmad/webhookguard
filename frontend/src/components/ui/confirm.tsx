@@ -41,6 +41,12 @@ export function Confirm(props: Props) {
         event.preventDefault();
         if (!pending) onCancel();
       }}
+      // Browsers close a dialog on a second Escape, whatever we say to the first.
+      onClose={() => {
+        if (dialog.current?.open) return;
+        if (pending) dialog.current?.showModal();
+        else onCancel();
+      }}
       className="m-auto w-full max-w-md rounded border border-line bg-paper p-6 text-ink backdrop:bg-ink/50"
     >
       <h2 id={titleId} className="text-lg font-semibold">
