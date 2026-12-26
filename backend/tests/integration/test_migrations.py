@@ -399,11 +399,77 @@ def test_worker_role_can_claim_but_not_read_payloads_or_secrets(
         admin.dispose()
 
 
-def test_migrations_reject_invalid_worker_role_name(
-    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str, tmp_path: Path
+) -> None:
+    import uuid
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.orm import sessionmaker
+
+    from app.common.config import AppEnv, Settings
+    from app.db.engine import create_sync_db_engine
+    from app.workers.sweeper import Sweeper
+    from tests.integration.seeding import seed_captures
+
+    role, password = f"wg_sweep_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_SWEEPER_ROLE", role)
+    admin = create_migration_engine(scratch_database_url)
+    with admin.begin() as conn:  # mirrors 01-roles.sh: login, no default privileges
+        conn.execute(text(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
+    role_url = make_url(scratch_database_url).set(username=role, password=password)
+    engine = create_sync_db_engine(
+        Settings(app_env=AppEnv.TEST, database_url=role_url.render_as_string(False))
+    )
+    try:
+        command.upgrade(config, "0005")  # a no-op grant before the tables exist
+        command.upgrade(config, "head")
+        with admin.begin() as conn:
+            conn.execute(text(f'GRANT DELETE ON outbox TO "{role}"'))
+        command.upgrade(config, "head")  # removes the extra grant
+        seed_captures(scratch_database_url, 1)
+        with admin.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE outbox SET created_at = now() - interval '1 hour',"
+                    " published_at = now() - interval '1 hour'"
+                )
+            )
+
+        sessions = sessionmaker(engine, expire_on_commit=False)
+        assert Sweeper(sessions, heartbeat_path=tmp_path / "beat").sweep_once() == 1
+
+        denied = [
+            "SELECT body FROM webhook_events",
+            "SELECT headers FROM webhook_events",
+            "UPDATE webhook_events SET status = 'pending'",
+            "SELECT destination_url FROM webhook_endpoints",
+            "UPDATE webhook_endpoints SET paused_at = NULL",
+            "SELECT email FROM users",
+            "SELECT last_publish_error FROM outbox",
+            "UPDATE outbox SET published_at = NULL",
+            "DELETE FROM outbox",
+            "TRUNCATE outbox",
+        ]
+        for statement in denied:
+            with engine.connect() as conn:
+                with pytest.raises(ProgrammingError, match="permission denied"):
+                    conn.execute(text(statement))
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP OWNED BY "{role}"'))
+            conn.execute(text(f'DROP ROLE "{role}"'))
+        admin.dispose()
+
+
+@pytest.mark.parametrize("setting", ["MIGRATION_WORKER_ROLE", "MIGRATION_SWEEPER_ROLE"])
+def test_migrations_reject_invalid_system_role_names(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str, setting: str
 ) -> None:
     config = _config(monkeypatch, scratch_database_url)
-    monkeypatch.setenv("MIGRATION_WORKER_ROLE", 'x"; DROP TABLE outbox; --')
+    monkeypatch.setenv(setting, 'x"; DROP TABLE outbox; --')
 
-    with pytest.raises(ValueError, match="MIGRATION_WORKER_ROLE"):
+    with pytest.raises(ValueError, match=setting):
         command.upgrade(config, "head")

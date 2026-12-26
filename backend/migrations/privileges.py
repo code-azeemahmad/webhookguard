@@ -6,9 +6,11 @@ creates, including ``alembic_version``. The app must never rewrite migration sta
 The dispatcher role gets no default privileges: only the outbox columns its claims read and
 write (ADR-024), so the process cannot read event bodies or any other tenant data. The worker
 role works the same way: it gets the event state and endpoint settings its claims use (ADR-025).
+So does the sweeper role, which can only read state and add outbox records (ADR-027).
 """
 
 import re
+from collections.abc import Iterable
 
 from sqlalchemy import Connection, text
 
@@ -48,6 +50,21 @@ WORKER_EVENT_UPDATE = (
 WORKER_EVENT_SELECT = ("id", "user_id", "endpoint_id", "current_generation", *WORKER_EVENT_UPDATE)
 WORKER_ENDPOINT_SELECT = ("id", "user_id", "max_attempts", "paused_at", "deleted_at")
 WORKER_USER_SELECT = ("id", "is_active")  # deactivated accounts' events are held (ADR-026)
+# What StalledEventRequeuer reads, and the outbox record it adds. It can change no row.
+SWEEPER_SELECT = {
+    "webhook_events": (
+        "id",
+        "user_id",
+        "endpoint_id",
+        "status",
+        "next_attempt_at",
+        "lease_expires_at",
+    ),
+    "webhook_endpoints": ("id", "user_id", "paused_at", "deleted_at"),
+    "users": ("id", "is_active"),
+    "outbox": ("event_id", "published_at"),
+}
+SWEEPER_OUTBOX_INSERT = ("id", "user_id", "event_id", "created_at", "available_at")
 
 
 def _quoted_role(connection: Connection, role: str, setting: str) -> str:
@@ -89,6 +106,13 @@ def _grant(
     connection.execute(text(f"GRANT {privilege} ({', '.join(columns)}) ON {table} TO {role}"))
 
 
+def _revoke_all(connection: Connection, role: str, tables: Iterable[str]) -> None:
+    """A table-level REVOKE also removes column grants, so access cannot accumulate."""
+    for table in tables:
+        if _has_column(connection, table, "id"):
+            connection.execute(text(f"REVOKE ALL ON {table} FROM {role}"))
+
+
 def grant_dispatcher_role(connection: Connection, role: str) -> None:
     """Column-level outbox access for the dispatcher. Idempotent; a no-op before 0008."""
     quoted = _quoted_role(connection, role, "MIGRATION_DISPATCHER_ROLE")
@@ -102,16 +126,24 @@ def grant_dispatcher_role(connection: Connection, role: str) -> None:
 def grant_worker_role(connection: Connection, role: str) -> None:
     """Column-level access for delivery claims, and nothing else on those tables.
 
-    Replaces earlier grants (a table-level REVOKE also removes column grants), so access
-    cannot accumulate across versions; before 0009 the role is left with none.
+    Replaces earlier grants; before 0009 the role is left with none.
     """
     quoted = _quoted_role(connection, role, "MIGRATION_WORKER_ROLE")
-    for table in ("webhook_events", "webhook_endpoints", "users"):
-        if _has_column(connection, table, "id"):
-            connection.execute(text(f"REVOKE ALL ON {table} FROM {quoted}"))
+    _revoke_all(connection, quoted, ("webhook_events", "webhook_endpoints", "users"))
     if not _has_column(connection, "webhook_events", "claim_token"):
         return
     _grant(connection, quoted, "SELECT", "webhook_events", WORKER_EVENT_SELECT)
     _grant(connection, quoted, "UPDATE", "webhook_events", WORKER_EVENT_UPDATE)
     _grant(connection, quoted, "SELECT", "webhook_endpoints", WORKER_ENDPOINT_SELECT)
     _grant(connection, quoted, "SELECT", "users", WORKER_USER_SELECT)
+
+
+def grant_sweeper_role(connection: Connection, role: str) -> None:
+    """Column-level access for the sweeper. Replaces earlier grants; none before 0009."""
+    quoted = _quoted_role(connection, role, "MIGRATION_SWEEPER_ROLE")
+    _revoke_all(connection, quoted, SWEEPER_SELECT)
+    if not _has_column(connection, "webhook_events", "claim_token"):
+        return
+    for table, columns in SWEEPER_SELECT.items():
+        _grant(connection, quoted, "SELECT", table, columns)
+    _grant(connection, quoted, "INSERT", "outbox", SWEEPER_OUTBOX_INSERT)

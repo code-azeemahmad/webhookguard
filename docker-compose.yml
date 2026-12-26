@@ -5,7 +5,7 @@
 #   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
 #   delivery: internal; worker -> egress proxy only.
 #   egress  : the egress proxy's route to the internet; nothing else joins it.
-# The API, worker and dispatcher have no internet egress of their own. The worker reaches
+# The API, worker, dispatcher and sweeper have no internet egress of their own. The worker reaches
 # destinations only through the egress proxy, which refuses non-public addresses (ADR-026).
 # Usage: cp .env.example .env && docker compose up --build --wait
 # Third-party images are pinned by digest; Dependabot (docker-compose ecosystem) updates them.
@@ -56,6 +56,8 @@ services:
       WG_DISPATCHER_DB_PASSWORD: ${WG_DISPATCHER_DB_PASSWORD:?}
       WG_WORKER_DB_USER: ${WG_WORKER_DB_USER:?}
       WG_WORKER_DB_PASSWORD: ${WG_WORKER_DB_PASSWORD:?}
+      WG_SWEEPER_DB_USER: ${WG_SWEEPER_DB_USER:?}
+      WG_SWEEPER_DB_PASSWORD: ${WG_SWEEPER_DB_PASSWORD:?}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -106,6 +108,7 @@ services:
       MIGRATION_APP_ROLE: ${WG_APP_DB_USER:?}
       MIGRATION_DISPATCHER_ROLE: ${WG_DISPATCHER_DB_USER:?}
       MIGRATION_WORKER_ROLE: ${WG_WORKER_DB_USER:?}
+      MIGRATION_SWEEPER_ROLE: ${WG_SWEEPER_DB_USER:?}
       MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-5s}
     depends_on:
       postgres:
@@ -206,6 +209,29 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    networks: [backend]
+    restart: unless-stopped
+
+  # Sweeper (ADR-027): queues stalled events again by adding outbox records. PostgreSQL only:
+  # it is given no Redis credentials.
+  sweeper:
+    <<: *app-hardening
+    image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
+    command: ["python", "-m", "app.workers.sweeper"]
+    environment:
+      <<: *backend-env
+      # Its own database role: reads delivery state, adds outbox records, changes nothing.
+      DATABASE_URL: postgresql://${WG_SWEEPER_DB_USER:?}:${WG_SWEEPER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+    healthcheck:
+      # Max age = sweeper.HEARTBEAT_MAX_AGE.
+      test: ["CMD", "python", "-m", "app.workers.heartbeat", "--path", "/tmp/sweeper-heartbeat", "--max-age", "60"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     networks: [backend]
     restart: unless-stopped
 

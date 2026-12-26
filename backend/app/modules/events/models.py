@@ -94,6 +94,18 @@ class WebhookEvent(TenantOwned, Base):
         ),
         Index("ix_webhook_events_user_id_received_at", "user_id", "received_at"),
         Index("ix_webhook_events_endpoint_id_received_at", "endpoint_id", "received_at"),
+        # Undelivered events only, for the sweeper (ADR-027).
+        Index("ix_webhook_events_pending", "endpoint_id", postgresql_where="status = 'pending'"),
+        Index(
+            "ix_webhook_events_next_attempt_at",
+            "next_attempt_at",
+            postgresql_where="status = 'retry_scheduled'",
+        ),
+        Index(
+            "ix_webhook_events_lease_expires_at",
+            "lease_expires_at",
+            postgresql_where="status = 'processing'",
+        ),
     )
 
     # id and user_id (tenant owner) come from TenantOwned.

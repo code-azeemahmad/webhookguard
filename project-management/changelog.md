@@ -2,6 +2,19 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Sweeper recovery (T035)
+### Added
+- `sweeper` process and Compose service: queues events again after a lost message, a crashed worker, a due retry, or the end of a pause or deactivation. ADR-027.
+- Migration `0010`: three partial indexes on `webhook_events`.
+- New env vars: `WG_SWEEPER_DB_USER` / `WG_SWEEPER_DB_PASSWORD`, and `MIGRATION_SWEEPER_ROLE` (set for the migrate job).
+
+### Security
+- The sweeper has its own PostgreSQL role: it reads state, adds outbox records and changes nothing. It has no Redis access.
+- The tenant code guard now checks every argument of a query, not only the first.
+
+### Operations
+- On an existing volume, create the sweeper role by hand before running `migrate` (see `docs/deployment.md`).
+
 ## 2026-12-26 — Outbound transport and egress proxy (T031)
 ### Added
 - `OutboundTransport`: HTTPS requests through an egress proxy, with one deadline, bounded responses and no redirects. Not used by the worker until T032. ADR-026.

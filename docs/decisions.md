@@ -489,6 +489,35 @@
 
 **Reason:** ADR-008, ADR-010, ADR-013, ADR-018, NFR-04, docs/security.md, and the T031 security and code reviews.
 
+## ADR-027: Sweeper: recovery through the outbox
+**Date:** 2026-12-26
+**Status:** Accepted. The product owner approved the three partial indexes (migration `0010`).
+**Context:** A queue message can be lost (Redis keeps nothing across a restart) or used up without a delivery: its worker crashed, its endpoint was paused, or its account was inactive. Retries (T033) also need something to queue them when they become due.
+
+**Decision:**
+- **A separate process** (`python -m app.workers.sweeper`) looks for stalled events every 5 s and adds an outbox record for up to 200 of them. The dispatcher sends it, and the worker decides through `DeliveryClaimer`. The sweeper never changes an event and never uses Redis, so there is still one path into `processing` (ADR-006), and a needless message is harmless.
+- **Stalled** means all of the following:
+  - the event is `pending`, `retry_scheduled` and due, or `processing` with an expired lease;
+  - it is not held by a paused endpoint or an inactive account. Events of deleted endpoints are included, so that the claim cancels them;
+  - no message is on its way: no unpublished outbox record, and none published recently since the event became due.
+- **Resend interval:** 5 minutes, doubling with each message sent since the event became due, up to 1 hour. A fixed interval would keep adding duplicates to a queue that is only slow, until Redis (64 MB) was full and publishing stopped for everyone.
+- **Tenants take turns** in each batch, and a tenant's due retries and expired leases go before its pending events. One tenant's backlog therefore cannot hold up the others.
+- **Pending events are looked up per claimable endpoint,** so a paused endpoint's backlog is not read at all. With 50,000 held and 120,000 delivered events, a sweep that queues 200 takes about 50 ms on a development machine.
+- **Parallel sweepers** are safe: a transaction-level advisory lock lets one work at a time.
+- **Own database role** (`WG_SWEEPER_DB_USER`): reads state columns only and inserts outbox records. It cannot update or delete anything, or read payloads, headers or destinations.
+- **No lease renewal.** The lease (180 s) is longer than the task's hard time limit (120 s), so a live worker cannot outlast its lease. Reconsider if the limit ever has to grow.
+
+**Accepted limits:**
+- At most 40 events a second are queued again, over all tenants. T033 must check that this is enough for its retries.
+- Until T032 the worker releases every event, so each pending event is sent again at growing intervals, up to once an hour.
+- After a pause or deactivation ends, an event waits out the rest of its current interval, at most 1 hour and usually 5 minutes or less.
+- Purging outbox records (T065) shortens the interval again. That is harmless.
+- `outbox` rows accumulate until T065.
+- Due retries of paused endpoints are still read on each sweep.
+- The sweeper's role may set `created_at` and `available_at` on the records it inserts. Someone holding its password could insert records that jump the queue, or that lie in the future and stop an event from being recovered. They could not read payloads or cause an early or duplicate claim. Database defaults for both columns would close this, but need a schema change.
+
+**Reason:** ADR-002, ADR-006, ADR-023, ADR-024, ADR-025, ADR-026, FR-18, and the T035 security and code reviews.
+
 ## Decisions requiring confirmation
 - Replay data model and cancellation semantics.
 - Payload encryption and retention defaults.

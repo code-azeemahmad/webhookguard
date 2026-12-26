@@ -13,12 +13,18 @@ from app.common.logging import configure_logging
 from app.db.base import Base
 from app.db.engine import create_migration_engine
 from migrations.locking import acquire_migration_lock
-from migrations.privileges import grant_dispatcher_role, grant_worker_role, restrict_app_role
+from migrations.privileges import (
+    grant_dispatcher_role,
+    grant_sweeper_role,
+    grant_worker_role,
+    restrict_app_role,
+)
 
 MIGRATION_URL_ENVS = ("MIGRATION_DATABASE_URL", "DATABASE_URL")
 APP_ROLE_ENV = "MIGRATION_APP_ROLE"
 DISPATCHER_ROLE_ENV = "MIGRATION_DISPATCHER_ROLE"
 WORKER_ROLE_ENV = "MIGRATION_WORKER_ROLE"
+SWEEPER_ROLE_ENV = "MIGRATION_SWEEPER_ROLE"
 
 config = context.config
 target_metadata = Base.metadata
@@ -71,6 +77,9 @@ def run_migrations_online() -> None:
                 worker_role = os.environ.get(WORKER_ROLE_ENV, "").strip()
                 if worker_role:
                     grant_worker_role(connection, worker_role)
+                sweeper_role = os.environ.get(SWEEPER_ROLE_ENV, "").strip()
+                if sweeper_role:
+                    grant_sweeper_role(connection, sweeper_role)
     finally:
         engine.dispose()
 

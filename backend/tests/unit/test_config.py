@@ -3,7 +3,13 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from app.common.config import AppEnv, DispatcherSettings, Settings, WorkerSettings
+from app.common.config import (
+    AppEnv,
+    DispatcherSettings,
+    Settings,
+    SweeperSettings,
+    WorkerSettings,
+)
 
 STRONG_SECRET = "x" * 48
 PRODUCTION_REQUIRED: dict[str, Any] = {
@@ -261,6 +267,14 @@ def test_worker_and_dispatcher_run_deployed_without_the_secret_key() -> None:
     )
 
     assert worker.secret_key is None and dispatcher.secret_key is None
+
+
+def test_deployed_sweeper_needs_only_the_database() -> None:
+    url: dict[str, Any] = {"public_base_url": "https://wg.example.com"}
+    SweeperSettings(app_env=AppEnv.PRODUCTION, database_url="postgresql://u:p@db/wg", **url)
+
+    with pytest.raises(ValidationError, match="DATABASE_URL"):
+        SweeperSettings(app_env=AppEnv.PRODUCTION, **url)
 
 
 @pytest.mark.parametrize("missing", ["database_url", "redis_url", "egress_proxy_url"])

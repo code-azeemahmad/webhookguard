@@ -33,6 +33,10 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
         frozenset({"WebhookEvent", "WebhookEndpoint"}),
         "worker (system process): claims one event by lease (ADR-025)",
     ),
+    ("app/modules/delivery/recovery.py", "StalledEventRequeuer"): (
+        frozenset({"WebhookEvent", "WebhookEndpoint", "OutboxRecord"}),
+        "sweeper (system process): queues stalled events again (ADR-027)",
+    ),
 }
 # Modules allowed to construct TenantContext from an id.
 TENANT_CONTEXT_FACTORIES = {
@@ -60,14 +64,10 @@ def _call_name(call: ast.Call) -> str | None:
     return None
 
 
-def _first_arg_name(call: ast.Call) -> str | None:
-    """``Model`` or the model of ``Model.column`` (e.g. ``select(Model.id, ...)``)."""
-    if not call.args:
-        return None
-    arg = call.args[0]
-    if isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name):
-        arg = arg.value
-    return arg.id if isinstance(arg, ast.Name) else None
+def _named_in_args(call: ast.Call) -> list[str]:
+    """Every name in the arguments, also inside ``Model.column`` or ``func.count(Model.id)``."""
+    nodes = (node for arg in call.args for node in ast.walk(arg))
+    return list(dict.fromkeys(node.id for node in nodes if isinstance(node, ast.Name)))
 
 
 class _Scanner(ast.NodeVisitor):
@@ -99,15 +99,15 @@ class _Scanner(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         name = _call_name(node)
-        target = _first_arg_name(node)
+        targets = [n for n in _named_in_args(node) if n in self.tenant_models]
         where = f"{self.path}:{node.lineno}"
         if name == "TenantContext" and self.path not in TENANT_CONTEXT_FACTORIES:
             self.violations.append(f"{where}: TenantContext built outside principal.py")
-        direct = (
-            name in STATEMENT_FUNCS or name in SESSION_METHODS
-        ) and target in self.tenant_models
-        if (direct or name == "merge") and not self._allowed(target):
-            self.violations.append(f"{where}: unscoped {name}({target or '...'})")
+        if name in STATEMENT_FUNCS or name in SESSION_METHODS:
+            unknown: list[str | None] = [None] if name == "merge" else []
+            for target in targets or unknown:
+                if not self._allowed(target):
+                    self.violations.append(f"{where}: unscoped {name}({target or '...'})")
         self.generic_visit(node)
 
 
@@ -133,11 +133,13 @@ class EndpointService:
         await session.execute(select(ApiKey).where(ApiKey.id == key_id))
         await session.get(ApiKey, key_id)
         await session.execute(delete(ApiKey))
+        await session.execute(select(func.now(), WebhookEvent.body))
+        await session.execute(select(func.count(ApiKey.id)))
         return TenantContext(key_id)
 """
     violations = _scan(source, "app/modules/x/service.py")
 
-    assert len(violations) == 4
+    assert len(violations) == 6
 
 
 def test_guard_allows_scoped_repositories_and_named_lookups() -> None:

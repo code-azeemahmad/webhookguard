@@ -16,7 +16,6 @@ process itself backs off over consecutive failed passes, because the broker is p
 
 import logging
 import random
-import signal
 import threading
 import time
 import uuid
@@ -25,7 +24,6 @@ from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -39,6 +37,7 @@ from app.workers.celery_app import (
     install_worker_logging,
 )
 from app.workers.heartbeat import touch
+from app.workers.process import db_error_wait, stop_on_signals
 from app.workers.publisher import enqueue_delivery
 
 logger = logging.getLogger(__name__)
@@ -57,8 +56,6 @@ POLL_INTERVAL_SECONDS = 1.0
 FIRST_BACKOFF = timedelta(seconds=1)
 MAX_BACKOFF = timedelta(seconds=60)
 BACKOFF_JITTER = 0.2  # +/- 20 %
-MAX_DB_ERROR_WAIT_SECONDS = 30.0
-_MAX_WAIT_EXPONENT = 16  # bounds 2.0 ** n: it overflows after ~1,000 consecutive errors
 HEARTBEAT_PATH = Path("/tmp/dispatcher-heartbeat")  # noqa: S108  # private tmpfs in the container
 # Longest gap between heartbeats while healthy: a full publish backoff followed by the slowest
 # publish (the heartbeat is touched after every settled record and every pass). The Compose
@@ -77,11 +74,6 @@ def publish_backoff(attempts: int, rng: Callable[[], float] = random.random) -> 
     jitter = 1 - BACKOFF_JITTER + 2 * BACKOFF_JITTER * rng()
     jittered: timedelta = base * jitter
     return min(MAX_BACKOFF, jittered)
-
-
-def db_error_wait(errors: int) -> float:
-    """Seconds to wait after ``errors`` consecutive database errors: 1 s doubling to 30 s."""
-    return min(MAX_DB_ERROR_WAIT_SECONDS, 2.0 ** min(errors - 1, _MAX_WAIT_EXPONENT))
 
 
 @dataclass(frozen=True)
@@ -239,19 +231,10 @@ def main() -> None:
     install_worker_logging(settings)
     engine = create_sync_db_engine(settings)
     celery_app = create_celery_app(settings)
-    stop = threading.Event()
-
-    def request_stop(*_: Any) -> None:
-        # Event.set() takes a lock that the interrupted main thread may hold inside
-        # stop.wait(); setting it from another thread cannot deadlock the handler.
-        threading.Thread(target=stop.set, daemon=True).start()
-
-    signal.signal(signal.SIGTERM, request_stop)
-    signal.signal(signal.SIGINT, request_stop)
     dispatcher = OutboxDispatcher(
         sessionmaker(engine, expire_on_commit=False),
         partial(enqueue_delivery, celery_app),
-        stop=stop,
+        stop=stop_on_signals(),
     )
     logger.info("outbox_dispatcher_started")
     try:
