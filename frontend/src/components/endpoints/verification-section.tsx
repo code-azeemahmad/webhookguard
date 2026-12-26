@@ -33,6 +33,7 @@ export function VerificationSection({ endpoint }: { endpoint: Endpoint }) {
   const { verification } = endpoint;
   const stop = useStopVerification(endpoint.id);
   const [editing, setEditing] = useState(false);
+  const [edited, setEdited] = useState(false);
   const [stopping, setStopping] = useState(false);
   const closeStop = () => {
     setStopping(false);
@@ -46,11 +47,14 @@ export function VerificationSection({ endpoint }: { endpoint: Endpoint }) {
         <SecretForm
           endpointId={endpoint.id}
           verification={verification}
-          onClose={() => setEditing(false)}
+          onClose={() => {
+            setEditing(false);
+            setEdited(true);
+          }}
         />
       ) : (
         <div className="flex flex-wrap gap-3">
-          <Button variant="secondary" onClick={() => setEditing(true)}>
+          <Button variant="secondary" autoFocus={edited} onClick={() => setEditing(true)}>
             {verification.enabled ? "Change provider or secret" : "Check signatures"}
           </Button>
           {verification.enabled && (
@@ -101,8 +105,10 @@ function Current({ verification }: { verification: Verification }) {
       )}
       {last_rejected_at && last_rejection_reason && (
         <p className="rounded border border-waiting bg-waiting-wash px-4 py-3 text-sm">
-          A request was refused at <Time value={last_rejected_at} />: {REASONS[last_rejection_reason]}
-          . If this keeps happening, the secret entered here is probably not the provider&apos;s.
+          A request was refused at <Time value={last_rejected_at} />:{" "}
+          {REASONS[last_rejection_reason]}.
+          {last_rejection_reason === "invalid" &&
+            " If this keeps happening, the secret entered here is probably not the provider's."}
         </p>
       )}
     </>
@@ -116,7 +122,8 @@ function SecretForm({ endpointId, verification, onClose }: SecretFormProps) {
   const [provider, setProvider] = useState<Provider>(verification.provider ?? "stripe");
   const [secret, setSecret] = useState("");
   const [expireOldNow, setExpireOldNow] = useState(false);
-  const replacing = verification.enabled && provider === verification.provider;
+  const current = verification.enabled ? verification.provider : null;
+  const replacing = provider === current;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -132,6 +139,7 @@ function SecretForm({ endpointId, verification, onClose }: SecretFormProps) {
       <Select
         label="Provider"
         options={PROVIDER_NAMES}
+        autoFocus
         value={provider}
         onChange={(event) => setProvider(event.target.value as Provider)}
       />
@@ -143,6 +151,11 @@ function SecretForm({ endpointId, verification, onClose }: SecretFormProps) {
         value={secret}
         onChange={(event) => setSecret(event.target.value)}
       />
+      {current && !replacing && (
+        <p className="text-sm">
+          Requests signed by {PROVIDER_NAMES[current]} are refused as soon as you save.
+        </p>
+      )}
       {replacing && (
         <Checkbox
           label="The old secret has leaked: stop accepting it now, not after 24 hours"

@@ -18,6 +18,7 @@ export function NewEndpoint() {
       <div className="max-w-2xl space-y-6">
         <h1 className="text-2xl font-semibold">Endpoint created</h1>
         <ShownOnce
+          key={issued.url}
           label="Capture address"
           value={issued.url}
           hint="Enter this address at the sender. Copy it now: it is not shown again. Anyone who has it can send events to you, so treat it like a password."

@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -47,7 +47,7 @@ function show(page: React.ReactElement) {
       client.getQueryCache().getAll().map((query) => query.state),
       client.getMutationCache().getAll().map((mutation) => mutation.state),
     ]);
-  return { cached };
+  return { cached, client };
 }
 const click = (name: string) => userEvent.click(screen.getByRole("button", { name }));
 const confirm = (name: string) =>
@@ -166,7 +166,7 @@ test("saves only what was changed", async () => {
   await click("Save changes");
 
   expect(await screen.findByText("Saved.")).toBeVisible();
-  expect(calls.at(-1)).toEqual({ request: "PATCH /endpoints/e1", body: { max_attempts: 7 } });
+  expect(calls[1]).toEqual({ request: "PATCH /endpoints/e1", body: { max_attempts: 7 } });
 });
 
 test("sends both dedupe settings together", async () => {
@@ -180,22 +180,24 @@ test("sends both dedupe settings together", async () => {
   await click("Save changes");
 
   await screen.findByText("Saved.");
-  expect(calls.at(-1)?.body).toEqual(saved);
+  expect(calls[1].body).toEqual(saved);
 });
 
 test("asks before pausing, not before resuming", async () => {
   const paused = { ...ENDPOINT, status: "paused", paused_at: ENDPOINT.created_at } as const;
-  const { calls } = await showDetail(ENDPOINT, {
+  const { calls, handlers } = await showDetail(ENDPOINT, {
     "POST /endpoints/e1/pause": ok(paused),
     "POST /endpoints/e1/resume": ok(ENDPOINT),
   });
 
   await click("Pause");
   expect(calls).toHaveLength(1);
+  handlers["GET /endpoints/e1"] = ok(paused);
   await confirm("Pause endpoint");
   expect(await screen.findByText("Paused")).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
+  handlers["GET /endpoints/e1"] = ok(ENDPOINT);
   await click("Resume");
   expect(await screen.findByText("Active")).toBeVisible();
 });
@@ -309,7 +311,136 @@ test("says that an endpoint does not exist", async () => {
   fakeApi({
     "GET /endpoints/e1": refused(404, "ENDPOINT_NOT_FOUND", "The requested endpoint does not exist."),
   });
-  show(<EndpointDetail id="e1" />);
+  const { client } = show(<EndpointDetail id="e1" />);
 
   expect(await screen.findByRole("alert")).toHaveTextContent("does not exist");
+
+  // Nor does a deleted one come back when the browser goes back.
+  act(() => void client.setQueryData(["endpoints", "e1"], ENDPOINT));
+  expect(await screen.findByRole("heading", { name: "Orders" })).toBeVisible();
+  await act(() => client.refetchQueries({ queryKey: ["endpoints", "e1"] }));
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Orders" })).toBeNull());
+});
+
+test("a new signing secret is shown at once, however slow the page's refresh is", async () => {
+  await showDetail(ENDPOINT, {
+    "POST /endpoints/e1/signing-secret": ok({ signing_secret: "whsec_new", signing: SIGNED }),
+  });
+  const answered = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+    init.method === "GET" ? new Promise(() => {}) : answered(url, init),
+  );
+
+  await click("Create signing secret");
+
+  expect(await screen.findByText("whsec_new")).toBeVisible();
+  expect(screen.getByText("Signing secret")).toHaveFocus(); // so that it is read out
+});
+
+test("shows a change made elsewhere, but keeps what is being typed", async () => {
+  const { client } = await showDetail(ENDPOINT);
+  await userEvent.type(screen.getByLabelText("Name"), " and more");
+
+  act(() => {
+    client.setQueryData(["endpoints", "e1"], {
+      ...ENDPOINT,
+      name: "Renamed",
+      destination_url: "https://new.example/",
+    });
+  });
+
+  expect(await screen.findByDisplayValue("https://new.example/")).toBeVisible();
+  expect(screen.getByLabelText("Name")).toHaveValue("Orders and more");
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+});
+
+test("keeps what is typed while a save is on its way", async () => {
+  const { handlers } = await showDetail(ENDPOINT);
+  let answer: (response: Response) => void = () => {};
+  const answered = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+    init.method === "PATCH" ? new Promise((done) => (answer = done)) : answered(url, init),
+  );
+  const attempts = screen.getByLabelText("Attempts");
+  await userEvent.clear(attempts);
+  await userEvent.type(attempts, "7");
+  await click("Save changes");
+  await userEvent.type(screen.getByLabelText("Name"), "!");
+
+  const saved = { ...ENDPOINT, max_attempts: 7 };
+  handlers["GET /endpoints/e1"] = ok(saved);
+  await act(async () => answer(Response.json({ success: true, data: saved })));
+
+  expect(screen.getByLabelText("Name")).toHaveValue("Orders!");
+  expect(attempts).toHaveValue("7");
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
+});
+
+test("replacing a secret lets the old one overlap unless it has leaked", async () => {
+  const verification = { ...ENDPOINT.verification, ...SIGNED, provider: "github" } as const;
+  const { calls } = await showDetail(
+    { ...ENDPOINT, signing: SIGNED, verification },
+    {
+      "POST /endpoints/e1/signing-secret": ok({ signing_secret: "whsec_2", signing: SIGNED }),
+      "PUT /endpoints/e1/signature-verification": ok(verification),
+    },
+  );
+
+  await click("Replace signing secret");
+  await confirm("Replace secret");
+  await screen.findByText("whsec_2");
+  await click("Change provider or secret");
+  await userEvent.type(screen.getByLabelText("Webhook secret"), "a-provider-secret");
+  await click("Save secret");
+  await waitFor(() => expect(screen.queryByLabelText("Webhook secret")).not.toBeInTheDocument());
+
+  const sent = calls.filter(({ body }) => body).map(({ body }) => body);
+  expect(sent).toEqual([
+    { expire_old_now: false },
+    { provider: "github", secret: "a-provider-secret", expire_old_now: false },
+  ]);
+});
+
+test("warns that changing the provider refuses the old one at once", async () => {
+  const verification = { ...ENDPOINT.verification, ...SIGNED, provider: "stripe" } as const;
+  await showDetail({ ...ENDPOINT, verification });
+
+  await click("Change provider or secret");
+  await userEvent.selectOptions(screen.getByLabelText("Provider"), "github");
+
+  expect(screen.getByText(/signed by Stripe are refused as soon as you save/)).toBeVisible();
+});
+
+test("explains a replacement during the overlap in the page's own words", async () => {
+  const signing = { ...SIGNED, old_secret_expires_at: "2026-12-27T10:00:00Z" };
+  await showDetail(
+    { ...ENDPOINT, signing },
+    {
+      "POST /endpoints/e1/signing-secret": refused(
+        409,
+        "ROTATION_IN_PROGRESS",
+        "Set expire_old_now to end every older secret at once.",
+      ),
+    },
+  );
+
+  await click("Replace signing secret");
+  expect(screen.getByRole("dialog")).not.toHaveTextContent("For 24 hours");
+  await confirm("Replace secret");
+
+  const alert = await within(screen.getByRole("dialog")).findByRole("alert");
+  expect(alert).not.toHaveTextContent("expire_old_now");
+});
+
+test("a dialog that the browser closes by itself counts as cancelled", async () => {
+  await showDetail(ENDPOINT);
+  await click("Delete endpoint");
+
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+  dialog.close();
+  act(() => void dialog.dispatchEvent(new Event("close")));
+
+  await click("Delete endpoint");
+  expect(screen.getByRole("dialog")).toBeVisible();
 });
