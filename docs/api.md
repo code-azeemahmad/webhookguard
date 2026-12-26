@@ -16,13 +16,13 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
 
 ### Endpoint contract (implemented, T014, ADR-018)
-- Accepts a dashboard session or an API key, except that only a session may change a destination or a signing secret. All `/endpoints` responses send `Cache-Control: no-store`.
+- Accepts a dashboard session or an API key, except that only a session may change a destination, a capture token or a signing secret. All `/endpoints` responses send `Cache-Control: no-store`.
 - Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at","signing": {"enabled","secret_created_at","old_secret_expires_at"}}`. It never contains the capture token, its hash or a signing secret.
 - `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30, "dedupe_strategy"?: "none"|"stripe"|"github"|"shopify"|"header", "dedupe_header"?: "<header name>"}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The destination must be `https` on port 443 or 8443 (otherwise `422`; ADR-026). It is stored normalised (lowercase scheme and host, no final dot).
 - `GET /endpoints` → `200` list, newest first. `GET /endpoints/{id}` → `200` endpoint object.
 - `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`, `dedupe_strategy` (+ `dedupe_header`, only together with `dedupe_strategy`; switching away from `header` clears it); empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused. With an API key, a request that would change `destination_url` gets `403 SESSION_REQUIRED` and changes nothing; repeating the current URL is allowed (ADR-033).
 - `POST /endpoints/{id}/pause`, `/resume` → `200` endpoint object; idempotent.
-- `POST /endpoints/{id}/rotate-token` → `200` endpoint object plus a new `capture_token` and `capture_url`; the old token stops working immediately. Not idempotent: each call issues a new token.
+- `POST /endpoints/{id}/rotate-token` → `200` endpoint object plus a new `capture_token` and `capture_url`; the old token stops working immediately. Not idempotent: each call issues a new token. Session only (ADR-035).
 - `POST /endpoints/{id}/signing-secret`, body optional: `{"expire_old_now": false}` → `201` `{"signing_secret": "whsec_…", "signing": {…}}` (T042, ADR-034). Creates the secret, and so turns signing on, or replaces it. The secret appears only here. Session only.
   - A replaced secret keeps signing for 24 hours (`old_secret_expires_at`), next to the new one. A further rotation in that time gets `409 ROTATION_IN_PROGRESS`.
   - `"expire_old_now": true` ends all older secrets at once: use it if one has leaked.
@@ -53,7 +53,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
 | `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
-| `SESSION_REQUIRED` | 403 | API key used for key management to change an endpoint's destination, or to create, replace or remove a signing secret |
+| `SESSION_REQUIRED` | 403 | API key used for key management, to change an endpoint's destination, to issue a new capture token, or to create, replace or remove a signing secret |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
 | `INVALID_CURSOR` | 422 | The `cursor` is not one this list returned |
 | `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |

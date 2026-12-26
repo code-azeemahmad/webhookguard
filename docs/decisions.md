@@ -190,7 +190,7 @@
 **Reason:** FR-03/04/05, security.md (show secrets once; HTTPS by default; destination URLs are secret-bearing), and consistency with ADR-016's show-once/rotate model.
 
 **T014 API semantics (implementation defaults, not product decisions):**
-- Endpoint routes accept a session or an API key (ADR-016: keys have full access except key management).
+- Endpoint routes accept a session or an API key (ADR-016: keys have full access except key management). Later narrowed: destinations (ADR-033), signing secrets (ADR-034) and token rotation (ADR-035) need a session.
 - `PATCH /endpoints/{id}` takes any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`; `null` is rejected (no "reset to default"), and unknown fields are rejected. Input is validated before any lock is taken. Changes are applied under a row lock (`SELECT ... FOR NO KEY UPDATE`, refreshing any cached copy) so concurrent edits serialize and each audit diff starts from the previous writer's result. A request that changes nothing after normalisation returns `200`, leaves `updated_at` alone and records nothing. Editing a paused endpoint keeps it paused.
 - `pause` and `resume` are idempotent: repeating one returns `200` with the current state and records no audit entry. Deleted endpoints return `404` (`ENDPOINT_NOT_FOUND`) for every operation, as do other tenants' endpoints.
 - `POST /endpoints/{id}/rotate-token` issues a new token and returns the capture URL once; the old token stops resolving for every lookup that starts after the rotation commits. Rotation and delete are not idempotent (a second delete is `404`; each rotation issues a new token).
@@ -715,7 +715,7 @@
 
 **Limits:**
 - The signature covers the event ID, the timestamp and the body. It does not cover the query string, the generation and attempt headers, or the forwarded headers.
-- A signature proves that WebhookGuard sent the request, not that the provider did. Whoever has the capture URL can have a body of their own signed and delivered. An API key can get a new capture URL through `rotate-token`, so a leaked key can still cause this, although it cannot read or replace the secret. Providers' signatures are checked from T041 on; until then receivers must check them (security review).
+- A signature proves that WebhookGuard sent the request, not that the provider did. Whoever has the capture URL can have a body of their own signed and delivered. An API key can no longer get the capture URL of an existing endpoint (ADR-035). Providers' signatures are checked from T041 on; until then receivers must check them (security review).
 - Receivers that use a Standard Webhooks library must pass it our three headers under the standard names.
 - Whoever has both the database and `ENCRYPTION_KEYS` can read the secrets. The API can decrypt too, although it only needs to encrypt.
 - If the keys are lost, every customer needs a new secret.
@@ -728,6 +728,18 @@
 - signing with the encryption key or `SECRET_KEY`: a secret must belong to one endpoint, and be replaceable alone.
 
 **Reason:** FR-20, FR-22, ADR-017, ADR-019, ADR-021, ADR-028, ADR-033, docs/security.md.
+
+### ADR-035: A new capture token needs a dashboard session
+**Decision (product owner, 2026-12-26):** `POST /endpoints/{id}/rotate-token` accepts a dashboard session only. An API key gets `403 SESSION_REQUIRED`, and the current token keeps working. This narrows ADR-016 and ADR-018, like ADR-033 for destinations and ADR-034 for signing secrets.
+
+- With a new capture URL, a leaked API key could send its own events to an endpoint, and WebhookGuard would sign and deliver them to the customer's receiver. It would also cut off the provider, which still uses the old URL.
+- API keys may still create endpoints and see their capture URL then. A new endpoint has no signing secret and no history.
+
+**Limits:**
+- Rotation cannot be automated with an API key.
+- Someone who learns the capture URL itself can still send events to it. Verifying providers' signatures (T041) closes that for providers that sign.
+
+**Reason:** the T042 security review, ADR-033, ADR-034.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.
