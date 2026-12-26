@@ -10,7 +10,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query
 
 from app.api.principal import CurrentActor, CurrentTenant, MayViewPayloads
+from app.api.rate_limits import limited
 from app.common.envelope import page, success
+from app.common.rate_limits import EVENT_READS, REPLAYS
 from app.modules.auth.dependencies import no_store
 from app.modules.events.dependencies import EventServiceDep
 from app.modules.events.repository import EventFilters
@@ -24,10 +26,11 @@ from app.modules.events.schemas import (
 )
 
 router = APIRouter(prefix="/events", tags=["events"], dependencies=[Depends(no_store)])
+READ_LIMIT = [Depends(limited(EVENT_READS))]
 
 
 # Principal parameters come first: credentials are checked before the service is built.
-@router.get("")
+@router.get("", dependencies=READ_LIMIT)
 async def list_events(
     tenant: CurrentTenant, service: EventServiceDep, query: Annotated[EventListQuery, Query()]
 ) -> dict[str, Any]:
@@ -42,7 +45,7 @@ async def list_events(
     return page(items, events.next_cursor)
 
 
-@router.get("/{event_id}")
+@router.get("/{event_id}", dependencies=READ_LIMIT)
 async def get_event(
     event_id: uuid.UUID,
     tenant: CurrentTenant,
@@ -54,7 +57,7 @@ async def get_event(
     return success(out.model_dump(mode="json"))
 
 
-@router.get("/{event_id}/attempts")
+@router.get("/{event_id}/attempts", dependencies=READ_LIMIT)
 async def list_attempts(
     event_id: uuid.UUID,
     tenant: CurrentTenant,
@@ -70,7 +73,11 @@ async def list_attempts(
     return page(items, attempts.next_cursor)
 
 
-@router.post("/{event_id}/replay", status_code=HTTPStatus.ACCEPTED)
+@router.post(
+    "/{event_id}/replay",
+    status_code=HTTPStatus.ACCEPTED,
+    dependencies=[Depends(limited(REPLAYS))],
+)
 async def replay_event(
     event_id: uuid.UUID, tenant: CurrentTenant, actor: CurrentActor, service: EventServiceDep
 ) -> dict[str, Any]:

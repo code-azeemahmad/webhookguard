@@ -47,7 +47,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Never log full payloads by default.
 
 ### Abuse controls
-Apply distributed rate limits and account quotas to login, registration, ingestion, endpoint creation, and manual replay. Enforce request body/header limits at both Nginx and application levels.
+Apply distributed rate limits and account quotas to login, registration, ingestion, endpoint creation, and manual replay. Enforce request body/header limits at both Nginx and application levels. Implemented in T044 (ADR-033), except daily event and storage quotas (T047).
 
 ### Operations
 - Keep PostgreSQL and Redis private; expose only Nginx publicly.

@@ -121,7 +121,7 @@ async def test_update_applies_changes_and_audits_the_diff(
     async with factory() as session:
         updated = await _service(session, clock).update(
             tenant,
-            KEY,
+            SESSION,
             created.endpoint.id,
             EndpointUpdate(
                 name="Stripe live",
@@ -136,8 +136,7 @@ async def test_update_applies_changes_and_audits_the_diff(
     assert updated.updated_at == later and updated.created_at == START
     record = (await _audit(factory, tenant))[0]
     assert record.action == "endpoint.updated"
-    assert (record.actor_type, record.actor_api_key_id) == ("api_key", KEY_ID)
-    assert record.actor_api_key_prefix == "wgk_abcdefgh"
+    assert (record.actor_type, record.actor_api_key_id) == ("session", None)
     assert record.details == {
         "changes": {
             "name": {"old": "Stripe", "new": "Stripe live"},
@@ -145,6 +144,43 @@ async def test_update_applies_changes_and_audits_the_diff(
             "max_attempts": {"old": 8, "new": 3},
         }
     }
+
+
+async def test_api_key_cannot_change_the_destination(
+    factory: async_sessionmaker[AsyncSession], clock: Clock
+) -> None:
+    # With a stolen key: point the endpoint elsewhere, replay, and read the payloads (ADR-033).
+    tenant = await _tenant(factory, "a@example.com")
+    endpoint_id = (await _create(factory, clock, tenant)).endpoint.id
+    update = EndpointUpdate(name="Mine", destination_url="https://evil.example.com/h")
+
+    async with factory() as session:
+        with pytest.raises(AppError) as refused:
+            await _service(session, clock).update(tenant, KEY, endpoint_id, update)
+
+    assert (refused.value.code, refused.value.status_code) == ("SESSION_REQUIRED", 403)
+    async with factory() as session:
+        endpoint = await _service(session, clock).get(tenant, endpoint_id)
+    assert (endpoint.name, endpoint.destination_url) == ("Stripe", DEST)
+    assert [r.action for r in await _audit(factory, tenant)] == ["endpoint.created"]
+
+
+async def test_api_key_can_change_other_settings_and_repeat_the_destination(
+    factory: async_sessionmaker[AsyncSession], clock: Clock
+) -> None:
+    tenant = await _tenant(factory, "a@example.com")
+    endpoint_id = (await _create(factory, clock, tenant)).endpoint.id
+    clock.advance()
+    same_url = DEST.replace("https://receiver", "HTTPS://Receiver")
+    update = EndpointUpdate(name="Live", destination_url=same_url)
+
+    async with factory() as session:
+        updated = await _service(session, clock).update(tenant, KEY, endpoint_id, update)
+
+    assert (updated.name, updated.destination_url) == ("Live", DEST)
+    record = (await _audit(factory, tenant))[0]
+    assert (record.actor_type, record.actor_api_key_id) == ("api_key", KEY_ID)
+    assert record.actor_api_key_prefix == "wgk_abcdefgh"
 
 
 async def test_update_without_effective_changes_records_nothing(

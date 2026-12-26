@@ -111,7 +111,9 @@ def _replay_url(event_id: uuid.UUID) -> str:
 
 def _claim(sessions: sessionmaker[Session], event_id: uuid.UUID) -> DeliveryClaim | ClaimRefusal:
     with sessions() as session:
-        claim = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), LEASE, tenant_limit=1)
+        claim = DeliveryClaimer(session).claim(
+            event_id, uuid.uuid4(), LEASE, tenant_limit=1, host_limit=1
+        )
         session.commit()
     return claim
 
@@ -449,7 +451,10 @@ async def test_replay_sends_the_same_request_to_the_current_url(
             b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
         )
         process = DeliveryProcessor(
-            sessions, OutboundTransport(receiver.proxy_url, ssl_context=context), tenant_limit=1
+            sessions,
+            OutboundTransport(receiver.proxy_url, ssl_context=context),
+            tenant_limit=1,
+            host_limit=1,
         )
         for path in ("old", "new"):
             _execute(

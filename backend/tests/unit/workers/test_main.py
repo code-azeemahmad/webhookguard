@@ -3,10 +3,12 @@
 import importlib
 import logging
 import sys
+from pathlib import Path
 
 import pytest
 from celery.signals import setup_logging, worker_init
 
+from app.common.config import AppEnv, WorkerSettings
 from app.common.logging import JsonFormatter
 from app.workers.celery_app import DELIVER_EVENT_TASK
 
@@ -62,3 +64,14 @@ def test_entry_module_refuses_to_start_without_a_database(monkeypatch: pytest.Mo
 
     with pytest.raises(ValueError, match="DATABASE_URL"):
         importlib.import_module(MODULE)
+
+
+def test_default_host_limit_does_not_let_one_tenant_fill_a_host() -> None:
+    root = Path(__file__).parents[4]
+    settings = WorkerSettings(app_env=AppEnv.TEST)
+    limit = settings.destination_host_limit
+
+    assert limit > settings.tenant_delivery_limit
+    compose = (root / "docker-compose.yml").read_text()
+    assert compose.count(f"DESTINATION_HOST_LIMIT: ${{DESTINATION_HOST_LIMIT:-{limit}}}") == 1
+    assert f"\nDESTINATION_HOST_LIMIT={limit}\n" in (root / ".env.example").read_text()

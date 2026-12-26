@@ -13,6 +13,9 @@ FIRST_RETRY_DELAY = timedelta(minutes=1)
 # due again, the used-up message would look like a new one and hold the retry up for minutes.
 MIN_RETRY_DELAY = timedelta(seconds=5)
 MAX_RETRY_DELAY = timedelta(hours=6)
+# While another delivery to the same host is in progress (ADR-033). Random, so that waiting
+# events do not all come back together.
+HOST_BUSY_DELAY_RANGE = (MIN_RETRY_DELAY, timedelta(seconds=15))
 _MAX_DOUBLINGS = 20  # keeps the delay from overflowing
 
 HTTP_GONE = 410
@@ -34,6 +37,11 @@ def backoff(attempt_number: int, rng: Callable[[], float] = random.random) -> ti
     longest: timedelta = FIRST_RETRY_DELAY * 2 ** min(attempt_number - 1, _MAX_DOUBLINGS)
     delay: timedelta = min(longest, MAX_RETRY_DELAY) * rng()
     return max(delay, MIN_RETRY_DELAY)
+
+
+def host_busy_delay(rng: Callable[[], float] = random.random) -> timedelta:
+    shortest, longest = HOST_BUSY_DELAY_RANGE
+    return shortest + (longest - shortest) * rng()
 
 
 def retry_after(headers: Iterable[tuple[str, str]], now: datetime) -> timedelta | None:

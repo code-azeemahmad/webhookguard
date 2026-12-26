@@ -23,7 +23,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - What are payload, attempt, audit, and log retention periods?
 - Are request payloads encrypted at rest beyond database/disk encryption?
 - What are numeric availability, latency, throughput, and recovery objectives?
-- What are per-tenant quotas and rate limits?
+- ~~What are per-tenant rate limits?~~ Resolved: ADR-033. Still open: daily event and storage quotas per customer.
 - ~~What is the authentication/session model and frontend token storage strategy?~~ Resolved: ADR-015 (server-side sessions, no refresh, no email recovery in MVP). Still open: final session idle/absolute lifetimes.
 - Which cloud/VPS, secrets manager, email/notification provider, and domain will be used?
 - ~~What are endpoint deletion, pause semantics?~~ Resolved: pause holds deliveries; delete is soft (ADR-018). Replay: ADR-031. Still open: event cancellation.

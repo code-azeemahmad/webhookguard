@@ -22,6 +22,7 @@ from tests.integration.seeding import seed_captures
 
 pytestmark = pytest.mark.integration
 
+NO_HOST_LIMIT = 1000  # tested in test_destination_host_limit.py
 LEASE = timedelta(seconds=60)
 RETRY_DELAY = timedelta(minutes=5)
 Dispatch = Callable[..., list[uuid.UUID]]
@@ -60,7 +61,7 @@ def _start(
     sessions: sessionmaker[Session], event_id: uuid.UUID, lease: timedelta = LEASE
 ) -> DeliveryClaim:
     with sessions() as session:
-        claim = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), lease, 1)
+        claim = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), lease, 1, NO_HOST_LIMIT)
         session.commit()
     assert isinstance(claim, DeliveryClaim)
     return claim
@@ -294,7 +295,7 @@ def _try_claim(
     sessions: sessionmaker[Session], event_id: uuid.UUID, limit: int
 ) -> DeliveryClaim | ClaimRefusal:
     with sessions() as session:
-        result = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), LEASE, limit)
+        result = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), LEASE, limit, NO_HOST_LIMIT)
         session.commit()
     return result
 

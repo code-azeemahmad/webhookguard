@@ -212,6 +212,10 @@ class WorkerSettings(DeliverySettings):
 
     required_when_deployed = ("database_url", "redis_url", "egress_proxy_url")
 
+    # Deliveries in progress per destination host, over all tenants (ADR-033). Above
+    # tenant_delivery_limit, or one tenant's backlog can keep a shared host busy for everyone.
+    destination_host_limit: int = Field(default=2, ge=1, le=1000)
+
     # The worker's only route out (ADR-026): http://host:port.
     egress_proxy_url: str | None = None
 

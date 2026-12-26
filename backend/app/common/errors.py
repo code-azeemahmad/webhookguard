@@ -57,6 +57,13 @@ class AppError(Exception):
         self.headers = dict(headers) if headers else None
 
 
+def session_required() -> AppError:
+    """For what a leaked API key must not be able to do."""
+    return AppError(
+        "SESSION_REQUIRED", "This operation requires a dashboard session.", HTTPStatus.FORBIDDEN
+    )
+
+
 def error_code_for_status(status_code: int) -> str:
     return ERROR_CODES.get(status_code, FALLBACK_ERROR_CODE)
 

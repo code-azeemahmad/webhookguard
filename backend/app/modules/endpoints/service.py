@@ -16,10 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.clock import Clock, utc_now
 from app.common.config import Settings
-from app.common.errors import AppError
+from app.common.errors import AppError, session_required
 from app.common.text import DisplayName
 from app.db.tenancy import TenantContext
-from app.modules.audit.models import AuditAction
+from app.modules.audit.models import ActorType, AuditAction
 from app.modules.audit.trail import Actor, AuditTrail
 from app.modules.endpoints.audit import EndpointSettings, changed_details, created_details
 from app.modules.endpoints.capture import build_capture_url, generate_capture_token
@@ -281,6 +281,10 @@ class EndpointService:
         if not details:
             await self._session.commit()  # releases the row lock
             return endpoint
+        # Otherwise a leaked key could send the endpoint's past events, by replaying them, to a
+        # server of its own (ADR-033). Repeating the current URL is no change.
+        if after.destination_url != before.destination_url and actor.type != ActorType.SESSION:
+            raise session_required()  # lock released by session teardown
 
         now = self._clock()
         endpoint.name = after.name

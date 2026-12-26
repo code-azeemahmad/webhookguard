@@ -52,6 +52,8 @@ Where each one is tested (`backend/tests/integration/`):
 - Sensitive headers/secrets do not appear in logs or dashboard responses.
 
 ## Test infrastructure
+Rate limits and the limit per destination host are covered by `tests/integration/test_rate_limits.py` and `test_destination_host_limit.py`; the Nginx limits by `scripts/compose-smoke.sh`.
+
 Scenario 4 (broker outage, then recovery) and scenario 12 (publish, then crash before marking) are covered by `tests/integration/test_outbox_dispatcher.py`, along with racing dispatchers, stale claims and lease expiry. Use real PostgreSQL and Redis containers for critical integration tests. Worker tests run an embedded Celery worker against Redis carrying the deployed ACL rules (`tests/redis_acl.py` applies `infrastructure/redis/acl.rules` with `ACL SETUSER`; the `redis_acl_urls` fixture gives per-user URLs). SQLite and mocks may be used for isolated unit tests but are not substitutes for concurrency/transaction integration coverage.
 
 Real sending (T032) is covered by `tests/integration/test_delivery.py`: real PostgreSQL, and a TLS receiver behind a small CONNECT proxy (`tests/tls_receiver.py`). It checks the exact request, each outcome, the attempt limit, proxy outages, lost workers (scenario 5) and stale workers.

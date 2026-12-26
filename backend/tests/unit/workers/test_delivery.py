@@ -39,7 +39,7 @@ from app.workers.delivery import (
 )
 
 EVENT_ID = uuid.UUID("0b5f4a5e-8f43-4c1b-9f0e-2d7a1c3b4e5f")
-TENANT_LIMIT = 3
+TENANT_LIMIT, HOST_LIMIT = 3, 2
 SECRET = "db-secret-zz9"  # noqa: S105 - fake
 
 
@@ -88,9 +88,14 @@ def _install(
         def __init__(self, _: object) -> None: ...
 
         def claim(
-            self, event_id: uuid.UUID, token: uuid.UUID, lease: timedelta, tenant_limit: int
+            self,
+            event_id: uuid.UUID,
+            token: uuid.UUID,
+            lease: timedelta,
+            tenant_limit: int,
+            host_limit: int,
         ) -> Any:
-            assert tenant_limit == TENANT_LIMIT
+            assert (tenant_limit, host_limit) == (TENANT_LIMIT, HOST_LIMIT)
             calls.append("claim")
             if isinstance(result, Exception):
                 raise result
@@ -130,9 +135,8 @@ def _run(
 ) -> list[logging.LogRecord]:
     transport = cast(OutboundTransport, FakeTransport(calls, outcome))
     with caplog.at_level(logging.INFO, logger="app.workers.delivery"):
-        DeliveryProcessor(lambda: cast(Session, FakeSession(calls)), transport, TENANT_LIMIT)(
-            EVENT_ID
-        )
+        sessions = lambda: cast(Session, FakeSession(calls))  # noqa: E731
+        DeliveryProcessor(sessions, transport, TENANT_LIMIT, HOST_LIMIT)(EVENT_ID)
     for record in caplog.records:
         assert SECRET not in repr(vars(record))
     return caplog.records

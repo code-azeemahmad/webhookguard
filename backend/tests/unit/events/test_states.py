@@ -15,6 +15,7 @@ from app.modules.events.states import (
 S = EventStatus
 ALLOWED = {
     (S.PENDING, S.PROCESSING),
+    (S.PENDING, S.RETRY_SCHEDULED),  # its destination host is busy
     (S.PENDING, S.DEAD),
     (S.PENDING, S.CANCELLED),
     (S.PROCESSING, S.PROCESSING),  # an expired lease is re-claimed
@@ -24,6 +25,7 @@ ALLOWED = {
     (S.PROCESSING, S.DEAD),
     (S.PROCESSING, S.CANCELLED),
     (S.RETRY_SCHEDULED, S.PROCESSING),
+    (S.RETRY_SCHEDULED, S.RETRY_SCHEDULED),  # its destination host is busy
     (S.RETRY_SCHEDULED, S.DEAD),
     (S.RETRY_SCHEDULED, S.CANCELLED),
 }

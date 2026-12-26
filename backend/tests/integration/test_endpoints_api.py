@@ -142,6 +142,12 @@ async def test_api_keys_can_manage_endpoints_and_are_recorded_as_actor(
             created = await _create(bearer)
             paused = await bearer.post(f"{ENDPOINTS}/{created['id']}/pause")
             assert paused.status_code == 200
+            url = f"{ENDPOINTS}/{created['id']}"
+            moved = {"destination_url": "https://evil.example.com/h"}
+            refused = await bearer.patch(url, json=moved)
+            assert refused.status_code == 403
+            assert refused.json()["error"]["code"] == "SESSION_REQUIRED"
+        assert (await owner.patch(url, json=moved)).status_code == 200
 
     rows = _audit_rows(clean_database)
     key_id, prefix = uuid.UUID(key["id"]), key["key_prefix"]
