@@ -633,12 +633,12 @@
 - **Order:** events newest first; attempts oldest first, across all generations. Attempts have pages too, because replays are not limited in number.
 - **Filters:** status, endpoint, `received_from` (included) and `received_to` (not included). Times need a time zone. Unknown parameters are refused, so a mistyped filter cannot return everything.
 - **Deleted endpoints:** their events stay visible.
+- **Index** (migration `0013`, approved by the product owner on 2026-12-26): `ix_webhook_events_user_id_status_received_at (user_id, status, received_at)`. Without it, listing a status that few events have (`dead`, `cancelled`) read the whole table: about 70 ms with 200,000 events, growing with the table. With it, every list took 0.3 ms or less. It takes about 6 MB per 100,000 events. The dispatcher's claim now uses it too and is no slower (median 134 ms with it, 173 ms without, 600,000 records).
 
 **Limits:**
 - **An API key can still reach payloads in two steps:** list the event IDs, then point the endpoint at another server and replay (ADR-031). Both steps are audited. Whether changing a destination or replaying should need a session is open.
 - Hiding headers by name can never be complete: a customer's own `x-partner-id: <secret>` is shown.
 - Values in the query string and the body are not redacted, even if they are secrets (T043).
-- **Filtering by a status that few events have (`dead`, `cancelled`) is slow:** PostgreSQL reads the whole table (about 70 ms with 200,000 events, growing with the table). Without rate limits (T044), a few clients could use up the API's database connections, which captures need too. All other lists took under 1 ms. An index on `(user_id, status, received_at)` brings every case to 0.3 ms or less, at about 6 MB per 100,000 events. It is a schema change and waits for approval.
 
 **Rejected:** `GET /attempts/{id}` (the attempts list already has the same data); page numbers, which skip or repeat events while new ones arrive.
 
@@ -646,7 +646,6 @@
 
 ## Decisions requiring confirmation
 - Whether API keys may change destinations and replay events, now that they can list events (ADR-031, ADR-032).
-- An index on `webhook_events (user_id, status, received_at)` for the status filter (ADR-032).
 - Cancellation semantics.
 - Payload encryption and retention defaults.
 - Numeric SLOs, quotas, rate limits, and pricing.
