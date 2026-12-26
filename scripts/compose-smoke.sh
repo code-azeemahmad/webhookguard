@@ -627,6 +627,15 @@ for n, line in enumerate(sys.stdin, 1):
 ' <<<"$api_logs" || fail "api logs contain non-JSON lines"
 pass "api logs are all JSON and contain no capture token"
 
+traced_id="$(curl -s -o /dev/null -D - -H 'X-WG-Request-ID: 00000000000000000000000000000000' "$BASE/api/v1/auth/me" \
+  | tr -d '\r' | awk 'tolower($1) == "x-request-id:" {print $2}')"
+[[ "$traced_id" =~ ^[0-9a-f]{32}$ ]] || fail "no X-Request-ID in the answer: $traced_id"
+[ "$traced_id" != 00000000000000000000000000000000 ] || fail "a client must not choose the request ID"
+for svc in nginx api; do
+  contains "$(dc logs --no-color --no-log-prefix "$svc")" "$traced_id" || fail "$svc did not log the request ID"
+done
+pass "nginx, the API and the answer share one request ID"
+
 for svc in worker dispatcher sweeper; do
   svc_logs="$(dc logs --no-color --no-log-prefix "$svc")"
   for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD" "$(env_value WG_DISPATCHER_DB_PASSWORD)" "$(env_value WG_WORKER_DB_PASSWORD)" "$(env_value WG_SWEEPER_DB_PASSWORD)"; do

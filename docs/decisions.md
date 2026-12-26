@@ -813,6 +813,19 @@
 
 **Reason:** FR-21, docs/security.md, ADR-020, ADR-032.
 
+### ADR-039: Request IDs and the access log
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):**
+- **One ID per request.** Nginx creates it and overwrites what a client sends (`X-WG-Request-ID`). The API uses it if it looks like one of Nginx's, and otherwise creates its own. It is on every log line of the request (`correlation_id`), and the answer returns it as `X-Request-ID`, so a customer can quote it to support.
+- **Access log:** `http_request` with method, route template, status, duration and `completed` (`false` if the client left or the answer broke off). Never the path, query string, headers, client address or account: paths hold capture tokens. Successful health checks are left out.
+- **From request to delivery:** `event_captured` has the request's ID and the event's ID. The dispatcher, worker and sweeper already log the event's ID, so no ID has to travel through the outbox or Redis.
+- **Exception messages** stay out of the logs in staging and production, as before (ADR-012).
+
+**Not included:** an external store for audit records (T064), and dispatcher metrics (T060).
+
+**Limits:** `duration_ms` includes the time a client takes to send its body and read the answer.
+
+**Reason:** FR-24, ADR-011, ADR-013.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption and retention defaults.

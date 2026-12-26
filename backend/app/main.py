@@ -6,6 +6,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from fastapi import FastAPI
 
 from app.api import health
+from app.api.request_log import RequestLogMiddleware
 from app.api.v1.router import router as api_v1_router
 from app.common.config import Settings, get_settings
 from app.common.errors import register_exception_handlers
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.rate_limiter = RateLimiter(None)
 
     register_exception_handlers(app)
+    app.add_middleware(RequestLogMiddleware)  # last added: outermost (ADR-011)
     app.include_router(health.router)
     app.include_router(api_v1_router)
     # Public ingestion, outside /api/v1 (docs/api.md).

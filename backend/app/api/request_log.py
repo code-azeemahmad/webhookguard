@@ -1,0 +1,73 @@
+"""One ID and one access log line per request (T061, ADR-039)."""
+
+import logging
+import re
+import time
+import uuid
+
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from app.common.errors import route_template
+from app.common.logging import correlation_id_var
+
+logger = logging.getLogger(__name__)
+
+# Nginx sets it on every request and overwrites what a client sends (proxy_headers.conf).
+INCOMING_ID_HEADER = "x-wg-request-id"
+RESPONSE_ID_HEADER = "X-Request-ID"
+_NGINX_ID = re.compile(r"[0-9a-f]{32}")
+# Any other method is the client's own text.
+_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+_HEALTH_ROUTES = frozenset({"/health", "/health/ready"})
+_HTTP_OK = 200
+
+
+class RequestLogMiddleware:
+    """Outermost middleware, so that every log line of a request carries its ID.
+
+    Paths, query strings, addresses and headers are never logged: they can hold capture tokens
+    and other secrets.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        presented = Headers(scope=scope).get(INCOMING_ID_HEADER, "")
+        correlation_id = presented if _NGINX_ID.fullmatch(presented) else uuid.uuid4().hex
+        status: int | None = None
+        completed = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal status, completed
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                MutableHeaders(scope=message)[RESPONSE_ID_HEADER] = correlation_id
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                completed = True
+
+        token = correlation_id_var.set(correlation_id)
+        started = time.perf_counter()
+        try:
+            await self.app(scope, receive, tracking_send)
+        finally:
+            route = route_template(scope)
+            if not (completed and status == _HTTP_OK and route in _HEALTH_ROUTES):
+                method = scope["method"]
+                logger.info(
+                    "http_request",
+                    extra={
+                        "method": method if method in _METHODS else "OTHER",
+                        "route": route,
+                        "status": status,  # None: the client left, or no answer was sent
+                        "completed": completed,
+                        "duration_ms": round((time.perf_counter() - started) * 1000),
+                    },
+                )
+            correlation_id_var.reset(token)

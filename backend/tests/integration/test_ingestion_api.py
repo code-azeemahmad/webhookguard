@@ -1,5 +1,6 @@
 """Public ingestion through the HTTP API (T020/T023, ADR-020)."""
 
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -331,3 +332,22 @@ async def test_malformed_content_length_is_rejected_by_the_app(app: FastAPI) -> 
     )
     response = await transport.handle_async_request(request)
     assert response.status_code == 400
+
+
+async def test_log_joins_the_request_to_its_event_without_the_token(
+    app: FastAPI, caplog: pytest.LogCaptureFixture
+) -> None:
+    endpoint = await _endpoint(app)
+    caplog.set_level(logging.INFO, logger="app")
+
+    async with _client(app) as client:
+        response = await client.post(_capture_path(endpoint), content=b"body-zz9")
+
+    [captured] = [record for record in caplog.records if record.message == "event_captured"]
+    assert vars(captured)["event_id"] == response.json()["data"]["event_id"]
+    assert vars(captured)["duplicate"] is False
+    [request] = [record for record in caplog.records if record.message == "http_request"]
+    assert vars(request)["route"] == "/webhooks/in/{token}"
+    logged = " ".join(str(vars(record)) for record in caplog.records)
+    assert endpoint["capture_token"] not in logged
+    assert "zz9" not in logged

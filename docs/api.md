@@ -2,6 +2,8 @@
 
 Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webhook ingestion. All resource operations must enforce tenant ownership server-side.
 
+Every answer from the API has an `X-Request-ID` header. Quote it when you ask for support.
+
 ## Authentication
 | Method | Path | Purpose |
 |---|---|---|
