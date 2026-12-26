@@ -1,0 +1,119 @@
+"use client";
+
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+
+import { type Page, request, requestPage } from "./api";
+
+export const EVENT_STATUSES = [
+  "pending",
+  "processing",
+  "retry_scheduled",
+  "delivered",
+  "dead",
+  "cancelled",
+] as const;
+export type EventStatus = (typeof EVENT_STATUSES)[number];
+
+export type Event = {
+  id: string;
+  endpoint_id: string;
+  status: EventStatus;
+  generation: number;
+  attempt_count: number;
+  next_attempt_at: string | null;
+  last_error: string | null;
+  signature_verified: boolean;
+  received_at: string;
+  delivered_at: string | null;
+};
+export type Header = [name: string, value: string];
+export type EventDetail = Event & {
+  method: string;
+  content_type: string | null;
+  request: {
+    query_string: string;
+    headers: Header[];
+    body: { encoding: "utf-8" | "base64"; content: string; size: number; truncated: boolean };
+  } | null;
+};
+export type Attempt = {
+  id: string;
+  generation: number;
+  attempt_number: number;
+  status: "started" | "succeeded" | "failed" | "lost" | "not_sent";
+  http_status_code: number | null;
+  duration_ms: number | null;
+  error_type: string | null;
+  started_at: string;
+  completed_at: string | null;
+  response: { headers: Header[]; body_excerpt: string | null } | null;
+};
+export type EventFilters = {
+  status?: EventStatus;
+  endpoint_id?: string;
+  received_from?: string;
+  received_to?: string;
+};
+
+const ALL = ["events"] as const;
+const POLL_MS = 5_000;
+const MAX_PAGE = "100";
+const UNFINISHED: readonly EventStatus[] = ["pending", "processing", "retry_scheduled"];
+const path = (id: string, action = "") => `/events/${encodeURIComponent(id)}${action}`;
+
+export const isUnfinished = (event: Event) => UNFINISHED.includes(event.status);
+const items = <T>(data: InfiniteData<Page<T>>) => data.pages.flatMap((page) => page.items);
+
+function query(params: Record<string, string | null | undefined>): string {
+  const set = Object.entries(params).filter((entry): entry is [string, string] => !!entry[1]);
+  return set.length ? `?${new URLSearchParams(set)}` : "";
+}
+
+export function useEvents(filters: EventFilters) {
+  return useInfiniteQuery({
+    queryKey: [...ALL, "list", filters],
+    queryFn: ({ pageParam }) =>
+      requestPage<Event>(`/events${query({ ...filters, cursor: pageParam })}`),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    select: items,
+  });
+}
+
+export function useEvent(id: string) {
+  return useQuery({
+    queryKey: [...ALL, "one", id],
+    queryFn: () => request<EventDetail>("GET", path(id)),
+    refetchInterval: ({ state }) => (state.data && isUnfinished(state.data) ? POLL_MS : false),
+  });
+}
+
+/** `event` tells when there is something new: its attempts are then asked for again. */
+export function useAttempts(event: Event) {
+  const { id, status, generation, attempt_count } = event;
+  return useInfiniteQuery({
+    queryKey: [...ALL, "attempts", id, { status, generation, attempt_count }],
+    queryFn: ({ pageParam }) =>
+      requestPage<Attempt>(path(id, `/attempts${query({ limit: MAX_PAGE, cursor: pageParam })}`)),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    select: items,
+    // Keeps showing the known attempts while the new ones are on their way.
+    placeholderData: (previous) => previous,
+  });
+}
+
+export function useReplay(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => request<Pick<Event, "id" | "status" | "generation">>("POST", path(id, "/replay")),
+    // Also after a refusal: "still in progress" means that this page is out of date.
+    onSettled: () => client.invalidateQueries({ queryKey: ALL }),
+  });
+}

@@ -7,7 +7,10 @@ import { Fragment, type ReactNode, useEffect } from "react";
 import { ErrorAlert } from "@/components/ui/alert";
 import { useSession, useSignOut } from "@/lib/session";
 
-const SECTIONS = [{ href: "/endpoints", label: "Endpoints" }] as const;
+const SECTIONS = [
+  { href: "/endpoints", label: "Endpoints" },
+  { href: "/events", label: "Events" },
+] as const;
 
 /**
  * Everything behind the sign-in. This only decides what to show: the API checks every request
