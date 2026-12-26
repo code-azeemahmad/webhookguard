@@ -42,6 +42,14 @@ class RequestLogMiddleware:
         correlation_id = presented if _NGINX_ID.fullmatch(presented) else uuid.uuid4().hex
         status: int | None = None
         completed = False
+        client_left = False
+
+        async def tracking_receive() -> Message:
+            nonlocal client_left
+            message = await receive()
+            if message["type"] == "http.disconnect" and not completed:
+                client_left = True
+            return message
 
         async def tracking_send(message: Message) -> None:
             nonlocal status, completed
@@ -52,11 +60,14 @@ class RequestLogMiddleware:
             if message["type"] == "http.response.body" and not message.get("more_body", False):
                 completed = True
 
-        token = correlation_id_var.set(correlation_id)
+        # Never reset: every request runs in a task, and so a context, of its own, and the server
+        # may still log an error after this returns.
+        correlation_id_var.set(correlation_id)
         started = time.perf_counter()
         try:
-            await self.app(scope, receive, tracking_send)
+            await self.app(scope, tracking_receive, tracking_send)
         finally:
+            completed = completed and not client_left
             route = route_template(scope)
             if not (completed and status == _HTTP_OK and route in _HEALTH_ROUTES):
                 method = scope["method"]
@@ -65,9 +76,8 @@ class RequestLogMiddleware:
                     extra={
                         "method": method if method in _METHODS else "OTHER",
                         "route": route,
-                        "status": status,  # None: the client left, or no answer was sent
+                        "status": status,  # None: no answer was sent
                         "completed": completed,
                         "duration_ms": round((time.perf_counter() - started) * 1000),
                     },
                 )
-            correlation_id_var.reset(token)
