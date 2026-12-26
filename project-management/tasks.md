@@ -43,7 +43,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T043 Implement sensitive-data redaction: secrets in query strings, JSON and form bodies and destination answers are hidden by field name when shown. `done` (ADR-038).
 - [x] T044 Implement distributed rate limits and quotas: Nginx limits per address and capture URL, limits per customer on replays, event reads and changes, a limit on deliveries in progress per customer (ADR-029) and per destination host, and a dashboard session for changing destinations. `done` (ADR-033). Not included: login audit (T046), daily quotas (T047), a total deadline for request bodies (connections per address are limited instead), `uvicorn --limit-concurrency` (it would refuse health checks).
 - [ ] T045 Complete tenant isolation and security test matrix. Includes the PostgreSQL row-level security design review deferred by ADR-017 (worker/dispatcher/sweeper bypass, per-transaction tenant setting).
-- [ ] T046 Audit logins, logouts and failed logins (ADR-019). A failed login for an unknown email has no customer, so this probably needs a schema change.
+- [x] T046 Audit logins and logouts, and log failed logins. `done` (ADR-040). Open: showing customers failed logins to their account.
 - [ ] T047 Daily event and storage quotas per customer. Needs product decisions (pricing) and retention (T065). Until then one customer can fill the disk.
 - [ ] T048 Serve customers in turn when they share a busy destination host. Today the customer being served can keep its place (ADR-033). Needs a design, probably with a schema change.
 - [ ] T049 Let customers name more fields to hide (`docs/security.md`: "configured sensitive fields"). Needs a list per endpoint, so a schema and API change (ADR-038).

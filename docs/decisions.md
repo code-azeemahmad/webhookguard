@@ -201,7 +201,7 @@
 ### ADR-019: Audit records
 **Decision (product owner confirmed the first three bullets, 2026-12-09):**
 - **Lifetime:** `audit_logs` is an ordinary tenant-owned table: rows cascade when their user is deleted. Revisit with account deletion and retention periods (NFR-10).
-- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins: T046. Replay: `event.replayed` (ADR-031).
+- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins: ADR-040. Replay: `event.replayed` (ADR-031).
 - **Content:**
   - actor: `session` or `api_key`, with the key's ID and display prefix (never the key);
   - action, resource type and resource ID;
@@ -825,6 +825,22 @@
 **Limits:** answers that Nginx gives itself (such as its `429` and `413`) have no `X-Request-ID`; its access log has the ID. `duration_ms` includes the time a client takes to send its body and read the answer.
 
 **Reason:** FR-24, ADR-011, ADR-013.
+
+### ADR-040: Recording logins
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):**
+- **Logins and logouts** are audit records, `session.created` and `session.revoked`, with the session's ID, written in the same transaction as the change. A login that replaces another session records both. If that session belonged to another account, the record goes to that account. Ending a session twice is recorded once. Ending one that had already expired is recorded, because it was never revoked.
+- **Failed logins** are log lines only: `login_failed` with the reason (`wrong_password`, `unknown_email`, `inactive`) and the account's ID if there is one. The answer to the client stays the same for all of them.
+- **The email address typed is never logged:** people type passwords into that field.
+- **No schema change.**
+
+**Rejected:** audit records for failed logins. Anyone can cause them, so the append-only table could be filled at will. A write that only happens for accounts that exist would also show in the response time.
+
+**Limits:**
+- A customer cannot see failed logins to their account. That needs a bounded store (for example a count per account and day) and a decision about what to show.
+- A session that only expires is not recorded.
+- Client addresses are not recorded, as decided in ADR-019.
+
+**Reason:** FR-23, ADR-015, ADR-019.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

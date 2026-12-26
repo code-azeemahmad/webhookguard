@@ -3,8 +3,10 @@
 Services own transactions: each public method commits before returning (ADR-012).
 """
 
+import logging
+import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from http import HTTPStatus
 
 from sqlalchemy.exc import IntegrityError
@@ -13,9 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.clock import Clock, utc_now
 from app.common.config import Settings
 from app.common.errors import AppError
+from app.db.tenancy import TenantContext
+from app.modules.audit.models import AuditAction
+from app.modules.audit.trail import Actor, AuditTrail
 from app.modules.auth import passwords, tokens
 from app.modules.auth.models import User, UserSession
 from app.modules.auth.repository import SessionRepository, UserRepository
+
+logger = logging.getLogger(__name__)
 
 UNIQUE_VIOLATION = "23505"
 CHECK_VIOLATION = "23514"
@@ -50,6 +57,15 @@ class IssuedSession:
 
 def invalid_credentials() -> AppError:
     return AppError("INVALID_CREDENTIALS", "Invalid email or password.", HTTPStatus.UNAUTHORIZED)
+
+
+def _login_failed(reason: str, user_id: uuid.UUID | None = None) -> AppError:
+    """Logged, not stored (ADR-040): anyone can cause these, and a database write only for
+    accounts that exist would show in the response time. Never log the email: people type
+    passwords into that field."""
+    known = None if user_id is None else str(user_id)
+    logger.warning("login_failed", extra={"reason": reason, "user_id": known})
+    return invalid_credentials()
 
 
 def email_taken() -> AppError:
@@ -105,22 +121,24 @@ class AuthService:
         user = await self._users.get_by_email(email)
         if user is None:
             await passwords.burn_dummy_verification(password)
-            raise invalid_credentials()
+            raise _login_failed("unknown_email")
         # Verify before checking is_active so inactive accounts take the same time to reject.
         if not await passwords.verify_password(user.password_hash, password):
-            raise invalid_credentials()
+            raise _login_failed("wrong_password", user.id)
         if not user.is_active:
-            raise invalid_credentials()
+            raise _login_failed("inactive", user.id)
         if passwords.needs_rehash(user.password_hash):
             # Adds one hash to this (already authenticated) login; accepted timing difference.
             user.password_hash = await passwords.hash_password(password)
 
         now = self._clock()
         if presented_token:
-            await self._sessions.revoke(tokens.hash_token(presented_token), now)
+            await self._revoke(presented_token, now)
+        session_id = uuid.uuid4()
         token = tokens.generate_token()
         self._sessions.add(
             UserSession(
+                id=session_id,
                 user_id=user.id,
                 token_hash=tokens.hash_token(token),
                 created_at=now,
@@ -128,6 +146,7 @@ class AuthService:
                 expires_at=now + self._policy.absolute_lifetime,
             )
         )
+        self._audit(user.id, AuditAction.SESSION_CREATED, session_id, now)
         await self._session.commit()
         return IssuedSession(user=user, token=token)
 
@@ -153,5 +172,18 @@ class AuthService:
 
     async def logout(self, token: str | None) -> None:
         if token:
-            await self._sessions.revoke(tokens.hash_token(token), self._clock())
+            await self._revoke(token, self._clock())
             await self._session.commit()
+
+    async def _revoke(self, token: str, now: datetime) -> None:
+        revoked = await self._sessions.revoke(tokens.hash_token(token), now)
+        if revoked is not None:
+            session_id, user_id = revoked  # not always the user who is logging in
+            self._audit(user_id, AuditAction.SESSION_REVOKED, session_id, now)
+
+    def _audit(
+        self, user_id: uuid.UUID, action: AuditAction, session_id: uuid.UUID, at: datetime
+    ) -> None:
+        AuditTrail(self._session, TenantContext(user_id)).record(
+            Actor.session(), action, session_id, at
+        )

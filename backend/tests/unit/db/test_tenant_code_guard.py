@@ -52,6 +52,8 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
 TENANT_CONTEXT_FACTORIES = {
     "app/api/principal.py",
     "app/db/tenancy.py",
+    # Login and logout: the verified password or the session row identifies the tenant.
+    "app/modules/auth/service.py",
     # Ingestion: the capture token, not a principal, identifies the tenant (ADR-017 cat. 2).
     "app/modules/endpoints/capture.py",
     # Worker: the claimed row, never the message, identifies the tenant (ADR-017 cat. 3).
