@@ -36,7 +36,9 @@
 ## Test infrastructure
 Scenario 4 (broker outage, then recovery) and scenario 12 (publish, then crash before marking) are covered by `tests/integration/test_outbox_dispatcher.py`, along with racing dispatchers, stale claims and lease expiry. Use real PostgreSQL and Redis containers for critical integration tests. Worker tests run an embedded Celery worker against Redis carrying the deployed ACL rules (`tests/redis_acl.py` applies `infrastructure/redis/acl.rules` with `ACL SETUSER`; the `redis_acl_urls` fixture gives per-user URLs). SQLite and mocks may be used for isolated unit tests but are not substitutes for concurrency/transaction integration coverage.
 
-Scenario 10 (expired lease) is covered by `tests/integration/test_sweeper.py`: a worker crashes after its claim, Celery redelivers at once and is refused, and after the lease expires the sweeper and dispatcher bring the event back as attempt 2. It also covers lost messages, held and deleted endpoints, resend intervals, fairness between tenants, and parallel sweepers. The smoke test loses a message in the running stack and waits for the sweeper to send it again.
+Real sending (T032) is covered by `tests/integration/test_delivery.py`: real PostgreSQL, and a TLS receiver behind a small CONNECT proxy (`tests/tls_receiver.py`). It checks the exact request, each outcome, the attempt limit, proxy outages, lost workers (scenario 5) and stale workers.
+
+Scenario 10 (expired lease) is covered by `tests/integration/test_sweeper.py`: a worker crashes after its claim, Celery redelivers at once and is refused, and after the lease expires the sweeper and dispatcher bring the event back as attempt 2. It also covers lost messages, held and deleted endpoints, resend intervals, fairness between tenants, and parallel sweepers. The smoke test makes a retry due in the running stack and waits for the sweeper to bring it back to a worker.
 
 ## Load scenarios
 The source plan suggests 100, 500, and 1,000 concurrent request scenarios plus sustained traffic and failure injection. These are test scenarios, not guaranteed throughput. Establish and record numeric SLOs after a baseline.

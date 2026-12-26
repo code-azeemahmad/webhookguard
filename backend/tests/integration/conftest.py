@@ -137,6 +137,7 @@ def migrated_database(postgres_url: str) -> str:
 
 # Tables holding per-test data, truncated after each test that uses the schema.
 DATA_TABLES = (
+    "delivery_attempts",
     "outbox",
     "webhook_events",
     "audit_logs",

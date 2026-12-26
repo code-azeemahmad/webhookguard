@@ -166,7 +166,7 @@ services:
       - --loglevel=${LOG_LEVEL:-INFO}
     environment:
       <<: *backend-env
-      # Its own database role: event state and endpoint limits only (ADR-025).
+      # Its own database role: only what a delivery reads and writes (ADR-025, ADR-028).
       DATABASE_URL: postgresql://${WG_WORKER_DB_USER:?}:${WG_WORKER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
       EGRESS_PROXY_URL: http://egress-proxy:4750
@@ -184,6 +184,8 @@ services:
       egress-proxy:
         condition: service_started
     networks: [backend, delivery]
+    # Longer than the task hard limit (120 s): a deploy must not kill a request in progress.
+    stop_grace_period: 130s
     restart: unless-stopped
 
   # Outbox dispatcher (ADR-024): claims committed outbox records in PostgreSQL and publishes

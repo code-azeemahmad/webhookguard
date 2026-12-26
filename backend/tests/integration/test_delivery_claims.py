@@ -1,6 +1,5 @@
 """Atomic delivery claims on real PostgreSQL (T030, ADR-025)."""
 
-import logging
 import threading
 import uuid
 from collections.abc import Callable, Iterator
@@ -16,7 +15,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.common.config import AppEnv, Settings
 from app.db.engine import create_sync_db_engine
 from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim, DeliveryClaimer
-from app.workers.delivery import DeliveryProcessor
 from tests.integration.seeding import seed_captures
 
 pytestmark = pytest.mark.integration
@@ -64,7 +62,7 @@ def claim(sessions: sessionmaker[Session], event_id: uuid.UUID) -> Claim:
 
 def _release(sessions: sessionmaker[Session], claim: DeliveryClaim) -> bool:
     with sessions() as session:
-        released = DeliveryClaimer(session).release(claim)
+        released = DeliveryClaimer(session).release(claim, "proxy_unavailable", timedelta(0))
         session.commit()
     return released
 
@@ -172,7 +170,9 @@ def test_replayed_message_does_not_disturb_a_live_claim(engine: Engine, claim: C
 
 @pytest.mark.parametrize("status", ["delivered", "dead", "cancelled"])
 def test_terminal_events_are_never_claimed(engine: Engine, claim: Claim, status: str) -> None:
-    _execute(engine, f"UPDATE webhook_events SET status = '{status}'")  # noqa: S608
+    delivered_at = "now()" if status == "delivered" else "NULL"
+    state = f"status = '{status}', delivered_at = {delivered_at}"
+    _execute(engine, f"UPDATE webhook_events SET {state}")  # noqa: S608
     _execute(engine, "UPDATE webhook_endpoints SET deleted_at = now()")
     before = _state(engine)
 
@@ -226,14 +226,15 @@ def test_repeated_crashes_end_in_dead(engine: Engine, claim: Claim) -> None:
 # --- release --------------------------------------------------------------------------------
 
 
-def test_release_refunds_the_attempt(
+def test_release_refunds_the_attempt_and_schedules_another(
     engine: Engine, sessions: sessionmaker[Session], claim: Claim
 ) -> None:
-    before = _state(engine)
     first = _claimed(claim())
 
     assert _release(sessions, first) is True
-    assert _state(engine) == before
+    state = _state(engine)
+    assert (state["status"], state["attempt_count"]) == ("retry_scheduled", 0)
+    assert state["claim_token"] is None and state["lease_expires_at"] is None
     assert _release(sessions, first) is False  # no longer the holder
 
     assert _claimed(claim()).attempt_number == 1
@@ -351,6 +352,8 @@ def test_deleting_the_endpoint_does_not_interrupt_a_live_attempt(
         ("status = 'processing', claim_token = gen_random_uuid()", "claim_iff_processing"),
         ("status = 'retry_scheduled'", "next_attempt_iff_scheduled"),
         ("next_attempt_at = now()", "next_attempt_iff_scheduled"),
+        ("status = 'delivered'", "delivered_at_iff_delivered"),
+        ("delivered_at = now()", "delivered_at_iff_delivered"),
         ("attempt_count = -1", "attempt_count_non_negative"),
         ("current_generation = 0", "generation_positive"),
     ],
@@ -360,22 +363,3 @@ def test_database_rejects_inconsistent_state(
 ) -> None:
     with pytest.raises(IntegrityError, match=f"ck_webhook_events_{constraint}"):
         _execute(engine, f"UPDATE webhook_events SET {assignment}")  # noqa: S608
-
-
-# --- worker ---------------------------------------------------------------------------------
-
-
-def test_worker_leaves_the_event_pending_until_there_is_a_transport(
-    engine: Engine,
-    sessions: sessionmaker[Session],
-    event_id: uuid.UUID,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    before = _state(engine)
-
-    with caplog.at_level(logging.INFO, logger="app.workers.delivery"):
-        DeliveryProcessor(sessions)(event_id)
-
-    # Without this, a processor that did nothing would pass too.
-    assert [r.msg for r in caplog.records] == ["delivery_claimed", "delivery_released"]
-    assert _state(engine) == before

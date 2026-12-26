@@ -128,7 +128,12 @@ def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
                     text("SELECT has_table_privilege(:r, :t, :p)"),
                     {"r": role, "t": table, "p": p},
                 ).scalar_one()
-                for table in ("alembic_version", "audit_logs", "webhook_endpoints")
+                for table in (
+                    "alembic_version",
+                    "audit_logs",
+                    "delivery_attempts",
+                    "webhook_endpoints",
+                )
                 for p in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
             }
         granted = {key for key, allowed in privileges.items() if allowed}
@@ -137,6 +142,7 @@ def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
             # Append-only audit log (ADR-019).
             ("audit_logs", "SELECT"),
             ("audit_logs", "INSERT"),
+            ("delivery_attempts", "SELECT"),
             # Ordinary tables keep DML (TRUNCATE is never granted by default privileges).
             ("webhook_endpoints", "SELECT"),
             ("webhook_endpoints", "INSERT"),
@@ -318,7 +324,38 @@ def test_delivery_state_columns_upgrade_and_downgrade_existing_events(
         engine.dispose()
 
 
-def test_worker_role_can_claim_but_not_read_payloads_or_secrets(
+def test_attempts_are_never_dropped_by_a_downgrade(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    from tests.integration.seeding import seed_captures
+
+    config = _config(monkeypatch, scratch_database_url)
+    command.upgrade(config, "head")
+    seed_captures(scratch_database_url, 1)
+    engine = create_migration_engine(scratch_database_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO delivery_attempts (id, user_id, event_id, generation,"
+                    " attempt_number, status, started_at)"
+                    " SELECT gen_random_uuid(), user_id, id, 1, 1, 'started', now()"
+                    " FROM webhook_events"
+                )
+            )
+        with pytest.raises(DBAPIError, match="refusing to downgrade"):
+            command.downgrade(config, "0010")
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM delivery_attempts"))
+        command.downgrade(config, "0010")
+        command.upgrade(config, "head")  # with an event and an outbox record present
+    finally:
+        engine.dispose()
+
+
+def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
     monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
 ) -> None:
     import uuid
@@ -330,6 +367,8 @@ def test_worker_role_can_claim_but_not_read_payloads_or_secrets(
     from app.common.config import AppEnv, Settings
     from app.db.engine import create_sync_db_engine
     from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim, DeliveryClaimer
+    from app.modules.delivery.forwarding import AttemptResult
+    from app.modules.events.models import EventStatus
     from app.workers.delivery import check_database
     from tests.integration.seeding import seed_captures
 
@@ -357,29 +396,46 @@ def test_worker_role_can_claim_but_not_read_payloads_or_secrets(
         check_database(settings)
         [event_id] = seed_captures(scratch_database_url, 1)
 
-        # Every write path: claim, release, cancel.
+        # Every write path: claim, load, release, claim again, settle, lose, cancel.
         with Session(worker_engine) as session:
             claimer = DeliveryClaimer(session)
-            claimed = claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=60))
+
+            def claim(lease: int = 60) -> DeliveryClaim | ClaimRefusal:
+                return claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=lease))
+
+            claimed = claim()
             assert isinstance(claimed, DeliveryClaim)
-            assert claimer.release(claimed) is True
+            assert claimer.load_request(claimed).body == b"{}"
+            assert claimer.release(claimed, "proxy_unavailable", timedelta(0)) is True
+            claimed = claim()
+            assert isinstance(claimed, DeliveryClaim)
+            failed = AttemptResult(
+                duration_ms=1,
+                error_type="http_status",
+                http_status_code=500,
+                response_headers=(("a", "b"),),
+                response_body_excerpt="x",
+            )
+            assert claimer.settle(claimed, failed, timedelta(0)) is EventStatus.RETRY_SCHEDULED
+            session.commit()
+            assert isinstance(claim(lease=-1), DeliveryClaim)
             session.commit()
             with admin.begin() as conn:
                 conn.execute(text("UPDATE webhook_endpoints SET deleted_at = now()"))
-            cancelled = claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=60))
-            assert cancelled is ClaimRefusal.CANCELLED
+            assert claim() is ClaimRefusal.CANCELLED
             session.commit()
 
         denied = [
-            "SELECT body FROM webhook_events",
-            "SELECT headers FROM webhook_events",
-            "SELECT query_string FROM webhook_events",
-            "SELECT destination_url FROM webhook_endpoints",
             "SELECT capture_token_hash FROM webhook_endpoints",
             "SELECT email FROM users",
             "SELECT password_hash FROM users",
             "UPDATE users SET is_active = true",
             "SELECT id FROM outbox",
+            "SELECT dedupe_key FROM webhook_events",
+            "SELECT response_body_excerpt FROM delivery_attempts",
+            "UPDATE delivery_attempts SET attempt_number = 9",
+            "UPDATE delivery_attempts SET user_id = gen_random_uuid()",
+            "DELETE FROM delivery_attempts",
             "UPDATE webhook_events SET user_id = gen_random_uuid()",
             "UPDATE webhook_events SET body = ''",
             "UPDATE webhook_events SET current_generation = 2",
@@ -448,6 +504,9 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
             "UPDATE webhook_endpoints SET paused_at = NULL",
             "SELECT email FROM users",
             "SELECT last_publish_error FROM outbox",
+            "INSERT INTO outbox (id, user_id, event_id, available_at) VALUES"
+            " (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), now())",
+            "SELECT id FROM delivery_attempts",
             "UPDATE outbox SET published_at = NULL",
             "DELETE FROM outbox",
             "TRUNCATE outbox",

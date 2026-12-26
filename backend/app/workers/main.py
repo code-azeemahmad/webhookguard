@@ -5,11 +5,14 @@ from typing import Any
 from celery.signals import setup_logging, worker_init
 
 from app.common.config import WorkerSettings
+from app.modules.delivery.transport import create_outbound_transport
 from app.workers.celery_app import create_celery_app, install_worker_logging
 from app.workers.delivery import DeliveryProcessor, check_database, lazy_sessions
 
 settings = WorkerSettings()
-celery_app = create_celery_app(settings, DeliveryProcessor(lazy_sessions(settings)))
+celery_app = create_celery_app(
+    settings, DeliveryProcessor(lazy_sessions(settings), create_outbound_transport(settings))
+)
 
 
 def _configure_logging(**_: Any) -> None:

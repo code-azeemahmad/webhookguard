@@ -25,7 +25,7 @@ flowchart TD
 
 ## Process responsibilities
 - API: authentication, tenant-scoped CRUD, ingestion, event queries, replay requests, health endpoints.
-- Worker: claim delivery work, load payload from PostgreSQL, validate destination at connection time, send request, persist attempt and state.
+- Worker (implemented, ADR-025, ADR-026, ADR-028): claim the event, record the attempt and load the payload in one transaction; send through the egress proxy with no transaction open; record the outcome and the next state in another. Failures are retried after a fixed 5 minutes until T033.
 - Dispatcher (implemented, ADR-024): claim due outbox records with `FOR UPDATE SKIP LOCKED` under a 120 s lease and claim token, publish event IDs outside any transaction, mark each published under the same token; failed publishes back off per record and process-wide (1 s doubling to 60 s, jittered) and are retried forever. Runs with its own database role (outbox columns only) and a push-only Redis user. Duplicate publication is possible after a crash and is tolerated.
 - Sweeper (implemented, ADR-027): every 5 s, find pending events, due retries and expired leases that have no message on its way, and add an outbox record for each. Tenants take turns. It never changes an event: recovery goes through the dispatcher and the same atomic claim. Unpublished outbox records are the dispatcher's own to retry (ADR-024). Runs with its own database role and without Redis.
 - Frontend: dashboard and management UI; backend remains authoritative for permissions and filtering.
@@ -49,7 +49,7 @@ Business rules belong in services, data access in repositories, and transport co
 3. Every delivery generation has atomic claim semantics and unique attempt numbering.
 4. PostgreSQL owns next-attempt scheduling.
 5. Delivery is at-least-once; a crash after remote success but before local commit can cause duplicate delivery.
-6. The stable event ID is forwarded to enable receiver-side idempotency.
+6. The stable event ID is forwarded (`X-WebhookGuard-Event-Id`) to enable receiver-side idempotency.
 7. Worker and sweeper use the same claim mechanism; neither may bypass it.
 
 ## Data flow and state

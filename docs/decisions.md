@@ -318,7 +318,7 @@
 - **Messages carry identifiers only (FR-10):** `enqueue_delivery(app, event_id: UUID)` is the only producer API. It sends `args=[str(event_id)]`, no kwargs and `retry=False`, and raises when the broker is unreachable (tested: within seconds). `deliver_event` accepts exactly one canonical lowercase UUID. Anything else is logged as `invalid_task_payload` (counts only, never content) and acked, because retrying cannot fix it. Until T030 the task only logs `delivery_task_received`: no database access.
 - **Serialization:** JSON only (`task_serializer`, `accept_content`, `result_accept_content`). Pickle messages are refused before deserialization (integration tripwire test). No result backend; `task_ignore_result`.
 - **At-least-once settings:**
-  - `task_acks_late`, `task_reject_on_worker_lost`, `worker_prefetch_multiplier=1`, `worker_cancel_long_running_tasks_on_connection_loss`.
+  - `task_acks_late`, `task_reject_on_worker_lost`, `worker_prefetch_multiplier=1`. (`worker_cancel_long_running_tasks_on_connection_loss` was on until ADR-028.)
   - Hard limit 120 s, soft limit 100 s, visibility timeout 600 s. The timeout must exceed the hard limit, or a running task would be handed to a second worker.
   - Kombu redelivers expired unacked messages on a scan roughly every `unacked_restore_interval` × `unacked_restore_throttle` (about 100 s by default), so recovery of a crashed worker's message takes up to about 12 minutes.
   - PostgreSQL claims (T030) and the sweeper (T035) remain the authoritative recovery path.
@@ -489,12 +489,10 @@
 
 **Reason:** ADR-008, ADR-010, ADR-013, ADR-018, NFR-04, docs/security.md, and the T031 security and code reviews.
 
-## ADR-027: Sweeper: recovery through the outbox
-**Date:** 2026-12-26
-**Status:** Accepted. The product owner approved the three partial indexes (migration `0010`).
+### ADR-027: Sweeper: recovery through the outbox
 **Context:** A queue message can be lost (Redis keeps nothing across a restart) or used up without a delivery: its worker crashed, its endpoint was paused, or its account was inactive. Retries (T033) also need something to queue them when they become due.
 
-**Decision:**
+**Decision (product owner approved the three partial indexes of migration `0010`, 2026-12-26):**
 - **A separate process** (`python -m app.workers.sweeper`) looks for stalled events every 5 s and adds an outbox record for up to 200 of them. The dispatcher sends it, and the worker decides through `DeliveryClaimer`. The sweeper never changes an event and never uses Redis, so there is still one path into `processing` (ADR-006), and a needless message is harmless.
 - **Stalled** means all of the following:
   - the event is `pending`, `retry_scheduled` and due, or `processing` with an expired lease;
@@ -509,14 +507,50 @@
 
 **Accepted limits:**
 - At most 40 events a second are queued again, over all tenants. T033 must check that this is enough for its retries.
-- Until T032 the worker releases every event, so each pending event is sent again at growing intervals, up to once an hour.
 - After a pause or deactivation ends, an event waits out the rest of its current interval, at most 1 hour and usually 5 minutes or less.
 - Purging outbox records (T065) shortens the interval again. That is harmless.
 - `outbox` rows accumulate until T065.
 - Due retries of paused endpoints are still read on each sweep.
-- The sweeper's role may set `created_at` and `available_at` on the records it inserts. Someone holding its password could insert records that jump the queue, or that lie in the future and stop an event from being recovered. They could not read payloads or cause an early or duplicate claim. Database defaults for both columns would close this, but need a schema change.
+- The sweeper's role could set `created_at` and `available_at` on the records it inserts. Closed by ADR-028.
 
 **Reason:** ADR-002, ADR-006, ADR-023, ADR-024, ADR-025, ADR-026, FR-18, and the T035 security and code reviews.
+
+### ADR-028: Sending and delivery attempts
+**Decision (product owner confirmed the schema, what is forwarded, the header names and the temporary retry rule, 2026-12-26):**
+- **Sequence:** claim the event, record the attempt and load the payload in one transaction; send with no transaction open; record the outcome in a second transaction. If the worker stops in between, the lease runs out and the event is sent again (at-least-once, ADR-005).
+- **What is sent:** a `POST` with the exact captured body to the endpoint's destination.
+  - Every stored header is forwarded, provider signatures and custom headers such as `X-Api-Key` included. Credentials and connection headers were never stored (ADR-020).
+  - The captured query string follows the destination URL's own query. The URL is validated first, without it, so the captured query cannot affect the host or port.
+  - `X-WebhookGuard-Event-Id` is the same for every attempt, so receivers can ignore duplicates. `X-WebhookGuard-Attempt` is the attempt number. Captured headers starting with `X-WebhookGuard-` are dropped, so a provider cannot forge ours.
+- **Success** is any 2xx (FR-12). Everything else fails, redirects included. The status counts as soon as it arrives: a body that stalls or breaks off changes nothing, because the destination has already answered.
+- **No loops:** an event that WebhookGuard itself sent (it carries `X-WebhookGuard-Event-Id`) is captured but never forwarded; its attempts fail with `loop_detected`. Otherwise a destination that is a capture URL would create events for ever. This also means that two WebhookGuard endpoints cannot be chained.
+- **Header names** are compared with `_` and `-` treated alike, on capture and on sending, because CGI-style receivers cannot tell them apart.
+- **Interruptions:** the worker gets 130 s to stop, and a lost Redis connection no longer cancels running tasks (this changes ADR-023; the claim refuses the redelivered message). A known outcome is saved with up to three tries.
+- **After a failure** the event is retried 5 minutes later, whatever the cause, until the endpoint's `max_attempts`; then it is `dead`. T033 replaces the fixed delay and adds classification, backoff, jitter and `Retry-After`.
+- **`delivery_attempts`:** one row per attempt, unique on `(event_id, generation, attempt_number)`, written when the claim is made, so a crash leaves a trace.
+  - `started`, then `succeeded` or `failed`; an outcome is final.
+  - `lost`: the worker stopped first. The destination may have received the request.
+  - `not_sent`: our own egress proxy was unavailable, so nothing was sent. The customer keeps the attempt: it is refunded, retried after the same delay, and the next claim uses the number and the row again. Logged at ERROR.
+- **What is kept of an answer:** status, duration, the first 4 KiB of the body as text, and up to 50 headers or 8 KiB of them. Never cookies or credentials. It is untrusted text and must be escaped when shown.
+- **On the event:** `delivered_at` (set if and only if `delivered`) and `last_error` (`http_503`, `timeout`, `worker_lost`, …; cleared by a success).
+- **No `error_message` column,** which database.md had planned: the transport deliberately gives no details (ADR-026), so it would always be empty.
+- **Worker role:** may now read bodies, headers, query strings, destinations and timeouts, and add and complete attempts. It cannot delete attempts, read stored responses, or read token hashes, dedupe keys or accounts.
+- **Outbox times** have database defaults, and the sweeper's role can no longer set them. This closes the limit recorded in ADR-027.
+- **API role:** may only read `delivery_attempts`.
+- **Migration `0011`:** the downgrade refuses to run once attempts exist.
+
+**Accepted limits:**
+- **Slow destinations can delay everyone.** Workers are shared (2 by default) and a request may take 30 s, so a few events to a destination that never answers hold up all other deliveries. A limit per customer is part of T044, and must exist before the service is open to untrusted users.
+- If the outcome cannot be saved (a database outage of several seconds just after sending), the event is sent again once the lease expires, or becomes `dead` after its last attempt, even if the destination had accepted it.
+- A proxy that accepts connections but never answers looks like a slow destination, so it uses attempts. A proxy `5xx` other than 502 and 504 uses none, without limit; it is logged at ERROR each time.
+- Destinations given as IPv6 addresses are always `blocked`: the HTTP library sends them to the proxy malformed. Names with IPv6 addresses work.
+- A sender can repeat a parameter of the destination URL in the captured query. Destinations should not trust query parameters set there.
+- A destination may echo what it was sent, so stored answers can contain forwarded secrets. Treat both response columns as sensitive (T043, T065).
+- The worker's role could rewrite outcomes; only the code makes them final.
+- Every failure is retried alike until T033, a permanent `404` or a blocked destination included.
+- Retention of attempts is part of T065.
+
+**Reason:** FR-11, FR-12, FR-14, NFR-02, ADR-005, ADR-017, ADR-020, ADR-025, ADR-026, ADR-027, and the T032 security and code reviews.
 
 ## Decisions requiring confirmation
 - Replay data model and cancellation semantics.

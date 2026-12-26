@@ -384,40 +384,44 @@ done
 [ "$(dc ps --format '{{.Health}}' dispatcher)" = "healthy" ] || fail "dispatcher must be healthy"
 pass "dispatcher published every outbox record; worker received the captured event; healthy"
 
-# --- Delivery claims (T030, ADR-025) ------------------------------------------------------
-claimed=""
-for _ in $(seq 1 15); do
-  if dc logs --no-color --no-log-prefix worker | grep -F '"delivery_released"' | grep -qF "$captured_event"; then
-    claimed=1
+# --- Delivery (T030-T032, ADR-028) ----------------------------------------------------------
+# The destination is a reserved name that never resolves: the attempt fails at the proxy.
+attempted=""
+for _ in $(seq 1 60); do
+  if [ "$(app_psql "SELECT count(*) FROM webhook_events WHERE status = 'retry_scheduled'")" = "2" ]; then
+    attempted=1
     break
   fi
   sleep 1
 done
-[ -n "$claimed" ] || fail "worker did not claim and release $captured_event"
+[ -n "$attempted" ] || fail "worker did not attempt both captured events"
 # The ID published by hand above matches no event: a message is only a hint.
 dc logs --no-color --no-log-prefix worker | grep -F '"delivery_not_claimed"' | grep -F "$event_id" \
   | grep -qF '"unavailable"' || fail "an unknown event ID must be refused"
-# Nothing is sent yet (T032): the event must not look delivered or lose an attempt.
-[ "$(app_psql "SELECT status, attempt_count, claim_token IS NULL FROM webhook_events WHERE id = '$captured_event'")" = "pending|0|t" ] \
-  || fail "released event must be pending with no attempts used"
-pass "worker claimed and released the captured event; unknown event ID refused"
+attempt="$(app_psql "SELECT e.attempt_count, a.attempt_number, a.status, a.error_type, a.http_status_code IS NULL
+                     FROM webhook_events e JOIN delivery_attempts a ON a.event_id = e.id WHERE e.id = '$captured_event'")"
+case "$attempt" in
+  "1|1|failed|connection|t" | "1|1|failed|timeout|t") ;;
+  *) fail "unexpected attempt record: $attempt" ;;
+esac
+pass "worker attempted the captured event through the proxy and recorded the failure; unknown event ID refused"
 
 worker_psql() {
   (PGPASSWORD="$(env_value WG_WORKER_DB_PASSWORD)"
    dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_WORKER_DB_USER)" \
      -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
 }
-[ "$(worker_psql "SELECT count(*) FROM webhook_events WHERE status = 'pending'")" = "2" ] \
+[ "$(worker_psql "SELECT count(*) FROM webhook_events WHERE status = 'retry_scheduled'")" = "2" ] \
   || fail "worker role must read event state"
-for denied in 'SELECT body FROM webhook_events' 'SELECT headers FROM webhook_events' \
-              'SELECT destination_url FROM webhook_endpoints' 'SELECT capture_token_hash FROM webhook_endpoints' \
+for denied in 'SELECT capture_token_hash FROM webhook_endpoints' 'SELECT dedupe_key FROM webhook_events' \
               'SELECT email FROM users' 'SELECT id FROM outbox' 'DELETE FROM webhook_events' \
+              'DELETE FROM delivery_attempts' 'SELECT response_body_excerpt FROM delivery_attempts' \
               'UPDATE webhook_endpoints SET paused_at = NULL' 'CREATE TABLE smoke_should_fail (i int)'; do
   if worker_psql "$denied" >/dev/null 2>&1; then fail "worker role must not be able to: $denied"; fi
 done
 contains "$(dc exec -T worker printenv DATABASE_URL)" "postgresql://$(env_value WG_WORKER_DB_USER):" \
   || fail "worker must connect as its own database role"
-pass "worker role: event state, endpoint limits and account status only; no payloads, destinations or DDL"
+pass "worker role: what a delivery needs; no tokens, accounts, stored responses, deletes or DDL"
 
 # The dispatcher's database role sees outbox claim columns only (ADR-024).
 dispatcher_psql() {
@@ -437,13 +441,12 @@ contains "$(dc exec -T dispatcher printenv DATABASE_URL)" "postgresql://$(env_va
   || fail "dispatcher must connect as its own database role"
 pass "dispatcher role: outbox claim columns only; no tenant data, no deletes, no DDL"
 
-# --- Sweeper (T035, ADR-027): an event whose message was lost reaches a worker again --------
+# --- Sweeper (T035, ADR-027): a due retry reaches a worker again ----------------------------
 receipts() {
   dc logs --no-color --no-log-prefix worker | grep -F '"delivery_task_received"' | grep -cF "$captured_event" || true
 }
 before="$(receipts)"
-app_psql "UPDATE outbox SET created_at = now() - interval '1 hour', published_at = now() - interval '1 hour'
-          WHERE event_id = '$captured_event'" >/dev/null
+app_psql "UPDATE webhook_events SET next_attempt_at = now() WHERE id = '$captured_event'" >/dev/null
 resent=""
 for _ in $(seq 1 30); do
   if [ "$(receipts)" -gt "$before" ]; then resent=1; break; fi
@@ -456,7 +459,7 @@ sweeper_psql() {
    dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_SWEEPER_DB_USER)" \
      -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
 }
-[ "$(sweeper_psql "SELECT count(*) FROM webhook_events WHERE status = 'pending'")" = "2" ] \
+[ "$(sweeper_psql "SELECT count(*) FROM webhook_events WHERE status <> 'pending'")" = "2" ] \
   || fail "sweeper role must read event state"
 for denied in 'SELECT body FROM webhook_events' "UPDATE webhook_events SET status = 'pending'" \
               'SELECT destination_url FROM webhook_endpoints' 'SELECT email FROM users' \
@@ -466,7 +469,7 @@ for denied in 'SELECT body FROM webhook_events' "UPDATE webhook_events SET statu
 done
 contains "$(dc exec -T sweeper printenv DATABASE_URL)" "postgresql://$(env_value WG_SWEEPER_DB_USER):" \
   || fail "sweeper must connect as its own database role"
-pass "sweeper queued a lost event again; its role reads state and adds outbox records only"
+pass "sweeper queued a due retry again; its role reads state and adds outbox records only"
 
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"
@@ -500,6 +503,7 @@ for svc in worker dispatcher sweeper; do
     contains "$svc_logs" "$pw" && fail "password leaked to $svc logs"
   done
   contains "$svc_logs" "$payload_secret" && fail "payload leaked to $svc logs"
+  contains "$svc_logs" "$dest_secret" && fail "destination URL leaked to $svc logs"
   python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):

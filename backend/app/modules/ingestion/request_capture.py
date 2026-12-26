@@ -75,10 +75,17 @@ def _connection_tokens(raw: list[tuple[bytes, bytes]]) -> set[str]:
     return tokens
 
 
+def header_key(name: str) -> str:
+    """For comparing names. CGI-style receivers read ``X_A`` and ``X-A`` as the same header, so
+    a filter must treat them alike."""
+    return name.lower().replace("_", "-")
+
+
 def _excluded(name: str, connection_tokens: set[str]) -> bool:
+    key = header_key(name)
     return (
-        name in EXCLUDED_HEADERS
-        or name.startswith(PROXY_HEADER_PREFIXES)
+        key in EXCLUDED_HEADERS
+        or key.startswith(PROXY_HEADER_PREFIXES)
         or name in connection_tokens
     )
 

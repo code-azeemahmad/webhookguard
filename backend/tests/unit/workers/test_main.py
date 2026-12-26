@@ -18,6 +18,7 @@ def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("REDIS_URL", "redis://wg_worker:pw@redis:6379/0")
     monkeypatch.setenv("DATABASE_URL", "postgresql://wg_worker:pw@postgres:5432/wg")
+    monkeypatch.setenv("EGRESS_PROXY_URL", "http://egress-proxy:4750")
     monkeypatch.delitem(sys.modules, MODULE, raising=False)
     try:
         main = importlib.import_module(MODULE)
