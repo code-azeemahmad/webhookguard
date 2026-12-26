@@ -73,13 +73,19 @@ export async function requestPage<T>(path: string): Promise<Page<T>> {
   return { items: envelope.data as T[], nextCursor: envelope.pagination?.next_cursor ?? null };
 }
 
-/** What to tell the person. The API's own messages are written for them. */
+/** The API's messages suit the dashboard too, except where they name a field of the API. */
+const OWN_WORDS: Readonly<Record<string, string>> = {
+  ROTATION_IN_PROGRESS:
+    "This secret was replaced less than 24 hours ago, and the one before it still works. Wait until it has ended, or tick the box to end all older secrets now.",
+};
+
+/** What to tell the person. */
 export function errorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return UNEXPECTED;
   if (error.code === "RATE_LIMITED" && error.retryAfterSeconds !== null) {
     return `Too many requests. Try again in ${error.retryAfterSeconds} seconds.`;
   }
-  return error.message;
+  return OWN_WORDS[error.code] ?? error.message;
 }
 
 const PYDANTIC_PREFIX = /^Value error, /;
