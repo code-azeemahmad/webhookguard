@@ -52,6 +52,8 @@ services:
       WG_APP_DB_PASSWORD: ${WG_APP_DB_PASSWORD:?}
       WG_DISPATCHER_DB_USER: ${WG_DISPATCHER_DB_USER:?}
       WG_DISPATCHER_DB_PASSWORD: ${WG_DISPATCHER_DB_PASSWORD:?}
+      WG_WORKER_DB_USER: ${WG_WORKER_DB_USER:?}
+      WG_WORKER_DB_PASSWORD: ${WG_WORKER_DB_PASSWORD:?}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -101,6 +103,7 @@ services:
       MIGRATION_DATABASE_URL: postgresql://${WG_OWNER_DB_USER:?}:${WG_OWNER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       MIGRATION_APP_ROLE: ${WG_APP_DB_USER:?}
       MIGRATION_DISPATCHER_ROLE: ${WG_DISPATCHER_DB_USER:?}
+      MIGRATION_WORKER_ROLE: ${WG_WORKER_DB_USER:?}
       MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-5s}
     depends_on:
       postgres:
@@ -143,6 +146,8 @@ services:
       - --loglevel=${LOG_LEVEL:-INFO}
     environment:
       <<: *backend-env
+      # Its own database role: event state and endpoint limits only (ADR-025).
+      DATABASE_URL: postgresql://${WG_WORKER_DB_USER:?}:${WG_WORKER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
     healthcheck:
       test: ["CMD", "python", "-m", "app.workers.heartbeat", "--max-age", "30"]

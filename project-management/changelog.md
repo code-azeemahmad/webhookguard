@@ -2,6 +2,23 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Delivery states and atomic claims (T030)
+### Added
+- Event states `processing`, `retry_scheduled`, `delivered`, `dead` and `cancelled`, with one transition table.
+- `DeliveryClaimer`: one worker at a time owns a numbered attempt, under a 180 s lease. ADR-025.
+- Migration `0009`: `current_generation`, `attempt_count`, `next_attempt_at`, `claim_token`, `lease_expires_at` and their CHECKs.
+- New env vars: `WG_WORKER_DB_USER` / `WG_WORKER_DB_PASSWORD`, and `MIGRATION_WORKER_ROLE` (set for the migrate job).
+
+### Changed
+- The worker claims each event and releases it, because there is no outbound transport yet. Events stay `pending`.
+
+### Security
+- The worker has its own PostgreSQL role: no payloads, headers, destinations, token hashes or users.
+- The worker refuses to start if its database login or grants are wrong.
+
+### Operations
+- Existing data volumes need the worker role created by hand, or a recreated volume (docs/deployment.md).
+
 ## 2026-12-09 — Outbox dispatcher (T025)
 ### Added
 - Outbox dispatcher (`python -m app.workers.dispatcher`, `dispatcher` Compose service).

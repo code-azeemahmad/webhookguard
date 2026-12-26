@@ -1,0 +1,33 @@
+"""Event state machine (T030, ADR-025).
+
+Transitions within one delivery generation. Terminal states have no way out: a replay (T034)
+starts a new generation instead of reviving the old one.
+"""
+
+from collections.abc import Mapping
+
+from app.modules.events.models import EventStatus
+
+_S = EventStatus
+
+ALLOWED_TRANSITIONS: Mapping[EventStatus, frozenset[EventStatus]] = {
+    _S.PENDING: frozenset({_S.PROCESSING, _S.DEAD, _S.CANCELLED}),
+    # To itself: an expired lease is re-claimed. To pending: released before work started.
+    _S.PROCESSING: frozenset(
+        {_S.PROCESSING, _S.PENDING, _S.DELIVERED, _S.RETRY_SCHEDULED, _S.DEAD, _S.CANCELLED}
+    ),
+    _S.RETRY_SCHEDULED: frozenset({_S.PROCESSING, _S.DEAD, _S.CANCELLED}),
+    _S.DELIVERED: frozenset(),
+    _S.DEAD: frozenset(),
+    _S.CANCELLED: frozenset(),
+}
+TERMINAL_STATUSES = frozenset(s for s, targets in ALLOWED_TRANSITIONS.items() if not targets)
+
+
+class InvalidTransitionError(RuntimeError):
+    """Programming error: a state change the state machine does not allow."""
+
+
+def ensure_transition(current: EventStatus, new: EventStatus) -> None:
+    if new not in ALLOWED_TRANSITIONS[current]:
+        raise InvalidTransitionError(f"{current.value} -> {new.value}")

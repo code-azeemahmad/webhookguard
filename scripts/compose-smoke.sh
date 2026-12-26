@@ -23,6 +23,7 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^WG_OWNER_DB_PASSWORD=.*|WG_OWNER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_DISPATCHER_DB_PASSWORD=.*|WG_DISPATCHER_DB_PASSWORD=$(rand)|" \
+    -e "s|^WG_WORKER_DB_PASSWORD=.*|WG_WORKER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_API_PASSWORD=.*|WG_REDIS_API_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_WORKER_PASSWORD=.*|WG_REDIS_WORKER_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_DISPATCHER_PASSWORD=.*|WG_REDIS_DISPATCHER_PASSWORD=$(rand)|" \
@@ -336,6 +337,41 @@ done
 [ "$(dc ps --format '{{.Health}}' dispatcher)" = "healthy" ] || fail "dispatcher must be healthy"
 pass "dispatcher published every outbox record; worker received the captured event; healthy"
 
+# --- Delivery claims (T030, ADR-025) ------------------------------------------------------
+claimed=""
+for _ in $(seq 1 15); do
+  if dc logs --no-color --no-log-prefix worker | grep -F '"delivery_released"' | grep -qF "$captured_event"; then
+    claimed=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$claimed" ] || fail "worker did not claim and release $captured_event"
+# The ID published by hand above matches no event: a message is only a hint.
+dc logs --no-color --no-log-prefix worker | grep -F '"delivery_not_claimed"' | grep -F "$event_id" \
+  | grep -qF '"unavailable"' || fail "an unknown event ID must be refused"
+# No transport yet (T031/T032): the event must not look delivered or lose an attempt.
+[ "$(app_psql "SELECT status, attempt_count, claim_token IS NULL FROM webhook_events WHERE id = '$captured_event'")" = "pending|0|t" ] \
+  || fail "released event must be pending with no attempts used"
+pass "worker claimed and released the captured event; unknown event ID refused"
+
+worker_psql() {
+  (PGPASSWORD="$(env_value WG_WORKER_DB_PASSWORD)"
+   dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_WORKER_DB_USER)" \
+     -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
+}
+[ "$(worker_psql "SELECT count(*) FROM webhook_events WHERE status = 'pending'")" = "2" ] \
+  || fail "worker role must read event state"
+for denied in 'SELECT body FROM webhook_events' 'SELECT headers FROM webhook_events' \
+              'SELECT destination_url FROM webhook_endpoints' 'SELECT capture_token_hash FROM webhook_endpoints' \
+              'SELECT count(*) FROM users' 'SELECT id FROM outbox' 'DELETE FROM webhook_events' \
+              'UPDATE webhook_endpoints SET paused_at = NULL' 'CREATE TABLE smoke_should_fail (i int)'; do
+  if worker_psql "$denied" >/dev/null 2>&1; then fail "worker role must not be able to: $denied"; fi
+done
+contains "$(dc exec -T worker printenv DATABASE_URL)" "postgresql://$(env_value WG_WORKER_DB_USER):" \
+  || fail "worker must connect as its own database role"
+pass "worker role: event state and endpoint limits only; no payloads, destinations or DDL"
+
 # The dispatcher's database role sees outbox claim columns only (ADR-024).
 dispatcher_psql() {
   # A subshell: PGPASSWORD changes only for this call and is passed by name, never on argv.
@@ -382,7 +418,7 @@ pass "api logs are all JSON and contain no capture token"
 
 for svc in worker dispatcher; do
   svc_logs="$(dc logs --no-color --no-log-prefix "$svc")"
-  for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD" "$(env_value WG_DISPATCHER_DB_PASSWORD)"; do
+  for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD" "$(env_value WG_DISPATCHER_DB_PASSWORD)" "$(env_value WG_WORKER_DB_PASSWORD)"; do
     contains "$svc_logs" "$pw" && fail "password leaked to $svc logs"
   done
   contains "$svc_logs" "$payload_secret" && fail "payload leaked to $svc logs"

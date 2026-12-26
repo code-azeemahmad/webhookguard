@@ -29,6 +29,10 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
         frozenset({"OutboxRecord"}),
         "dispatcher (system process): claims due outbox records by lease (ADR-024)",
     ),
+    ("app/modules/delivery/claims.py", "DeliveryClaimer"): (
+        frozenset({"WebhookEvent", "WebhookEndpoint"}),
+        "worker (system process): claims one event by lease (ADR-025)",
+    ),
 }
 # Modules allowed to construct TenantContext from an id.
 TENANT_CONTEXT_FACTORIES = {
@@ -36,6 +40,8 @@ TENANT_CONTEXT_FACTORIES = {
     "app/db/tenancy.py",
     # Ingestion: the capture token, not a principal, identifies the tenant (ADR-017 cat. 2).
     "app/modules/endpoints/capture.py",
+    # Worker: the claimed row, never the message, identifies the tenant (ADR-017 cat. 3).
+    "app/modules/delivery/claims.py",
 }
 
 STATEMENT_FUNCS = {"select", "update", "delete", "insert"}

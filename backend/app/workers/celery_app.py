@@ -5,6 +5,8 @@ Redis is transport only (ADR-002): no result backend, and messages carry identif
 (T030) and the sweeper (T035) as the authoritative recovery path.
 """
 
+import uuid
+from collections.abc import Callable
 from typing import Any
 
 from celery import Celery
@@ -69,13 +71,26 @@ def celery_config(broker_url: str) -> dict[str, Any]:
     }
 
 
-def create_celery_app(settings: Settings) -> Celery:
+def _ignore(_: uuid.UUID) -> None:
+    """For apps that only publish: they register the task but never run it."""
+
+
+def create_celery_app(
+    settings: Settings, process_event: Callable[[uuid.UUID], None] = _ignore
+) -> Celery:
+    """``process_event`` handles each valid event ID; the worker passes its processor."""
     if settings.redis_url is None:
         raise ValueError("REDIS_URL is not configured")
     broker_url = validate_redis_url(settings.redis_url.get_secret_value())
     app = Celery("webhookguard", set_as_current=False)
     app.conf.update(celery_config(broker_url))
-    app.task(name=DELIVER_EVENT_TASK, ignore_result=True, typing=False)(deliver_event)
+
+    def deliver(*args: object, **kwargs: object) -> None:
+        deliver_event(process_event, *args, **kwargs)
+
+    # shared=False: Celery otherwise copies the first app's task into every later app in the
+    # process, which would run the wrong ``process_event``.
+    app.task(name=DELIVER_EVENT_TASK, ignore_result=True, typing=False, shared=False)(deliver)
     app.steps["consumer"].add(HeartbeatStep)
     return app
 

@@ -1,10 +1,11 @@
-"""Post-migration privilege adjustments (ADR-012/013, ADR-024).
+"""Post-migration privilege adjustments (ADR-012/013, ADR-024, ADR-025).
 
 The init script's default privileges give the app role DML on every table the owner
 creates, including ``alembic_version``. The app must never rewrite migration state.
 
 The dispatcher role gets no default privileges: only the outbox columns its claims read and
-write (ADR-024), so the process cannot read event bodies or any other tenant data.
+write (ADR-024), so the process cannot read event bodies or any other tenant data. The worker
+role works the same way: it gets the event state and endpoint settings its claims use (ADR-025).
 """
 
 import re
@@ -35,6 +36,17 @@ DISPATCHER_OUTBOX_UPDATE = (
     "publish_attempts",
     "last_publish_error",
 )
+# What DeliveryClaimer reads and writes. No bodies, headers, destinations or token hashes:
+# T031/T032 add what the transport needs.
+WORKER_EVENT_UPDATE = (
+    "status",
+    "attempt_count",
+    "next_attempt_at",
+    "claim_token",
+    "lease_expires_at",
+)
+WORKER_EVENT_SELECT = ("id", "user_id", "endpoint_id", "current_generation", *WORKER_EVENT_UPDATE)
+WORKER_ENDPOINT_SELECT = ("id", "user_id", "max_attempts", "paused_at", "deleted_at")
 
 
 def _quoted_role(connection: Connection, role: str, setting: str) -> str:
@@ -58,20 +70,46 @@ def restrict_app_role(connection: Connection, role: str) -> None:
         )
 
 
+def _has_column(connection: Connection, table: str, column: str) -> bool:
+    found = connection.execute(
+        text(
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = :t AND column_name = :c"
+        ),
+        {"t": table, "c": column},
+    ).scalar()
+    return found is not None
+
+
+def _grant(
+    connection: Connection, role: str, privilege: str, table: str, columns: tuple[str, ...]
+) -> None:
+    # Constant table and column names; ``role`` is already validated and quoted.
+    connection.execute(text(f"GRANT {privilege} ({', '.join(columns)}) ON {table} TO {role}"))
+
+
 def grant_dispatcher_role(connection: Connection, role: str) -> None:
     """Column-level outbox access for the dispatcher. Idempotent; a no-op before 0008."""
     quoted = _quoted_role(connection, role, "MIGRATION_DISPATCHER_ROLE")
-    has_claims = connection.execute(
-        text(
-            "SELECT 1 FROM information_schema.columns "
-            "WHERE table_schema = current_schema() AND table_name = 'outbox' "
-            "AND column_name = 'claim_token'"
-        )
-    ).scalar()
-    if has_claims is None:
+    if not _has_column(connection, "outbox", "claim_token"):
         return
-    # Constant column lists; SELECT ... FOR UPDATE needs UPDATE on at least one column.
-    select_cols = ", ".join(DISPATCHER_OUTBOX_SELECT)
-    update_cols = ", ".join(DISPATCHER_OUTBOX_UPDATE)
-    connection.execute(text(f"GRANT SELECT ({select_cols}) ON outbox TO {quoted}"))
-    connection.execute(text(f"GRANT UPDATE ({update_cols}) ON outbox TO {quoted}"))
+    # SELECT ... FOR UPDATE needs UPDATE on at least one column.
+    _grant(connection, quoted, "SELECT", "outbox", DISPATCHER_OUTBOX_SELECT)
+    _grant(connection, quoted, "UPDATE", "outbox", DISPATCHER_OUTBOX_UPDATE)
+
+
+def grant_worker_role(connection: Connection, role: str) -> None:
+    """Column-level access for delivery claims, and nothing else on those tables.
+
+    Replaces earlier grants (a table-level REVOKE also removes column grants), so access
+    cannot accumulate across versions; before 0009 the role is left with none.
+    """
+    quoted = _quoted_role(connection, role, "MIGRATION_WORKER_ROLE")
+    for table in ("webhook_events", "webhook_endpoints"):
+        if _has_column(connection, table, "id"):
+            connection.execute(text(f"REVOKE ALL ON {table} FROM {quoted}"))
+    if not _has_column(connection, "webhook_events", "claim_token"):
+        return
+    _grant(connection, quoted, "SELECT", "webhook_events", WORKER_EVENT_SELECT)
+    _grant(connection, quoted, "UPDATE", "webhook_events", WORKER_EVENT_UPDATE)
+    _grant(connection, quoted, "SELECT", "webhook_endpoints", WORKER_ENDPOINT_SELECT)

@@ -1,10 +1,11 @@
 """Worker tasks. Messages carry identifiers only (FR-10); PostgreSQL holds the data.
 
-Task bodies stay thin (coding-standards): delivery logic arrives with the claim in T030.
+Task bodies stay thin (coding-standards): the claim lives in delivery.py (ADR-025).
 """
 
 import logging
 import uuid
+from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +23,8 @@ def parse_event_id(value: object) -> uuid.UUID | None:
     return parsed if str(parsed) == value else None
 
 
-def deliver_event(*args: object, **kwargs: object) -> None:
-    """Deliver one event. Until T030 it only validates and records receipt.
+def deliver_event(process: Callable[[uuid.UUID], None], *args: object, **kwargs: object) -> None:
+    """Validate one message and hand its event ID to ``process``.
 
     Malformed messages are dropped (acked) rather than raised: retrying cannot fix them.
     Their contents are never logged.
@@ -36,3 +37,4 @@ def deliver_event(*args: object, **kwargs: object) -> None:
         )
         return
     logger.info("delivery_task_received", extra={"event_id": str(event_id)})
+    process(event_id)

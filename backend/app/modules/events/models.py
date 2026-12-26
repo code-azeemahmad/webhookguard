@@ -10,11 +10,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     LargeBinary,
     String,
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -37,9 +39,14 @@ class DedupeOutcome(StrEnum):
 
 
 class EventStatus(StrEnum):
-    """Delivery state. Later tasks (T030+) add the delivery states."""
+    """Delivery state of the current generation. Transitions: states.py (ADR-025)."""
 
     PENDING = "pending"
+    PROCESSING = "processing"  # claimed by a worker until lease_expires_at
+    RETRY_SCHEDULED = "retry_scheduled"  # due at next_attempt_at
+    DELIVERED = "delivered"
+    DEAD = "dead"  # every attempt used up
+    CANCELLED = "cancelled"  # its endpoint was deleted before delivery
 
 
 def _sql_values(values: type[StrEnum]) -> str:
@@ -58,6 +65,17 @@ class WebhookEvent(TenantOwned, Base):
         ),
         # Alembic does not compare CHECK text: a test pins the database to EventStatus.
         CheckConstraint(f"status IN ({_sql_values(EventStatus)})", name="status_known"),
+        CheckConstraint("current_generation >= 1", name="generation_positive"),
+        CheckConstraint("attempt_count >= 0", name="attempt_count_non_negative"),
+        CheckConstraint(
+            "(status = 'processing') = (claim_token IS NOT NULL)"
+            " AND (status = 'processing') = (lease_expires_at IS NOT NULL)",
+            name="claim_iff_processing",
+        ),
+        CheckConstraint(
+            "(status = 'retry_scheduled') = (next_attempt_at IS NOT NULL)",
+            name="next_attempt_iff_scheduled",
+        ),
         CheckConstraint("jsonb_typeof(headers) = 'array'", name="headers_array"),
         CheckConstraint(
             f"dedupe_outcome IN ({_sql_values(DedupeOutcome)})", name="dedupe_outcome_known"
@@ -92,5 +110,13 @@ class WebhookEvent(TenantOwned, Base):
     dedupe_key: Mapped[str | None] = mapped_column(Text, default=None)
     dedupe_outcome: Mapped[str] = mapped_column(String(DEDUPE_OUTCOME_MAX_LENGTH))
     status: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
+    # A replay (T034) starts a new generation; attempts are counted per generation.
+    current_generation: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    # Attempts claimed so far, including ones whose worker crashed (ADR-025).
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # The delivery claim currently holding the event, and when it may be taken over.
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
