@@ -13,7 +13,7 @@ DEFAULT_MAX_REQUEST_SIZE = 1_048_576  # 1 MiB starting value; see assumptions #9
 # Application-level ingestion header bounds; Nginx allows up to 4 x 16 KiB (ADR-020).
 DEFAULT_MAX_REQUEST_HEADER_COUNT = 100
 DEFAULT_MAX_REQUEST_HEADER_BYTES = 32_768
-DEFAULT_RETRY_LIMIT = 8  # provisional default; endpoints may override (ADR-018)
+DEFAULT_RETRY_LIMIT = 12  # about 10 hours of retries (ADR-030); endpoints may override
 DEFAULT_DELIVERY_TIMEOUT_SECONDS = 10.0
 MIN_SECRET_KEY_LENGTH = 32
 PLACEHOLDER_MARKER = "change-me"  # values from .env.example

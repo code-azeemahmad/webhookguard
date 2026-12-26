@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — More attempts by default
+### Changed
+- `DEFAULT_RETRY_LIMIT` is 12 instead of 8, so retries cover about 10 hours on average. Only new endpoints get it: existing ones keep the number they were created with. An `.env` file that sets the old value still overrides it.
+
 ## 2026-12-26 — Retry schedule (T033)
 ### Added
 - Failed deliveries wait longer after each attempt: a random time up to 1 minute at first, doubling to at most 6 hours. ADR-030.

@@ -86,7 +86,7 @@ async def test_create_returns_capture_url_once_and_reads_never_include_it(app: F
         token = created["capture_token"]
         assert created["capture_url"] == f"{ORIGIN}/webhooks/in/{token}"
         assert created["status"] == "active"
-        assert (created["max_attempts"], created["timeout_seconds"]) == (8, 10)
+        assert (created["max_attempts"], created["timeout_seconds"]) == (12, 10)
 
         listed = (await owner.get(ENDPOINTS)).json()["data"]
         fetched = await owner.get(f"{ENDPOINTS}/{created['id']}")
