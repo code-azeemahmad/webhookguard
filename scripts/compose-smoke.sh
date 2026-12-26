@@ -276,7 +276,7 @@ contains "$redelivery" '"duplicate":true' || fail "redelivery not reported as du
 event_of() { python3 -c 'import json, sys; print(json.loads(sys.stdin.read().rsplit(" ", 1)[0])["data"]["event_id"])'; }
 [ "$(event_of <<<"$first_delivery")" = "$(event_of <<<"$redelivery")" ] \
   || fail "redelivery must return the original event_id"
-[ "$(app_psql "SELECT count(*) FROM webhook_events WHERE dedupe_key = 'github:smoke-delivery-1'") $(app_psql 'SELECT count(*) FROM outbox')" = "1 2" ] \
+[ "$(app_psql "SELECT count(*) FROM webhook_events WHERE dedupe_key = 'github:smoke-delivery-1'") $(app_psql "SELECT count(*) FROM outbox o JOIN webhook_events e ON e.id = o.event_id WHERE e.dedupe_key = 'github:smoke-delivery-1'")" = "1 1" ] \
   || fail "redelivery must not store a second event or outbox record"
 pass "dedupe through nginx: redelivery answered 200 with the original event, nothing stored"
 
@@ -398,10 +398,11 @@ done
 # The ID published by hand above matches no event: a message is only a hint.
 dc logs --no-color --no-log-prefix worker | grep -F '"delivery_not_claimed"' | grep -F "$event_id" \
   | grep -qF '"unavailable"' || fail "an unknown event ID must be refused"
-attempt="$(app_psql "SELECT e.attempt_count, a.attempt_number, a.status, a.error_type, a.http_status_code IS NULL
-                     FROM webhook_events e JOIN delivery_attempts a ON a.event_id = e.id WHERE e.id = '$captured_event'")"
+# The first attempt only: a retry waits a random time, which can be almost none (ADR-030).
+attempt="$(app_psql "SELECT attempt_number, status, error_type, http_status_code IS NULL
+                     FROM delivery_attempts WHERE event_id = '$captured_event' AND attempt_number = 1")"
 case "$attempt" in
-  "1|1|failed|connection|t" | "1|1|failed|timeout|t") ;;
+  "1|failed|connection|t" | "1|failed|timeout|t") ;;
   *) fail "unexpected attempt record: $attempt" ;;
 esac
 pass "worker attempted the captured event through the proxy and recorded the failure; unknown event ID refused"
@@ -411,7 +412,7 @@ worker_psql() {
    dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_WORKER_DB_USER)" \
      -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
 }
-[ "$(worker_psql "SELECT count(*) FROM webhook_events WHERE status = 'retry_scheduled'")" = "2" ] \
+[ "$(worker_psql "SELECT count(*) FROM webhook_events WHERE attempt_count > 0")" = "2" ] \
   || fail "worker role must read event state"
 for denied in 'SELECT capture_token_hash FROM webhook_endpoints' 'SELECT dedupe_key FROM webhook_events' \
               'SELECT email FROM users' 'SELECT id FROM outbox' 'DELETE FROM webhook_events' \
@@ -430,7 +431,7 @@ dispatcher_psql() {
    dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_DISPATCHER_DB_USER)" \
      -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
 }
-[ "$(dispatcher_psql 'SELECT count(*) FROM outbox WHERE published_at IS NOT NULL')" = "2" ] \
+[ "$(dispatcher_psql 'SELECT count(DISTINCT event_id) FROM outbox WHERE published_at IS NOT NULL')" = "2" ] \
   || fail "dispatcher role must read outbox claim columns"
 for denied in 'SELECT body FROM webhook_events' 'SELECT destination_url FROM webhook_endpoints' \
               'SELECT email FROM users' "UPDATE webhook_events SET status = 'dead'" 'DELETE FROM outbox' \
@@ -446,9 +447,11 @@ receipts() {
   dc logs --no-color --no-log-prefix worker | grep -F '"delivery_task_received"' | grep -cF "$captured_event" || true
 }
 before="$(receipts)"
-app_psql "UPDATE webhook_events SET next_attempt_at = now() WHERE id = '$captured_event'" >/dev/null
 resent=""
 for _ in $(seq 1 30); do
+  # In the loop: an attempt that was already due may be running at first.
+  app_psql "UPDATE webhook_events SET next_attempt_at = now() WHERE id = '$captured_event'
+            AND status = 'retry_scheduled' AND next_attempt_at > now()" >/dev/null
   if [ "$(receipts)" -gt "$before" ]; then resent=1; break; fi
   sleep 1
 done

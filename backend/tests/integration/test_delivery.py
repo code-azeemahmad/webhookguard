@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from app.db.engine import create_sync_db_engine
 from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim, DeliveryClaimer
 from app.modules.delivery.forwarding import AttemptResult
 from app.modules.delivery.models import AttemptStatus
+from app.modules.delivery.retries import retry_delay
 from app.modules.delivery.transport import OutboundTransport
 from app.workers.delivery import DeliveryProcessor
 from tests.integration.seeding import seed_captures
@@ -156,15 +158,16 @@ def test_success_sends_the_captured_request_and_records_it(
     assert SECRET not in logged and "thanks" not in logged and "k1" not in logged
 
 
-@pytest.mark.parametrize("status", ["302 Found", "400 Bad Request", "503 Unavailable"])
-def test_failure_is_retried_after_five_minutes_without_following_redirects(
+@pytest.mark.parametrize("status", ["302 Found", "404 Not Found", "503 Unavailable"])
+def test_failure_is_retried_later_without_following_redirects(
     engine: Engine,
     process: DeliveryProcessor,
     receiver: TlsReceiver,
     event_id: uuid.UUID,
     status: str,
 ) -> None:
-    _answer(receiver, status, f"Location: https://{RECEIVER_HOST}/elsewhere\r\n", b"no")
+    headers = f"Location: https://{RECEIVER_HOST}/elsewhere\r\nRetry-After: 300\r\n"
+    _answer(receiver, status, headers, b"no")
 
     process(event_id)
 
@@ -178,7 +181,41 @@ def test_failure_is_retried_after_five_minutes_without_following_redirects(
     assert (attempt["http_status_code"], attempt["response_body_excerpt"]) == (int(code), "no")
 
 
-def test_no_answer_is_recorded_by_kind(
+def test_wait_grows_with_the_attempts(
+    engine: Engine,
+    process: DeliveryProcessor,
+    receiver: TlsReceiver,
+    event_id: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    longest = partial(retry_delay, rng=lambda: 1.0)
+    monkeypatch.setattr("app.workers.delivery.retry_delay", longest)
+    _answer(receiver, "500 Oops")
+    waits = []
+    for _ in range(3):
+        process(event_id)
+        waits.append(_event(engine)["retry_in"])
+        _execute(engine, "UPDATE webhook_events SET next_attempt_at = now()")
+
+    assert [round(wait / 60) for wait in waits] == [1, 2, 4]
+
+
+def test_gone_destination_is_given_up_at_once(
+    engine: Engine, process: DeliveryProcessor, receiver: TlsReceiver, event_id: uuid.UUID
+) -> None:
+    _answer(receiver, "410 Gone", "Retry-After: 60\r\n")
+
+    process(event_id)
+    process(event_id)
+
+    assert len(receiver.requests) == 1
+    event = _event(engine)
+    assert (event["status"], event["attempt_count"], event["last_error"]) == ("dead", 1, "http_410")
+    assert event["retry_in"] is None
+    assert [a["status"] for a in _attempts(engine)] == ["failed"]
+
+
+def test_blocked_destination_is_given_up_at_once(
     engine: Engine, process: DeliveryProcessor, receiver: TlsReceiver, event_id: uuid.UUID
 ) -> None:
     receiver.connect_reply = b"HTTP/1.1 407 Request rejected by proxy\r\n\r\n"
@@ -186,7 +223,7 @@ def test_no_answer_is_recorded_by_kind(
     process(event_id)
 
     event = _event(engine)
-    assert (event["status"], event["last_error"]) == ("retry_scheduled", "blocked")
+    assert (event["status"], event["last_error"]) == ("dead", "blocked")
     [attempt] = _attempts(engine)
     assert (attempt["status"], attempt["error_type"]) == ("failed", "blocked")
     assert attempt["http_status_code"] is None and attempt["response_headers"] is None
@@ -196,7 +233,7 @@ def test_event_is_retried_until_the_attempt_limit_and_then_dead(
     engine: Engine, process: DeliveryProcessor, receiver: TlsReceiver, event_id: uuid.UUID
 ) -> None:
     _execute(engine, "UPDATE webhook_endpoints SET max_attempts = 2")
-    _answer(receiver, "500 Oops")
+    _answer(receiver, "500 Oops", "Retry-After: 60\r\n")
 
     process(event_id)
     process(event_id)  # not due yet

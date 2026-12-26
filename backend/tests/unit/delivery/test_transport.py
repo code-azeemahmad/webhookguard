@@ -338,7 +338,8 @@ def test_ipv6_literal_is_blocked_before_connecting(
     ("reply", "kind"),
     [
         (b"407 Request rejected by proxy", FailureKind.BLOCKED),
-        (b"400 Bad Request", FailureKind.BLOCKED),
+        (b"400 Bad Request", FailureKind.CONNECTION),
+        (b"404 Not Found", FailureKind.CONNECTION),  # perhaps not our proxy at all
         (b"504 Gateway timeout", FailureKind.TIMEOUT),
         (b"502 Bad gateway", FailureKind.CONNECTION),
         (b"429 Too Many Requests", FailureKind.PROXY_UNAVAILABLE),

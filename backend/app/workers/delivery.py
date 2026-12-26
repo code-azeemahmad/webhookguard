@@ -26,7 +26,9 @@ from app.modules.delivery.forwarding import (
     failure_result,
     response_result,
 )
+from app.modules.delivery.retries import retry_delay
 from app.modules.delivery.transport import FailureKind, OutboundError, OutboundTransport
+from app.modules.events.models import EventStatus
 from app.workers.process import db_error_level, describe_db_error
 
 logger = logging.getLogger(__name__)
@@ -34,8 +36,8 @@ logger = logging.getLogger(__name__)
 # Longer than the task hard time limit (120 s), so a claim never expires under a running task.
 DELIVERY_LEASE = timedelta(seconds=180)
 
-# Until T033 adds backoff, jitter and Retry-After (product owner, 2026-12-26).
-RETRY_DELAY = timedelta(minutes=5)
+# After an outage of our own proxy. The attempt is refunded, so there is nothing to count up.
+NOT_SENT_RETRY_DELAY = timedelta(minutes=5)
 
 # Waits before saving a known outcome again. Losing it means a duplicate delivery, or a dead
 # event that was in fact delivered.
@@ -136,11 +138,16 @@ class DeliveryProcessor:
         return claim, webhook
 
     def _settle(self, claim: DeliveryClaim, result: AttemptResult) -> None:
+        delay = None
+        if result.error_type is not None:
+            delay = retry_delay(
+                result.error_type, result.http_status_code, result.retry_after, claim.attempt_number
+            )
         # If every try fails the event stays claimed, and the lease has to run out.
         for wait in (*SETTLE_RETRY_SECONDS, None):
             try:
                 with self._sessions() as session:
-                    status = DeliveryClaimer(session).settle(claim, result, RETRY_DELAY)
+                    status = DeliveryClaimer(session).settle(claim, result, delay)
                     session.commit()
                 break
             except SQLAlchemyError as exc:
@@ -159,13 +166,18 @@ class DeliveryProcessor:
             "error": result.last_error or "none",
             "duration_ms": result.duration_ms,
         }
-        logger.info("delivery_attempt_finished", extra={**_ids(claim), **outcome})
+        if status is EventStatus.RETRY_SCHEDULED and delay is not None:
+            outcome["retry_in_seconds"] = round(delay.total_seconds())
+        # A permanent failure loses the event: many at once may be our own egress policy's fault.
+        given_up = result.error_type is not None and delay is None
+        level = logging.WARNING if given_up else logging.INFO
+        logger.log(level, "delivery_attempt_finished", extra={**_ids(claim), **outcome})
 
     def _release(self, claim: DeliveryClaim, kind: FailureKind) -> None:
         """Nothing was sent, and it was our fault: the customer keeps the attempt."""
         try:
             with self._sessions() as session:
-                released = DeliveryClaimer(session).release(claim, kind.value, RETRY_DELAY)
+                released = DeliveryClaimer(session).release(claim, kind.value, NOT_SENT_RETRY_DELAY)
                 session.commit()
         except SQLAlchemyError as exc:
             _log_failure("delivery_release_failed", exc, _ids(claim))
