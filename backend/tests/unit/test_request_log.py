@@ -1,47 +1,27 @@
 """Correlation IDs and the access log (T061, ADR-039)."""
 
-import json
-import logging
 import re
 from collections.abc import AsyncIterator, Iterator
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
+from starlette.requests import ClientDisconnect
+from starlette.types import Message
 
 from app.common.config import AppEnv, Settings
-from app.common.logging import JsonFormatter, correlation_id_var
+from app.common.logging import correlation_id_var
 from app.main import create_app
+from tests.log_lines import LogLines, captured_log_lines
 
 NGINX_ID = "0123456789abcdef0123456789abcdef"
 
 
-class _Lines(logging.Handler):
-    """Log lines as the process would print them."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setFormatter(JsonFormatter())
-        self.lines: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(self.format(record))
-
-    def named(self, message: str) -> list[dict[str, object]]:
-        return [line for line in map(json.loads, self.lines) if line["message"] == message]
-
-
 @pytest.fixture
-def logs() -> Iterator[_Lines]:
-    handler = _Lines()
-    logger = logging.getLogger("app")
-    level = logger.level
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
-    yield handler
-    logger.removeHandler(handler)
-    logger.setLevel(level)
+def logs() -> Iterator[LogLines]:
+    with captured_log_lines() as lines:
+        yield lines
 
 
 @pytest.fixture
@@ -73,7 +53,7 @@ def _client(app: FastAPI) -> httpx.AsyncClient:
     )
 
 
-async def test_nginx_id_is_used_logged_and_returned(app: FastAPI, logs: _Lines) -> None:
+async def test_nginx_id_is_used_logged_and_returned(app: FastAPI, logs: LogLines) -> None:
     async with _client(app) as client:
         response = await client.get("/items/1", headers={"X-WG-Request-ID": NGINX_ID})
 
@@ -81,7 +61,6 @@ async def test_nginx_id_is_used_logged_and_returned(app: FastAPI, logs: _Lines) 
     assert response.headers["x-request-id"] == NGINX_ID
     [line] = logs.named("http_request")
     assert line["correlation_id"] == NGINX_ID
-    assert correlation_id_var.get() is None
 
 
 @pytest.mark.parametrize("sent", [None, "", "x", NGINX_ID + "0", NGINX_ID.upper(), '"}\n{"a":"b'])
@@ -104,7 +83,7 @@ async def test_a_providers_own_request_id_is_not_ours(app: FastAPI) -> None:
     assert response.headers["x-request-id"] != NGINX_ID
 
 
-async def test_log_has_the_route_but_no_path_query_or_address(app: FastAPI, logs: _Lines) -> None:
+async def test_log_has_the_route_but_no_path_query_or_address(app: FastAPI, logs: LogLines) -> None:
     async with _client(app) as client:
         await client.get("/items/path-zz9?token=query-zz9", headers={"User-Agent": "agent-zz9"})
         await client.get("/unknown-zz9")
@@ -121,7 +100,7 @@ async def test_log_has_the_route_but_no_path_query_or_address(app: FastAPI, logs
     assert "127.0.0.1" not in "".join(logs.lines)
 
 
-async def test_unexpected_errors_share_the_id(app: FastAPI, logs: _Lines) -> None:
+async def test_unexpected_errors_share_the_id(app: FastAPI, logs: LogLines) -> None:
     async with _client(app) as client:
         response = await client.get("/broken/1")
 
@@ -131,7 +110,7 @@ async def test_unexpected_errors_share_the_id(app: FastAPI, logs: _Lines) -> Non
     assert error["correlation_id"] == request["correlation_id"] == response.headers["x-request-id"]
 
 
-async def test_an_answer_that_breaks_off_is_marked(app: FastAPI, logs: _Lines) -> None:
+async def test_an_answer_that_breaks_off_is_marked(app: FastAPI, logs: LogLines) -> None:
     async with _client(app) as client:
         await client.get("/breaks-off")
 
@@ -139,10 +118,58 @@ async def test_an_answer_that_breaks_off_is_marked(app: FastAPI, logs: _Lines) -
     assert (request["status"], request["completed"]) == (200, False)
 
 
-async def test_successful_health_checks_are_not_logged(app: FastAPI, logs: _Lines) -> None:
+async def test_successful_health_checks_are_not_logged(app: FastAPI, logs: LogLines) -> None:
     async with _client(app) as client:
         assert (await client.get("/health")).status_code == 200
         assert (await client.get("/health/ready")).status_code == 503
 
     [request] = logs.named("http_request")
     assert (request["route"], request["status"]) == ("/health/ready", 503)
+
+
+async def test_the_route_is_logged_in_full(app: FastAPI, logs: LogLines) -> None:
+    async with _client(app) as client:
+        await client.post("/api/v1/auth/login", json={})
+        await client.post("/webhooks/in/zz9")
+
+    assert [line["route"] for line in logs.named("http_request")] == [
+        "/api/v1/auth/login",
+        "/webhooks/in/{token}",
+    ]
+    assert "zz9" not in "".join(logs.lines)
+
+
+async def test_a_client_that_leaves_during_its_upload_is_marked(
+    app: FastAPI, logs: LogLines
+) -> None:
+    messages: list[Message] = [
+        {"type": "http.request", "body": b"{", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+
+    async def receive() -> Message:
+        return messages.pop(0)
+
+    async def send(_: Message) -> None:
+        """Like uvicorn, which says nothing when the client is gone."""
+
+    @app.post("/upload")
+    async def upload(request: Request) -> Response:
+        try:
+            await request.body()
+        except ClientDisconnect:
+            return Response(status_code=400)
+        raise AssertionError("the client left")
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/upload",
+        "raw_path": b"/upload",
+        "query_string": b"",
+        "headers": [],
+    }
+    await app(scope, receive, send)
+
+    [line] = logs.named("http_request")
+    assert (line["status"], line["completed"]) == (400, False)

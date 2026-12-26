@@ -1,6 +1,5 @@
 """Public ingestion through the HTTP API (T020/T023, ADR-020)."""
 
-import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -16,6 +15,7 @@ from app.db.engine import create_migration_engine
 from app.main import create_app
 from app.modules.ingestion import router as ingestion_router
 from app.modules.ingestion.request_capture import read_bounded_body
+from tests.log_lines import captured_log_lines
 
 pytestmark = pytest.mark.integration
 
@@ -334,20 +334,18 @@ async def test_malformed_content_length_is_rejected_by_the_app(app: FastAPI) -> 
     assert response.status_code == 400
 
 
-async def test_log_joins_the_request_to_its_event_without_the_token(
-    app: FastAPI, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_log_joins_the_request_to_its_event_without_the_token(app: FastAPI) -> None:
     endpoint = await _endpoint(app)
-    caplog.set_level(logging.INFO, logger="app")
 
-    async with _client(app) as client:
-        response = await client.post(_capture_path(endpoint), content=b"body-zz9")
+    with captured_log_lines() as logs:
+        async with _client(app) as client:
+            response = await client.post(_capture_path(endpoint), content=b"body-zz9")
 
-    [captured] = [record for record in caplog.records if record.message == "event_captured"]
-    assert vars(captured)["event_id"] == response.json()["data"]["event_id"]
-    assert vars(captured)["duplicate"] is False
-    [request] = [record for record in caplog.records if record.message == "http_request"]
-    assert vars(request)["route"] == "/webhooks/in/{token}"
-    logged = " ".join(str(vars(record)) for record in caplog.records)
+    [captured], [request] = logs.named("event_captured"), logs.named("http_request")
+    assert captured["event_id"] == response.json()["data"]["event_id"]
+    assert captured["duplicate"] is False
+    request_id = response.headers["x-request-id"]
+    assert captured["correlation_id"] == request["correlation_id"] == request_id
+    logged = "".join(logs.lines)
     assert endpoint["capture_token"] not in logged
     assert "zz9" not in logged

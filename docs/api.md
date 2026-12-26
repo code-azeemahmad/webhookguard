@@ -2,7 +2,7 @@
 
 Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webhook ingestion. All resource operations must enforce tenant ownership server-side.
 
-Every answer from the API has an `X-Request-ID` header. Quote it when you ask for support.
+Every answer from the API has an `X-Request-ID` header. Quote it when you ask for support. Answers that Nginx gives itself, such as its own `429` and `413`, do not have one.
 
 ## Authentication
 | Method | Path | Purpose |
