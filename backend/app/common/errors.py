@@ -75,9 +75,10 @@ def _default_message(status_code: int) -> str:
         return GENERIC_HTTP_ERROR_MESSAGE
 
 
-def _route_template(scope: Scope) -> str:
+def route_template(scope: Scope) -> str:
     """Route template (e.g. /webhooks/in/{token}), never the concrete path with secrets."""
-    route = scope.get("route")
+    # An included router's own route lacks the router's prefix; FastAPI keeps the full one here.
+    route = scope.get("fastapi", {}).get("effective_route_context") or scope.get("route")
     path = getattr(route, "path", None)
     return path if isinstance(path, str) else UNMATCHED_ROUTE
 
@@ -141,7 +142,7 @@ class UnhandledErrorMiddleware:
             logger.error(
                 "unhandled_exception",
                 exc_info=exc,
-                extra={"method": scope.get("method"), "route": _route_template(scope)},
+                extra={"method": scope.get("method"), "route": route_template(scope)},
             )
             if response_started:
                 raise

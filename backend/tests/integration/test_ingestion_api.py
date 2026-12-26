@@ -15,6 +15,7 @@ from app.db.engine import create_migration_engine
 from app.main import create_app
 from app.modules.ingestion import router as ingestion_router
 from app.modules.ingestion.request_capture import read_bounded_body
+from tests.log_lines import captured_log_lines
 
 pytestmark = pytest.mark.integration
 
@@ -331,3 +332,20 @@ async def test_malformed_content_length_is_rejected_by_the_app(app: FastAPI) -> 
     )
     response = await transport.handle_async_request(request)
     assert response.status_code == 400
+
+
+async def test_log_joins_the_request_to_its_event_without_the_token(app: FastAPI) -> None:
+    endpoint = await _endpoint(app)
+
+    with captured_log_lines() as logs:
+        async with _client(app) as client:
+            response = await client.post(_capture_path(endpoint), content=b"body-zz9")
+
+    [captured], [request] = logs.named("event_captured"), logs.named("http_request")
+    assert captured["event_id"] == response.json()["data"]["event_id"]
+    assert captured["duplicate"] is False
+    request_id = response.headers["x-request-id"]
+    assert captured["correlation_id"] == request["correlation_id"] == request_id
+    logged = "".join(logs.lines)
+    assert endpoint["capture_token"] not in logged
+    assert "zz9" not in logged

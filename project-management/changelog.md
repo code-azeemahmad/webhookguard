@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Request IDs and access log (T061)
+### Added
+- Every API answer has an `X-Request-ID`. The same ID is in the logs of Nginx and the API.
+- One log line per API request, without path, query string or client address, and one that names the event of each capture. ADR-039.
+
 ## 2026-12-26 — Hiding secrets in payloads (T043)
 ### Security
 - The events API replaces secrets in query strings, JSON and form bodies and destination answers with `[redacted]`, by field name. Deliveries and replays still send the original. ADR-038.

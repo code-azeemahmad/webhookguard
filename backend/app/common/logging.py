@@ -42,14 +42,14 @@ SENSITIVE_KEY_MARKERS = (
     "redis-url",
 )
 
-# Uvicorn's access log records full paths, which will include capture tokens
-# (/webhooks/in/{token}). It stays disabled; a redacting access log arrives in T061.
+# Uvicorn's access log records full paths, which include capture tokens
+# (/webhooks/in/{token}). It stays disabled; RequestLogMiddleware logs requests instead.
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 UVICORN_ACCESS_LOGGER = "uvicorn.access"
 # They log full destination URLs at INFO and request headers at DEBUG.
 HTTP_CLIENT_LOGGERS = ("httpx", "httpcore")
 
-# Populated by request middleware (T061); read here so every log line carries it.
+# Set by RequestLogMiddleware; read here so every log line carries it.
 correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 
 _STANDARD_RECORD_ATTRS = frozenset(

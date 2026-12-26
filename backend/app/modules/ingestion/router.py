@@ -4,6 +4,7 @@ Authenticated by the unguessable capture token only: no session, API key, or CSR
 The token is part of the path, so nothing here logs the path (logs use the route template).
 """
 
+import logging
 from datetime import datetime
 from http import HTTPStatus
 from typing import Any
@@ -26,6 +27,7 @@ from app.modules.ingestion.request_capture import (
 )
 from app.modules.ingestion.service import capture_not_found
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["ingestion"])
 
 
@@ -65,6 +67,11 @@ async def capture_webhook(
     # Read and bound the whole request before the transaction begins.
     captured = await _capture(request, limits, received_at)
     result = await service.ingest(token, captured)
+    # Joins the request's ID to the event's, which the worker logs (ADR-039).
+    logger.info(
+        "event_captured",
+        extra={"event_id": str(result.event_id), "duplicate": result.duplicate},
+    )
     if result.duplicate:
         # Already stored: 200 so the provider stops retrying (ADR-022).
         response.status_code = HTTPStatus.OK
