@@ -75,11 +75,17 @@ function nextStep(event: Event): ReactNode {
   return event.status === "pending" ? <p>Waiting to be sent</p> : null;
 }
 
-function Item({ mark, children }: { mark: string; children: ReactNode }) {
+type ItemProps = { mark: string; before?: ReactNode; children: ReactNode };
+
+/** `before` stands above the mark: it belongs to the time since the last item. */
+function Item({ mark, before, children }: ItemProps) {
   return (
-    <li className="relative pb-6 pl-6 last:pb-0">
-      <span aria-hidden className={`absolute top-1.5 -left-[7px] size-3 rounded-full ${mark}`} />
-      {children}
+    <li className="pb-6 pl-6 last:pb-0">
+      {before && <div className="mb-6 text-sm text-muted">{before}</div>}
+      <div className="relative">
+        <span aria-hidden className={`absolute top-1.5 -left-[31px] size-3 rounded-full ${mark}`} />
+        {children}
+      </div>
     </li>
   );
 }
@@ -90,10 +96,7 @@ function AttemptItem({ attempt, previous }: { attempt: Attempt; previous?: Attem
   const waited =
     previous?.completed_at && Date.parse(attempt.started_at) - Date.parse(previous.completed_at);
   return (
-    <Item mark={look}>
-      {!!waited && waited > 0 && (
-        <p className="-mt-3 mb-3 text-sm text-muted">{duration(waited)} later</p>
-      )}
+    <Item mark={look} before={!!waited && waited > 0 && `${duration(waited)} later`}>
       <p>
         <span className="font-medium">
           Attempt {attempt.attempt_number}: {name}

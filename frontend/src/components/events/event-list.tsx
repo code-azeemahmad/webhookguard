@@ -84,7 +84,7 @@ function Results({ filters, nameOf }: ResultsProps) {
 }
 
 const COLUMNS = ["Event", "Endpoint", "Received", "Status", "Attempts", "Next attempt", "Last error"];
-const CELL = "px-4 py-3";
+const CELL = "px-3 py-3";
 
 function Table({ events, nameOf }: { events: Event[]; nameOf: ResultsProps["nameOf"] }) {
   return (
@@ -123,7 +123,7 @@ function Table({ events, nameOf }: { events: Event[]; nameOf: ResultsProps["name
                   <Time value={event.next_attempt_at} />
                 )}
               </td>
-              <td className={`${CELL} min-w-48`}>
+              <td className={`${CELL} min-w-44`}>
                 {event.last_error && errorText(event.last_error)}
               </td>
             </tr>
