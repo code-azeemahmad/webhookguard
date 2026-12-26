@@ -30,8 +30,11 @@
 
 - **Upgrading to T042 (ADR-034):** set `ENCRYPTION_KEYS`, run the migration, update the worker, then the API. A worker from before T042 would send unsigned requests for endpoints that sign. After rolling back the worker, the same applies.
 
+- **Upgrading to T041 (ADR-036):** run the migration (`0015`), then update every API process before anyone turns signature checks on. An older API accepts every capture unchecked, also after a rollback. The migration's downgrade refuses to run while secrets exist.
+- `verification_unavailable` at ERROR in the API's log means that it has no key for an endpoint's secret. Captures of that endpoint get `503` and are not stored. Put the missing key back (see Encryption keys).
+
 ## Encryption keys
-`ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
+`ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
 
 **Keep a copy apart from the database backups.** Without the keys, every signing secret is lost and every customer has to set up a new one. Whoever has both can read the secrets.
 
@@ -76,4 +79,4 @@ Implemented (T005, ADR-014): lint/types, unit + integration tests with an 80% co
 Automate encrypted PostgreSQL backups and point-in-time recovery where supported. Perform restore drills. Define payload and attempt retention, deletion policies, and legal/privacy obligations before production.
 
 ## Clock synchronisation
-Hosts running the API or the worker must keep their clocks synchronised (NTP). The worker's clock gives signed deliveries their timestamp (ADR-034): if it is wrong by more than the receivers' tolerance, they refuse those deliveries, which use up their attempts and end as `dead`. Stripe signature verification rejects timestamps more than 300 s from our clock, in either direction (ADR-021), and sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.
+Hosts running the API or the worker must keep their clocks synchronised (NTP). The worker's clock gives signed deliveries their timestamp (ADR-034): if it is wrong by more than the receivers' tolerance, they refuse those deliveries, which use up their attempts and end as `dead`. Stripe signature verification rejects timestamps more than 300 s from the API's clock, in either direction (ADR-021): endpoints that check Stripe signatures then refuse genuine events. Also, sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.

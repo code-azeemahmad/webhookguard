@@ -21,7 +21,7 @@ Priority labels: **P0** required for MVP correctness; **P1** production-readines
 - FR-16 (P0): Replay preserves prior history and is represented as a new delivery generation/execution.
 - FR-17 (P1): Atomic claims and processing leases prevent concurrent execution and permit crash recovery.
 - FR-18 (P1): A sweeper recovers due work, pending outbox records, and expired leases.
-- FR-19 (P1): Provider-specific inbound signature verification uses exact raw bytes and constant-time comparison.
+- FR-19 (P1): Provider-specific inbound signature verification uses exact raw bytes and constant-time comparison. Implemented (ADR-021, ADR-036).
 - FR-20 (P1): Outbound requests can be signed with an endpoint-specific secret.
 - FR-21 (P1): Sensitive headers and payload fields are redacted in UI/logs.
 - FR-22 (P1): Sensitive secrets are encrypted at rest with rotation support.

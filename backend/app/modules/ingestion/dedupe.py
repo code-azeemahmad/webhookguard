@@ -2,7 +2,9 @@
 
 Keys come only from an explicitly configured source; identical payloads are never
 duplicates by themselves. Keys are namespaced by their source, so changing an endpoint's
-strategy never matches keys taken from somewhere else.
+strategy never matches keys taken from somewhere else. Verified requests have a namespace of
+their own: a forgery stored before the endpoint checked signatures cannot make a genuine event
+a duplicate (ADR-036).
 """
 
 import hashlib
@@ -21,6 +23,7 @@ PRESET_HEADERS = {
     DedupeStrategy.SHOPIFY: "x-shopify-webhook-id",
 }
 STRIPE_ID_FIELD = "id"
+VERIFIED_NAMESPACE = "verified"
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,13 @@ def _stripe_event_id(body: bytes) -> str | None:
     return event_id if isinstance(event_id, str) and event_id else None
 
 
-def dedupe_key(strategy: DedupeStrategy, header: str | None, request: CapturedRequest) -> DedupeKey:
+def dedupe_key(
+    strategy: DedupeStrategy,
+    header: str | None,
+    request: CapturedRequest,
+    *,
+    verified: bool = False,
+) -> DedupeKey:
     if strategy is DedupeStrategy.NONE:
         return DedupeKey(DedupeOutcome.DISABLED, None)
     if strategy is DedupeStrategy.STRIPE:
@@ -84,4 +93,6 @@ def dedupe_key(strategy: DedupeStrategy, header: str | None, request: CapturedRe
         namespace = strategy.value
     if value is None:
         return _MISSING
+    if verified:
+        namespace = f"{VERIFIED_NAMESPACE}:{namespace}"
     return DedupeKey(DedupeOutcome.KEYED, _bounded(namespace, value))

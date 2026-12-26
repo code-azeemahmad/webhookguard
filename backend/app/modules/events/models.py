@@ -6,6 +6,7 @@ from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ColumnElement,
     DateTime,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     bindparam,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -130,6 +132,8 @@ class WebhookEvent(TenantOwned, Base):
     # Namespaced by source, e.g. "github:<delivery id>"; NULL unless dedupe_outcome = keyed.
     dedupe_key: Mapped[str | None] = mapped_column(Text, default=None)
     dedupe_outcome: Mapped[str] = mapped_column(String(DEDUPE_OUTCOME_MAX_LENGTH))
+    # The provider's signature was checked at capture (ADR-036). False: the endpoint did not check.
+    signature_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     status: Mapped[str] = mapped_column(String(STATUS_MAX_LENGTH))
     # A replay (ADR-031) starts a new generation; attempts are counted per generation.
     current_generation: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))

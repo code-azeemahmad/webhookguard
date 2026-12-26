@@ -715,7 +715,7 @@
 
 **Limits:**
 - The signature covers the event ID, the timestamp and the body. It does not cover the query string, the generation and attempt headers, or the forwarded headers.
-- A signature proves that WebhookGuard sent the request, not that the provider did. Whoever has the capture URL can have a body of their own signed and delivered. An API key can no longer get the capture URL of an existing endpoint (ADR-035). Providers' signatures are checked from T041 on; until then receivers must check them (security review).
+- A signature proves that WebhookGuard sent the request, not that the provider did. Whoever has the capture URL can have a body of their own signed and delivered. An API key can no longer get the capture URL of an existing endpoint (ADR-035). Endpoints that check the provider's signature (ADR-036) refuse such requests; for the others, receivers must check it (security review).
 - Receivers that use a Standard Webhooks library must pass it our three headers under the standard names.
 - Whoever has both the database and `ENCRYPTION_KEYS` can read the secrets. The API can decrypt too, although it only needs to encrypt.
 - If the keys are lost, every customer needs a new secret.
@@ -737,9 +737,36 @@
 
 **Limits:**
 - Rotation cannot be automated with an API key.
-- Someone who learns the capture URL itself can still send events to it. Verifying providers' signatures (T041) closes that for providers that sign.
+- Someone who learns the capture URL itself can still send events to it. Checking providers' signatures (ADR-036) closes that for providers that sign.
 
 **Reason:** the T042 security review, ADR-033, ADR-034.
+
+### ADR-036: Checking providers' signatures at capture
+**Decision (product owner approved the design, 2026-12-26):**
+- **Opt-in per endpoint:** the owner chooses `stripe`, `github` or `shopify` and enters that provider's secret. Other endpoints accept every request as before.
+- **Reject, do not store:** a missing, wrong or expired signature gets `401 SIGNATURE_INVALID`. Nothing is stored or delivered. The answer does not say what was wrong.
+- **Order:** URL, pause, signature, duplicates (ADR-022). A forged request never gets `duplicate` or an event ID.
+- **If it cannot be checked** (missing encryption key, unknown provider): `503 VERIFICATION_UNAVAILABLE`, and `verification_unavailable` at ERROR. With several secrets, a request is accepted if a readable one verifies it.
+- **What the owner sees:** the time and reason of the last rejection, on the current secret's row, written at most once a minute. If writing it fails, the request is still rejected.
+- **Duplicates:** verified events have keys of their own (`verified:github:…`). An unchecked event stored earlier, maybe a forgery, cannot make a genuine one a duplicate.
+- **Routes:** `PUT` and `DELETE /endpoints/{id}/signature-verification`, dashboard session only. A leaked API key could otherwise turn the check off.
+  - A replaced secret is accepted for 24 hours more. Another replacement in that time gets `409 ROTATION_IN_PROGRESS`; `expire_old_now` ends older secrets at once. So does changing the provider, or replacing a secret that can no longer be decrypted.
+  - Repeating the current provider and secret changes nothing.
+  - Secrets are 16–255 printable ASCII characters, so a secret with other characters has to be replaced at the provider. Stripe's must start with `whsec_`, which catches a pasted API key.
+  - Changes are audited without the secret, and count towards the change limits (ADR-033).
+- **Changes and captures take turns:** a capture locks the endpoint (ADR-018) and reads the secrets after that, so it follows every change that committed first.
+- **Schema (migration `0015`):** table `endpoint_verification_secrets`, encrypted as in ADR-034, for the API's role only; column `signature_verified` on events, `false` for earlier ones. The re-encrypt command covers both tables with secrets.
+
+**Limits:**
+- With a wrong secret, genuine events are refused. Stripe and Shopify send them again, GitHub does not.
+- GitHub and Shopify sign neither the time nor the delivery ID. Whoever has a genuine request and the capture URL can send it again under a new ID (ADR-021).
+- An event sent both before and after the check was turned on or off may be stored twice.
+- Other providers cannot be checked yet.
+- An API from before T041 accepts everything unchecked (`docs/deployment.md`).
+
+**Rejected:** storing rejected requests with a mark. Anyone with the capture URL could fill the disk (there are no quotas yet, T047), and they could never be delivered: we would sign a forgery with the customer's secret.
+
+**Reason:** FR-19, ADR-021, ADR-022, ADR-034, docs/security.md.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

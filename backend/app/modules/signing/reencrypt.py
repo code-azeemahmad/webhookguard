@@ -10,6 +10,7 @@ import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -19,9 +20,21 @@ from app.common.encryption import EncryptedValue, SecretCipher, UndecryptableErr
 from app.common.logging import configure_logging
 from app.db.engine import create_sync_db_engine
 from app.modules.signing.models import EndpointSigningSecret
-from app.modules.signing.secrets import encryption_context
+from app.modules.signing.secrets import encryption_context as signing_context
+from app.modules.verification.models import EndpointVerificationSecret
+from app.modules.verification.secrets import encryption_context as verification_context
 
 logger = logging.getLogger(__name__)
+
+type StoredSecret = EndpointSigningSecret | EndpointVerificationSecret
+type SecretModel = type[EndpointSigningSecret] | type[EndpointVerificationSecret]
+# Every table with encrypted secrets. One missing here is lost when the old key is removed.
+SECRET_MODELS: tuple[SecretModel, ...] = (EndpointSigningSecret, EndpointVerificationSecret)
+
+
+def _context(secret: StoredSecret) -> bytes:
+    build = signing_context if isinstance(secret, EndpointSigningSecret) else verification_context
+    return build(secret.user_id, secret.endpoint_id, secret.id)
 
 
 class _Outcome(StrEnum):
@@ -46,29 +59,30 @@ class SecretReencryptor:
 
     def run(self) -> ReencryptionResult:
         with self._sessions() as session:
-            ids = session.scalars(select(EndpointSigningSecret.id)).all()
-        counts = Counter(self._process(secret_id) for secret_id in ids)
+            found = [
+                (model, secret_id)
+                for model in SECRET_MODELS
+                for secret_id in session.scalars(select(model.id))
+            ]
+        counts = Counter(self._process(model, secret_id) for model, secret_id in found)
         return ReencryptionResult(
             counts[_Outcome.CHANGED], counts[_Outcome.UNCHANGED], counts[_Outcome.FAILED]
         )
 
-    def _process(self, secret_id: uuid.UUID) -> _Outcome | None:
+    def _process(self, model: SecretModel, secret_id: uuid.UUID) -> _Outcome | None:
         """One transaction per secret: holding several could deadlock with a rotation. None if
         the secret was deleted meanwhile."""
         with self._sessions() as session:
-            secret = session.scalar(
-                select(EndpointSigningSecret)
-                .where(EndpointSigningSecret.id == secret_id)
-                .with_for_update()
-            )
+            statement = select(model).where(model.id == secret_id).with_for_update()
+            secret = cast(StoredSecret | None, session.scalar(statement))
             if secret is None:
                 return None
             outcome = self._reencrypt(secret)
             session.commit()
             return outcome
 
-    def _reencrypt(self, secret: EndpointSigningSecret) -> _Outcome:
-        context = encryption_context(secret.user_id, secret.endpoint_id, secret.id)
+    def _reencrypt(self, secret: StoredSecret) -> _Outcome:
+        context = _context(secret)
         try:
             # Also when it names the first key already: that ID may have been used before for
             # another key, which must then not be removed.

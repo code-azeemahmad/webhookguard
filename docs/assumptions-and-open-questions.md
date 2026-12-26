@@ -17,8 +17,8 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 
 ## Decisions needed before production
 - ~~Are organizations/workspaces required from first release, or is one user the tenant?~~ Resolved: the user is the tenant for the MVP (ADR-017).
-- How does an owner release a dedupe key that was claimed by a forged or wrong request (purge the event, or release the key alone)? Until T041 verifies signatures, anyone holding the capture URL can claim a key first (ADR-022). Decide with retention/replay work (T034).
-- What is the policy for unsigned providers? (Missing provider event IDs: stored as new, ADR-022.) Also: should a missing, invalid or expired signature reject the capture (`401`) or store it flagged? Decide in T041 (ADR-021).
+- How does an owner release a dedupe key that was claimed by a forged or wrong request (purge the event, or release the key alone)? On endpoints that do not check signatures, anyone holding the capture URL can claim a key first (ADR-022). Decide with retention/replay work (T034).
+- What is the policy for unsigned providers? (Missing provider event IDs: stored as new, ADR-022.) ~~Should a missing, invalid or expired signature reject the capture or store it flagged?~~ Resolved: reject with `401` (ADR-036).
 - ~~Should HTTP destinations be prohibited, or allowed only by explicit opt-in?~~ Resolved: HTTPS only (ADR-018).
 - What are payload, attempt, audit, and log retention periods?
 - Are request payloads encrypted at rest beyond database/disk encryption?

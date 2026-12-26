@@ -2,6 +2,17 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Checking providers' signatures (T041)
+### Added
+- Endpoints can check the signatures of Stripe, GitHub and Shopify. Requests without a valid one get `401 SIGNATURE_INVALID` and are not stored. `PUT /api/v1/endpoints/{id}/signature-verification` turns this on or replaces the secret, `DELETE` turns it off. ADR-036.
+- Endpoint responses have a `verification` field with the last rejection. Events have `signature_verified`.
+
+### Security
+- On endpoints that check signatures, knowing the capture URL is no longer enough to send events, or to block a genuine one with a forged duplicate. Only a dashboard session can change the check.
+
+### Operations
+- Migration `0015`. Update every API process before anyone turns the check on: older ones accept everything unchecked.
+
 ## 2026-12-26 — New capture URLs need a dashboard login
 ### Changed
 - **API keys can no longer issue a new capture token** (`POST /endpoints/{id}/rotate-token` → `403 SESSION_REQUIRED`). Rotate in a dashboard session. ADR-035.

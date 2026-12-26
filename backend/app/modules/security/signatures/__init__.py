@@ -1,6 +1,6 @@
 """Inbound webhook signature verification adapters (FR-19, ADR-021).
 
-Wired into ingestion, with per-endpoint provider choice and encrypted secrets, in T041.
+Used by ``app/modules/verification`` with each endpoint's provider and secrets (ADR-036).
 Callers accept a request only if ``outcome.accepted``; an unknown provider must reject the
 capture, never skip verification.
 """

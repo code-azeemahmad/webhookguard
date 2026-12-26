@@ -16,9 +16,15 @@ from app.api.rate_limits import limited
 from app.common.envelope import success
 from app.common.rate_limits import CHANGES
 from app.modules.auth.dependencies import no_store
-from app.modules.endpoints.dependencies import EndpointServiceDep, SigningServiceDep
+from app.modules.endpoints.dependencies import (
+    EndpointServiceDep,
+    SecretsInfoDep,
+    SigningServiceDep,
+    VerificationServiceDep,
+)
 from app.modules.endpoints.models import WebhookEndpoint
 from app.modules.endpoints.schemas import (
+    ConfigureVerificationRequest,
     CreateEndpointRequest,
     CreateSigningSecretRequest,
     EndpointOut,
@@ -26,31 +32,41 @@ from app.modules.endpoints.schemas import (
     IssuedSigningSecretOut,
     SigningOut,
     UpdateEndpointRequest,
+    VerificationOut,
 )
+from app.modules.endpoints.secrets_info import NO_SECRETS, SecretsInfo
 from app.modules.endpoints.service import EndpointUpdate, IssuedEndpoint
-from app.modules.signing.service import NOT_SIGNING, SigningInfo
+from app.modules.verification.service import VerificationInfo
 
 router = APIRouter(prefix="/endpoints", tags=["endpoints"], dependencies=[Depends(no_store)])
 CHANGE_LIMIT = [Depends(limited(CHANGES))]
 
 
-def _with_signing(out: dict[str, Any], signing: SigningInfo) -> dict[str, Any]:
-    return {**out, "signing": SigningOut.model_validate(signing).model_dump(mode="json")}
+def _with_secrets(out: dict[str, Any], secrets: SecretsInfo) -> dict[str, Any]:
+    return {
+        **out,
+        "signing": SigningOut.model_validate(secrets.signing).model_dump(mode="json"),
+        "verification": _verification_out(secrets.verification),
+    }
 
 
-def _out(endpoint: WebhookEndpoint, signing: SigningInfo) -> dict[str, Any]:
+def _verification_out(info: VerificationInfo) -> dict[str, Any]:
+    return VerificationOut.model_validate(info).model_dump(mode="json")
+
+
+def _out(endpoint: WebhookEndpoint, secrets: SecretsInfo) -> dict[str, Any]:
     out = EndpointOut.model_validate(endpoint).model_dump(mode="json")
-    return _with_signing(out, signing)
+    return _with_secrets(out, secrets)
 
 
-def _issued_out(issued: IssuedEndpoint, signing: SigningInfo) -> dict[str, Any]:
+def _issued_out(issued: IssuedEndpoint, secrets: SecretsInfo) -> dict[str, Any]:
     endpoint = EndpointOut.model_validate(issued.endpoint)
     out = IssuedEndpointOut(
         **endpoint.model_dump(exclude={"status"}),  # computed again by the subclass
         capture_token=issued.capture_token,
         capture_url=issued.capture_url,
     )
-    return _with_signing(out.model_dump(mode="json"), signing)
+    return _with_secrets(out.model_dump(mode="json"), secrets)
 
 
 # Principal parameters come first: credentials are checked before the service is built.
@@ -70,16 +86,16 @@ async def create_endpoint(
         body.timeout_seconds,
         dedupe=body.dedupe,
     )
-    return success(_issued_out(issued, NOT_SIGNING))
+    return success(_issued_out(issued, NO_SECRETS))
 
 
 @router.get("")
 async def list_endpoints(
-    tenant: CurrentTenant, service: EndpointServiceDep, signing: SigningServiceDep
+    tenant: CurrentTenant, service: EndpointServiceDep, secrets: SecretsInfoDep
 ) -> dict[str, Any]:
     endpoints = await service.list_endpoints(tenant)
-    info = await signing.info_by_endpoint(tenant)
-    return success([_out(e, info.get(e.id, NOT_SIGNING)) for e in endpoints])
+    info = await secrets.by_endpoint(tenant)
+    return success([_out(e, info(e.id)) for e in endpoints])
 
 
 @router.get("/{endpoint_id}")
@@ -87,10 +103,10 @@ async def get_endpoint(
     endpoint_id: uuid.UUID,
     tenant: CurrentTenant,
     service: EndpointServiceDep,
-    signing: SigningServiceDep,
+    secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
     endpoint = await service.get(tenant, endpoint_id)
-    return success(_out(endpoint, await signing.info(tenant, endpoint_id)))
+    return success(_out(endpoint, await secrets.one(tenant, endpoint_id)))
 
 
 @router.patch("/{endpoint_id}", dependencies=CHANGE_LIMIT)
@@ -100,12 +116,12 @@ async def update_endpoint(
     tenant: CurrentTenant,
     actor: CurrentActor,
     service: EndpointServiceDep,
-    signing: SigningServiceDep,
+    secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
     fields = body.model_dump(exclude_unset=True, exclude={"dedupe_strategy", "dedupe_header"})
     update = EndpointUpdate(**fields, dedupe=body.dedupe)
     endpoint = await service.update(tenant, actor, endpoint_id, update)
-    return success(_out(endpoint, await signing.info(tenant, endpoint_id)))
+    return success(_out(endpoint, await secrets.one(tenant, endpoint_id)))
 
 
 @router.delete("/{endpoint_id}", dependencies=CHANGE_LIMIT)
@@ -125,10 +141,10 @@ async def pause_endpoint(
     tenant: CurrentTenant,
     actor: CurrentActor,
     service: EndpointServiceDep,
-    signing: SigningServiceDep,
+    secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
     endpoint = await service.pause(tenant, actor, endpoint_id)
-    return success(_out(endpoint, await signing.info(tenant, endpoint_id)))
+    return success(_out(endpoint, await secrets.one(tenant, endpoint_id)))
 
 
 @router.post("/{endpoint_id}/resume", dependencies=CHANGE_LIMIT)
@@ -137,10 +153,10 @@ async def resume_endpoint(
     tenant: CurrentTenant,
     actor: CurrentActor,
     service: EndpointServiceDep,
-    signing: SigningServiceDep,
+    secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
     endpoint = await service.resume(tenant, actor, endpoint_id)
-    return success(_out(endpoint, await signing.info(tenant, endpoint_id)))
+    return success(_out(endpoint, await secrets.one(tenant, endpoint_id)))
 
 
 # A session only (ADR-035): with a new capture URL, a leaked key could have its own events
@@ -151,10 +167,10 @@ async def rotate_capture_token(
     tenant: SessionTenant,
     actor: CurrentActor,
     service: EndpointServiceDep,
-    signing: SigningServiceDep,
+    secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
     issued = await service.rotate_token(tenant, actor, endpoint_id)
-    return success(_issued_out(issued, await signing.info(tenant, endpoint_id)))
+    return success(_issued_out(issued, await secrets.one(tenant, endpoint_id)))
 
 
 # A session only (ADR-034): with a new secret, a leaked key could forge requests to the receiver.
@@ -184,4 +200,35 @@ async def delete_signing_secret(
     signing: SigningServiceDep,
 ) -> dict[str, Any]:
     await signing.remove(tenant, actor, endpoint_id)
+    return success(None)
+
+
+# A session only (ADR-036): a leaked key could turn the check off, or enter a secret of its own.
+@router.put("/{endpoint_id}/signature-verification", dependencies=CHANGE_LIMIT)
+async def configure_verification(
+    endpoint_id: uuid.UUID,
+    body: ConfigureVerificationRequest,
+    tenant: SessionTenant,
+    actor: CurrentActor,
+    verification: VerificationServiceDep,
+) -> dict[str, Any]:
+    info = await verification.configure(
+        tenant,
+        actor,
+        endpoint_id,
+        body.provider,
+        body.secret.get_secret_value(),
+        body.expire_old_now,
+    )
+    return success(_verification_out(info))
+
+
+@router.delete("/{endpoint_id}/signature-verification", dependencies=CHANGE_LIMIT)
+async def remove_verification(
+    endpoint_id: uuid.UUID,
+    tenant: SessionTenant,
+    actor: CurrentActor,
+    verification: VerificationServiceDep,
+) -> dict[str, Any]:
+    await verification.remove(tenant, actor, endpoint_id)
     return success(None)

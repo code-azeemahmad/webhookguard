@@ -16,8 +16,8 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
 
 ### Endpoint contract (implemented, T014, ADR-018)
-- Accepts a dashboard session or an API key, except that only a session may change a destination, a capture token or a signing secret. All `/endpoints` responses send `Cache-Control: no-store`.
-- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at","signing": {"enabled","secret_created_at","old_secret_expires_at"}}`. It never contains the capture token, its hash or a signing secret.
+- Accepts a dashboard session or an API key, except that only a session may change a destination, a capture token, a signing secret or the checking of signatures. All `/endpoints` responses send `Cache-Control: no-store`.
+- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at","signing": {"enabled","secret_created_at","old_secret_expires_at"},"verification": {"enabled","provider","secret_created_at","old_secret_expires_at","last_rejected_at","last_rejection_reason"}}`. It never contains the capture token, its hash or a secret.
 - `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30, "dedupe_strategy"?: "none"|"stripe"|"github"|"shopify"|"header", "dedupe_header"?: "<header name>"}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The destination must be `https` on port 443 or 8443 (otherwise `422`; ADR-026). It is stored normalised (lowercase scheme and host, no final dot).
 - `GET /endpoints` → `200` list, newest first. `GET /endpoints/{id}` → `200` endpoint object.
 - `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`, `dedupe_strategy` (+ `dedupe_header`, only together with `dedupe_strategy`; switching away from `header` clears it); empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused. With an API key, a request that would change `destination_url` gets `403 SESSION_REQUIRED` and changes nothing; repeating the current URL is allowed (ADR-033).
@@ -27,6 +27,12 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
   - A replaced secret keeps signing for 24 hours (`old_secret_expires_at`), next to the new one. A further rotation in that time gets `409 ROTATION_IN_PROGRESS`.
   - `"expire_old_now": true` ends all older secrets at once: use it if one has leaked.
 - `DELETE /endpoints/{id}/signing-secret` → `200` `data: null`. Turns signing off at once; idempotent. Session only.
+- `PUT /endpoints/{id}/signature-verification` `{"provider": "stripe"|"github"|"shopify", "secret": "…", "expire_old_now": false}` → `200` with the `verification` object (T041, ADR-036). From then on, only captures with a valid signature of that provider are accepted (see Public ingestion). Session only.
+  - `secret` is the one the provider shows for this webhook: 16–255 printable ASCII characters, without spaces at the start or end. For Stripe it starts with `whsec_`. It is never shown again.
+  - A replaced secret is accepted for 24 hours more (`old_secret_expires_at`). Another replacement in that time gets `409 ROTATION_IN_PROGRESS`. `"expire_old_now": true` ends all older secrets at once, and so does changing the provider.
+  - Sending the current provider and secret again changes nothing.
+  - `last_rejected_at` and `last_rejection_reason` (`missing`, `invalid` or `expired`) show a recent rejection. They are updated at most once a minute and start empty with each new secret. If they keep changing after you entered a secret, it is probably the wrong one.
+- `DELETE /endpoints/{id}/signature-verification` → `200` `data: null`. Stops checking at once: every capture is accepted again. Idempotent. Session only.
 - `DELETE /endpoints/{id}` → `200` `data: null`. Soft delete: the capture token stops working, the endpoint disappears from all reads, and its history is kept. A second delete returns `404`.
 - Unknown, deleted, or another user's endpoint → `404 ENDPOINT_NOT_FOUND` for every operation.
 - Every change is recorded in the audit log (ADR-019).
@@ -53,7 +59,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
 | `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
-| `SESSION_REQUIRED` | 403 | API key used for key management, to change an endpoint's destination, to issue a new capture token, or to create, replace or remove a signing secret |
+| `SESSION_REQUIRED` | 403 | API key used for key management, to change an endpoint's destination, to issue a new capture token, to create, replace or remove a signing secret, or to change the checking of signatures |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
 | `INVALID_CURSOR` | 422 | The `cursor` is not one this list returned |
 | `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |
@@ -62,8 +68,10 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `ENDPOINT_LIMIT_REACHED` | 409 | 100 endpoints already exist |
 | `INVALID_DESTINATION` | 422 | Destination rejected by the service's save-time validation. HTTP clients normally get `VALIDATION_ERROR` first from the request schema; messages never echo the URL |
 | `INVALID_ENDPOINT_SETTINGS` | 422 | Name or delivery settings rejected by the service (HTTP clients normally get `VALIDATION_ERROR` first) |
-| `ROTATION_IN_PROGRESS` | 409 | The replaced signing secret is still valid; wait, or set `expire_old_now` |
+| `ROTATION_IN_PROGRESS` | 409 | The replaced secret is still valid; wait, or set `expire_old_now` |
 | `SIGNING_UNAVAILABLE` | 503 | This server has no `ENCRYPTION_KEYS` (never in staging or production) |
+| `SIGNATURE_INVALID` | 401 | Capture without a valid signature, on an endpoint that checks them. Nothing was stored |
+| `VERIFICATION_UNAVAILABLE` | 503 | The signature cannot be checked, because `ENCRYPTION_KEYS` or the secret's key is missing. Nothing was stored; `Retry-After: 60` |
 | `API_KEY_NOT_FOUND` | 404 | No such unrevoked key for this user |
 | `API_KEY_LIMIT_REACHED` | 409 | 25 unrevoked keys already exist |
 | `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
@@ -79,7 +87,7 @@ Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` wit
 |---|---|
 | Replays | 60 a minute and 2,000 a day per account |
 | `GET /events`, `/events/{id}`, `/events/{id}/attempts` | 300 a minute per account |
-| Creating, changing, pausing, resuming, rotating and deleting endpoints and signing secrets; creating API keys (revoking them is not limited) | 30 a minute and 300 a day per account |
+| Creating, changing, pausing, resuming, rotating and deleting endpoints and their secrets; creating API keys (revoking them is not limited) | 30 a minute and 300 a day per account |
 | Login | 10 a minute per client address, with short bursts of 10 |
 | Registration | 1 a minute per client address, with short bursts of 5 |
 | Captures | 20 a second per URL, bursts of 200; 100 a second per client address, bursts of 500 |
@@ -100,6 +108,8 @@ Sessions and API keys of one account count together.
 | POST | `/endpoints/{id}/rotate-token` | Issue a new capture token (shown once) |
 | POST | `/endpoints/{id}/signing-secret` | Create or replace the signing secret (shown once) |
 | DELETE | `/endpoints/{id}/signing-secret` | Turn signing off |
+| PUT | `/endpoints/{id}/signature-verification` | Check the provider's signatures, or replace the secret |
+| DELETE | `/endpoints/{id}/signature-verification` | Stop checking signatures |
 
 ## Events and attempts
 | Method | Path | Purpose |
@@ -112,7 +122,7 @@ Sessions and API keys of one account count together.
 
 Cancel is not implemented.
 
-**`GET /events`** returns the newest events first: `id`, `endpoint_id`, `status`, `generation`, `attempt_count`, `next_attempt_at`, `last_error`, `received_at`, `delivered_at`. All parameters are optional; unknown ones get `422`.
+**`GET /events`** returns the newest events first: `id`, `endpoint_id`, `status`, `generation`, `attempt_count`, `next_attempt_at`, `last_error`, `signature_verified`, `received_at`, `delivered_at`. `signature_verified` is `false` if the endpoint did not check signatures when the event was captured. All parameters are optional; unknown ones get `422`.
 
 | Parameter | Meaning |
 |---|---|
@@ -150,6 +160,9 @@ Use database aggregation and bounded date ranges.
 `POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements; other methods get `405`. Implemented in T020/T023 (ADR-020):
 - `202` `{"success": true, "data": {"event_id": "…", "duplicate": false}}`: sent only after the event and its outbox record commit. Any body and content type is accepted, including an empty body.
 - `200` `{"success": true, "data": {"event_id": "<original>", "duplicate": true}}`: the endpoint deduplicates and this key was already captured; nothing new is stored (ADR-022).
+- `401 SIGNATURE_INVALID`: the endpoint checks signatures, and this one is missing, wrong or too old (Stripe: more than 5 minutes). Nothing is stored. The answer does not say which; the owner sees it in `last_rejection_reason`. Stripe and Shopify send such events again, GitHub does not.
+- `503 VERIFICATION_UNAVAILABLE` with `Retry-After: 60`: the signature cannot be checked at the moment. Nothing is stored.
+- Order: URL, pause, signature, duplicates. A request without a valid signature never gets `duplicate` or an event ID.
 - `404 CAPTURE_NOT_FOUND`: unknown, malformed, rotated or deleted token, or an endpoint whose owner is deactivated. All of these get the same response.
 - `503 ENDPOINT_PAUSED` with `Retry-After: 60`: the endpoint is paused.
 - `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change held its lock for over 2 s.
@@ -197,7 +210,7 @@ def sent_by_webhookguard(secret: str, headers, body: bytes) -> bool:
     return any(hmac.compare_digest(expected, s.encode()) for s in signatures)
 ```
 
-**What a valid signature proves:** WebhookGuard sent the request. It does not prove that your provider did: anyone who has the capture URL can send an event to it, and we sign what we deliver. Keep checking the provider's own signature, which we forward unchanged.
+**What a valid signature proves:** WebhookGuard sent the request. It does not prove that your provider did: anyone who has the capture URL can send an event to it, and we sign what we deliver. To close that, let WebhookGuard check the provider's signature (`PUT /endpoints/{id}/signature-verification`), or keep checking it yourself: we forward it unchanged.
 
 The format is that of Standard Webhooks, so its libraries work too: pass them our three headers as `webhook-id`, `webhook-timestamp` and `webhook-signature`.
 

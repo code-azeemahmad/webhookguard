@@ -258,6 +258,7 @@ def test_dispatcher_role_can_dispatch_but_not_read_tenant_data(
             "SELECT body FROM webhook_events",
             "SELECT headers FROM webhook_events",
             "SELECT id FROM endpoint_signing_secrets",
+            "SELECT id FROM endpoint_verification_secrets",
             "SELECT destination_url FROM webhook_endpoints",
             "SELECT email FROM users",
             "SELECT last_publish_error FROM outbox",
@@ -396,6 +397,58 @@ def test_signing_secrets_migration_refuses_to_drop_secrets(
         engine.dispose()
 
 
+SEED_VERIFICATION_SECRET = """
+    INSERT INTO endpoint_verification_secrets
+        (id, user_id, endpoint_id, provider, key_id, ciphertext, created_at)
+    SELECT gen_random_uuid(), user_id, id, 'github', 'k1', decode(repeat('00', 44), 'hex'), now()
+    FROM webhook_endpoints
+"""
+
+
+def test_verification_migration_keeps_events_and_refuses_to_drop_secrets(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from tests.integration.seeding import seed_captures
+
+    config = _config(monkeypatch, scratch_database_url)
+    command.upgrade(config, "head")
+    seed_captures(scratch_database_url, 1)
+    engine = create_migration_engine(scratch_database_url)
+    try:
+        command.downgrade(config, "0014")
+        command.upgrade(config, "head")  # with an event stored before the column existed
+        with engine.begin() as conn:
+            found = conn.execute(text("SELECT signature_verified FROM webhook_events"))
+            assert found.scalars().all() == [False]
+            conn.execute(text(SEED_VERIFICATION_SECRET))
+        for statement, constraint in (
+            (SEED_VERIFICATION_SECRET, "uq_endpoint_verification_secrets_current"),
+            ("UPDATE endpoint_verification_secrets SET provider = 'x'", "provider_known"),
+            (
+                "UPDATE endpoint_verification_secrets SET last_rejected_at = now()",
+                "rejection_has_reason",
+            ),
+            (
+                "UPDATE endpoint_verification_secrets"
+                " SET last_rejected_at = now(), last_rejection_reason = 'verified'",
+                "rejection_reason_known",
+            ),
+        ):
+            with pytest.raises(IntegrityError, match=constraint):
+                with engine.begin() as conn:
+                    conn.execute(text(statement))
+        with pytest.raises(Exception, match="refusing to downgrade"):
+            command.downgrade(config, "0014")
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM webhook_endpoints"))  # takes its secrets along
+        command.downgrade(config, "0014")
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
 def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
     monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
 ) -> None:
@@ -489,6 +542,7 @@ def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
             "SELECT created_at FROM endpoint_signing_secrets",
             "UPDATE endpoint_signing_secrets SET expires_at = NULL",
             "DELETE FROM endpoint_signing_secrets",
+            "SELECT id FROM endpoint_verification_secrets",
         ]
         for statement in denied:
             with worker_engine.connect() as conn:
@@ -547,6 +601,7 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
             "SELECT body FROM webhook_events",
             "SELECT headers FROM webhook_events",
             "SELECT id FROM endpoint_signing_secrets",
+            "SELECT id FROM endpoint_verification_secrets",
             "UPDATE webhook_events SET status = 'pending'",
             "SELECT destination_url FROM webhook_endpoints",
             "UPDATE webhook_endpoints SET paused_at = NULL",
