@@ -147,6 +147,13 @@ async def test_api_keys_can_manage_endpoints_and_are_recorded_as_actor(
             refused = await bearer.patch(url, json=moved)
             assert refused.status_code == 403
             assert refused.json()["error"]["code"] == "SESSION_REQUIRED"
+            # Otherwise a leaked key could learn a capture URL and have its own events delivered.
+            refused = await bearer.post(f"{url}/rotate-token")
+            assert refused.status_code == 403
+            assert refused.json()["error"]["code"] == "SESSION_REQUIRED"
+            assert (await bearer.post(f"{url}/resume")).status_code == 200
+        captured = await owner.post(f"/webhooks/in/{created['capture_token']}", content=b"{}")
+        assert captured.status_code == 202  # the refused rotation left the token alone
         assert (await owner.patch(url, json=moved)).status_code == 200
 
     rows = _audit_rows(clean_database)

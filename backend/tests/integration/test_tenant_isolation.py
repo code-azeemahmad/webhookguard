@@ -133,19 +133,19 @@ RESOURCE_FAMILIES = (
             Probe("PATCH", ENDPOINT, body=lambda _: {"name": "taken over"}),
             Probe("POST", ENDPOINT + "/pause"),
             Probe("POST", ENDPOINT + "/resume"),
-            Probe("POST", ENDPOINT + "/rotate-token"),
             Probe("DELETE", ENDPOINT),
         ),
         id_key="endpoint_id",
         accepts_api_keys=True,
     ),
     ResourceFamily(
-        name="signing_secrets",  # sessions only (ADR-034); seen as part of the endpoint
+        name="endpoint_secrets",  # sessions only (ADR-034); seen as part of the endpoint
         list_path="/api/v1/endpoints",
         create_path=None,
         create=_create_signed_endpoint,
         view=_view_endpoint,
         probes=(
+            Probe("POST", ENDPOINT + "/rotate-token"),
             Probe("POST", ENDPOINT + "/signing-secret", lambda _: {"expire_old_now": True}),
             Probe("DELETE", ENDPOINT + "/signing-secret"),
         ),

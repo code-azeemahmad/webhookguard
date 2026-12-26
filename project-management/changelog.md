@@ -2,6 +2,13 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — New capture URLs need a dashboard login
+### Changed
+- **API keys can no longer issue a new capture token** (`POST /endpoints/{id}/rotate-token` → `403 SESSION_REQUIRED`). Rotate in a dashboard session. ADR-035.
+
+### Security
+- A leaked API key can no longer get an endpoint's capture URL and have its own events signed and delivered.
+
 ## 2026-12-26 — Signed deliveries (T042)
 ### Added
 - Endpoints can sign what they deliver, so receivers can check that a request comes from WebhookGuard. `POST /api/v1/endpoints/{id}/signing-secret` creates or replaces the secret, `DELETE` turns signing off. How to check a signature: `docs/api.md`. ADR-034.

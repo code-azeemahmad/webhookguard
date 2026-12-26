@@ -1,4 +1,5 @@
-"""Endpoint routes (docs/api.md, ADR-018). Accept a session or an API key (ADR-016).
+"""Endpoint routes (docs/api.md, ADR-018). Accept a session or an API key (ADR-016),
+except where a route or the service asks for a session.
 
 Responses are never cached: they carry destination URLs, and creation/rotation responses
 carry the capture token or the signing secret.
@@ -142,10 +143,12 @@ async def resume_endpoint(
     return success(_out(endpoint, await signing.info(tenant, endpoint_id)))
 
 
+# A session only (ADR-035): with a new capture URL, a leaked key could have its own events
+# signed and delivered.
 @router.post("/{endpoint_id}/rotate-token", dependencies=CHANGE_LIMIT)
 async def rotate_capture_token(
     endpoint_id: uuid.UUID,
-    tenant: CurrentTenant,
+    tenant: SessionTenant,
     actor: CurrentActor,
     service: EndpointServiceDep,
     signing: SigningServiceDep,
