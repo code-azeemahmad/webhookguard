@@ -10,10 +10,14 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import Engine, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.config import AppEnv, Settings
 from app.db.engine import create_sync_db_engine
+from app.db.tenancy import TenantContext
 from app.main import create_app
+from app.modules.events.models import EventStatus
+from app.modules.events.repository import EventFilters, EventRepository
 
 pytestmark = pytest.mark.integration
 
@@ -103,6 +107,11 @@ async def account(app: FastAPI) -> AsyncIterator[Account]:
 def _execute(engine: Engine, sql: str, **params: Any) -> None:
     with engine.begin() as conn:
         conn.execute(text(sql), params)
+
+
+def _rows(engine: Engine, sql: str) -> list[Any]:
+    with engine.connect() as conn:
+        return list(conn.execute(text(sql)).all())
 
 
 def _received(engine: Engine, event_id: str, at: str) -> None:
@@ -278,6 +287,37 @@ async def test_another_accounts_filter_and_cursor_reveal_nothing(
     async with _account(app, "b@example.com") as other:
         assert await other.ids(endpoint_id=endpoint["id"]) == []
         assert await other.ids(cursor=cursor) == []
+
+
+@pytest.mark.parametrize("status", [EventStatus.DEAD, EventStatus.CANCELLED])
+async def test_rare_status_is_found_without_reading_the_history(
+    account: Account, engine: Engine, status: EventStatus
+) -> None:
+    event_id = await account.capture(await account.endpoint())
+    columns = "user_id, endpoint_id, method, query_string, headers, body, dedupe_outcome"
+    _execute(
+        engine,
+        f"INSERT INTO webhook_events (id, {columns}, status, delivered_at, received_at, created_at)"  # noqa: S608
+        f" SELECT gen_random_uuid(), {columns}, 'delivered', now(),"
+        " now() - n * interval '1 minute', now()"
+        " FROM webhook_events, generate_series(1, 5000) n WHERE id = :id",
+        id=event_id,
+    )
+    _execute(engine, "UPDATE webhook_events SET status = :s WHERE id = :id", s=status, id=event_id)
+    _execute(engine, "ANALYZE webhook_events")
+    [owner] = _rows(engine, "SELECT user_id FROM webhook_events LIMIT 1")
+
+    async with AsyncSession() as unused:
+        repository = EventRepository(unused, TenantContext(owner[0]))
+        statement = repository.page_statement(EventFilters(status=status), None, 51)
+    compiled = statement.compile(engine, compile_kwargs={"render_postcompile": True})
+    with engine.connect() as conn:
+        [plan] = conn.exec_driver_sql(
+            f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {compiled}", compiled.params
+        ).scalar_one()
+
+    assert plan["Plan"]["Actual Rows"] == 1
+    assert plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"] < 20, plan
 
 
 # --- detail ----------------------------------------------------------------------------------

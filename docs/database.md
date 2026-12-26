@@ -45,6 +45,7 @@ The tenant is the user. Every tenant-owned table, including children such as `we
 - Unique `(event_id, generation, attempt_number)` on attempts.
 - Check constraints for allowed statuses, positive retry/timeout values, and nonnegative attempt counts.
 - Index `(endpoint_id, received_at DESC)`.
+- Index `(user_id, status, received_at)` for listing by status (migration `0013`, ADR-032).
 - Index `(status, next_attempt_at)` for due work.
 - Index `(status, lease_expires_at)` for lease recovery.
 - Partial index on pending outbox records by availability time (`available_at, id`), and per tenant on pending and on published ones (ADR-029).

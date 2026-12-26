@@ -2,6 +2,13 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Index for listing events by status
+### Changed
+- Listing `dead` or `cancelled` events no longer reads the whole table.
+
+### Operations
+- Migration `0013` blocks event writes, and so captures, while it builds the index.
+
 ## 2026-12-26 — Events API (FR-15)
 ### Added
 - `GET /api/v1/events` with filters and cursor pages, `GET /api/v1/events/{id}` and `GET /api/v1/events/{id}/attempts`. ADR-032.

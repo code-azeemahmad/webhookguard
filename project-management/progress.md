@@ -7,7 +7,7 @@
 - The worker delivers captured events and records every attempt. Failed ones are retried with growing, random delays; `410` and blocked destinations are not. Finished events can be replayed.
 
 ## Current milestone
-**Milestone 6 — Delivery engine**: T030 done (event states, generations, atomic claims, worker database role; ADR-025). T031 done (outbound transport, egress proxy, port policy, held events of deactivated accounts; ADR-026). T035 done (sweeper; ADR-027). T032 done (real sending, attempt history; ADR-028). Limit per customer done (part of T044; ADR-029). T033 done (retry schedule; ADR-030). T034 done (replay; ADR-031). T037 done (events API, FR-15; ADR-032). Next: T036 (failure injection and concurrency tests). Waiting for the product owner: whether API keys may change destinations and replay, and an index for the status filter (ADR-032).
+**Milestone 6 — Delivery engine**: T030 done (event states, generations, atomic claims, worker database role; ADR-025). T031 done (outbound transport, egress proxy, port policy, held events of deactivated accounts; ADR-026). T035 done (sweeper; ADR-027). T032 done (real sending, attempt history; ADR-028). Limit per customer done (part of T044; ADR-029). T033 done (retry schedule; ADR-030). T034 done (replay; ADR-031). T037 done (events API, FR-15; ADR-032). Next: T036 (failure injection and concurrency tests). Waiting for the product owner: whether API keys may change destinations and replay (ADR-032).
 
 Completed milestones:
 - **Milestone 1 — Backend foundation**: T001–T005 (PR #1).
