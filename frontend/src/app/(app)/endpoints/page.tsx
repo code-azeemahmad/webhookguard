@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 
+import { EndpointList } from "@/components/endpoints/endpoint-list";
+
 export const metadata: Metadata = { title: "Endpoints" };
 
 export default function EndpointsPage() {
-  return <h1 className="text-2xl font-semibold">Endpoints</h1>;
+  return <EndpointList />;
 }
