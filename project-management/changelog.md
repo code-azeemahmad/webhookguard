@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Security matrix (T045)
+### Added
+- A test that every operation of the API refuses missing, forged, revoked and deactivated credentials.
+- `docs/rls-review.md`: a proposal on row-level security, to be decided.
+
 ## 2026-12-26 — Events, replay and API keys in the dashboard (T053, T054, T055)
 ### Added
 - Dashboard: a list of events with filters, a page for each event with its attempts and the request, replay, and management of API keys.

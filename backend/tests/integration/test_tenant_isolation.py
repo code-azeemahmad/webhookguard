@@ -241,6 +241,21 @@ def _audit_count(database_url: str) -> int:
         engine.dispose()
 
 
+def _cookie(client: httpx.AsyncClient) -> str:
+    return f"wg_session={client.cookies['wg_session']}"
+
+
+def _deactivate(database_url: str, email: str) -> None:
+    engine = create_migration_engine(database_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE users SET is_active = false WHERE email = :email"), {"email": email}
+            )
+    finally:
+        engine.dispose()
+
+
 async def _send(client: httpx.AsyncClient, probe: Probe, ids: Ids) -> httpx.Response:
     body = probe.body(ids) if probe.body else None
     return await client.request(probe.method, probe.url(ids), json=body)
@@ -289,12 +304,14 @@ async def test_other_tenants_cannot_see_or_touch_resources(
             assert response.status_code != 404, f"owner {probe.method} {probe.path}"
 
 
-async def test_every_operation_is_classified(app: FastAPI) -> None:
+async def _operations(app: FastAPI) -> set[tuple[str, str]]:
     async with _client(app) as client:
         schema = (await client.get("/openapi.json")).json()
-    operations = {
-        (method.upper(), path) for path, item in schema["paths"].items() for method in item
-    }
+    return {(method.upper(), path) for path, item in schema["paths"].items() for method in item}
+
+
+async def test_every_operation_is_classified(app: FastAPI) -> None:
+    operations = await _operations(app)
     in_families = {
         op
         for f in RESOURCE_FAMILIES
@@ -308,6 +325,44 @@ async def test_every_operation_is_classified(app: FastAPI) -> None:
 
     assert operations - classified == set(), "register in RESOURCE_FAMILIES or OPERATION_EXEMPT"
     assert classified - operations == set(), "stale entries"
+
+
+async def test_no_operation_accepts_bad_credentials(app: FastAPI, clean_database: str) -> None:
+    """Each kind of dead credential, on every operation that is not public by design."""
+    async with _tenant(app, "leaver@example.com") as leaver:
+        inactive_cookie = _cookie(leaver)
+        inactive_key = await _api_key(leaver)
+    _deactivate(clean_database, "leaver@example.com")
+
+    async with _tenant(app, "owner@example.com") as owner:
+        revoked = (await owner.post("/api/v1/api-keys", json={"name": "revoked"})).json()["data"]
+        assert (await owner.delete(f"/api/v1/api-keys/{revoked['id']}")).status_code == 200
+        revoked_cookie = _cookie(owner)
+        assert (await owner.post("/api/v1/auth/logout")).status_code == 200
+
+    credentials = {
+        "none": {},
+        "forged session": {"Cookie": "wg_session=" + "A" * 43},
+        "revoked session": {"Cookie": revoked_cookie},
+        "session of an inactive account": {"Cookie": inactive_cookie},
+        "forged key": {"Authorization": "Bearer wgk_" + "A" * 43},
+        "revoked key": {"Authorization": f"Bearer {revoked['key']}"},
+        "key of an inactive account": {"Authorization": f"Bearer {inactive_key}"},
+    }
+    protected = await _operations(app) - set(OPERATION_EXEMPT) | {("GET", "/api/v1/auth/me")}
+    audit_before = _audit_count(clean_database)
+
+    accepted = []
+    for name, headers in credentials.items():
+        async with _client(app, Origin=ORIGIN, **headers) as client:
+            for method, path in sorted(protected):
+                url = PATH_PARAM.sub(str(uuid.uuid4()), path)
+                response = await client.request(method, url)
+                if response.status_code != 401:
+                    accepted.append((name, method, path, response.status_code))
+
+    assert accepted == []
+    assert _audit_count(clean_database) == audit_before
 
 
 async def test_current_tenant_is_the_authenticated_user_for_both_credentials(
