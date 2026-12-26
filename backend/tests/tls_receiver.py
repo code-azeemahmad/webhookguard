@@ -19,13 +19,13 @@ OK_RESPONSE = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 Respond = Callable[[ssl.SSLSocket], None]
 
 
-def make_certificate(directory: Path) -> tuple[Path, Path]:
-    """Self-signed certificate for RECEIVER_HOST: (certificate, key)."""
+def make_certificate(directory: Path, host: str = RECEIVER_HOST) -> tuple[Path, Path]:
+    """Self-signed certificate for ``host``: (certificate, key)."""
     cert, key = directory / "cert.pem", directory / "key.pem"
     subprocess.run(  # noqa: S603  # fixed arguments
         [  # noqa: S607
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-            "-subj", f"/CN={RECEIVER_HOST}", "-addext", f"subjectAltName=DNS:{RECEIVER_HOST}",
+            "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
             "-keyout", str(key), "-out", str(cert),
         ],
         check=True,

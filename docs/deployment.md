@@ -51,7 +51,7 @@ If a key has leaked together with the database, changing it is not enough: custo
 `delivery_not_sent` with `signing_unavailable` at ERROR means that the worker has no key for a secret. Events wait and use no attempt. Put the missing key back.
 
 ## Network boundaries
-Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer. The worker's only route out is the `egress-proxy` service (`EGRESS_PROXY_URL`, required for the worker in staging/production; policy in `infrastructure/egress/smokescreen.yaml`, ADR-026). In production, also limit the proxy's network to outbound TCP 443/8443 and DNS with a host or cloud firewall. Its logs contain destination host names, never paths or bodies.
+Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer. The worker's only route out is the `egress-proxy` service (`EGRESS_PROXY_URL`, required for the worker in staging/production; policy in `infrastructure/egress/smokescreen.yaml`, ADR-026). In production, also limit the proxy's network to outbound TCP 443/8443 and DNS with a host or cloud firewall, give it DNS resolvers that know public names only (`dns:` on the service, ADR-037), and make sure that no service on the host trusts requests because they come from the proxy. Its logs contain destination host names, never paths or bodies.
 
 ## Configuration
 Provide `.env.example` with names, never real secrets:
