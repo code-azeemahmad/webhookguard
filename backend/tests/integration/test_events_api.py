@@ -326,7 +326,7 @@ async def test_rare_status_is_found_without_reading_the_history(
 
 async def test_session_sees_the_captured_request_without_signatures(account: Account) -> None:
     endpoint = await account.endpoint()
-    event_id = await account.capture(endpoint, b'{"n":1}')
+    event_id = await account.capture(endpoint, b'{"n":1,"password":"body-zz9"}')
 
     response = await account.session.get(f"{EVENTS}/{event_id}")
 
@@ -337,17 +337,29 @@ async def test_session_sees_the_captured_request_without_signatures(account: Acc
     assert {key: data[key] for key in listed} == listed
     assert data.keys() - listed.keys() == {"method", "content_type", "request"}
     assert (data["method"], data["content_type"]) == ("POST", "application/json")
-    assert data["request"]["query_string"] == "key=query-zz9"
+    assert data["request"]["query_string"] == "key=[redacted]"
     assert data["request"]["body"] == {
         "encoding": "utf-8",
-        "content": '{"n":1}',
-        "size": 7,
+        "content": '{"n":1,"password":"[redacted]"}',
+        "size": 29,
         "truncated": False,
     }
     headers = data["request"]["headers"]
     assert ["stripe-signature", "[redacted]"] in headers
     assert ["content-type", "application/json"] in headers
-    assert SIGNATURE not in response.text
+    assert "zz9" not in response.text
+
+
+async def test_secrets_in_a_captured_form_are_hidden(account: Account) -> None:
+    endpoint = await account.endpoint()
+    captured = await account.session.post(
+        f"/webhooks/in/{endpoint['capture_token']}", data={"user": "a", "password": "zz9"}
+    )
+    event_id = captured.json()["data"]["event_id"]
+
+    data = (await account.session.get(f"{EVENTS}/{event_id}")).json()["data"]
+
+    assert data["request"]["body"]["content"] == "user=a&password=[redacted]"
 
 
 async def test_large_body_is_cut(account: Account) -> None:
@@ -427,6 +439,26 @@ async def test_attempt_without_an_answer(account: Account, engine: Engine) -> No
 
     [attempt] = response.json()["data"]
     assert attempt["response"] == {"headers": [], "body_excerpt": None}
+
+
+async def test_secrets_echoed_by_the_destination_are_hidden(
+    account: Account, engine: Engine
+) -> None:
+    event_id = await account.capture(await account.endpoint())
+    _add_attempt(engine, event_id, 1, 1)
+    _execute(
+        engine,
+        "UPDATE delivery_attempts SET response_body_excerpt = :body, response_headers = "
+        """'[["content-type", "application/x-www-form-urlencoded"],"""
+        """ ["location", "https://a.example/?token=zz9"]]'""",
+        body="user=a&password=zz9",
+    )
+
+    response = await account.session.get(f"{EVENTS}/{event_id}/attempts")
+
+    [attempt] = response.json()["data"]
+    assert attempt["response"]["body_excerpt"] == "user=a&password=[redacted]"
+    assert "zz9" not in response.text
 
 
 async def test_event_without_attempts_and_unknown_event(account: Account) -> None:

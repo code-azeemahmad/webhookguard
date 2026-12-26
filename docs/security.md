@@ -43,7 +43,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 
 ### Secrets and sensitive data
 - Encrypt endpoint signing secrets using authenticated encryption and a managed/rotatable key. Implemented in T042 (ADR-034): AES-256-GCM, bound to owner, endpoint and row; only the API and the worker hold `ENCRYPTION_KEYS`. Secrets are shown once, and only a dashboard session may create, replace or remove them. A delivery that cannot be signed is not sent.
-- Redact `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and configured sensitive fields in UI/logs. The events API hides the values of signature, token and key headers, and shows payloads to dashboard sessions only, never to API keys (ADR-032).
+- Redact `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and configured sensitive fields in UI/logs. The events API hides the values of signature, token and key headers, and shows payloads to dashboard sessions only, never to API keys (ADR-032). Implemented in T043 (ADR-038): secrets in query strings, JSON and form bodies and stored answers are hidden by field name when shown. Field names chosen by the customer: T049.
 - Treat destination URLs as potentially secret-bearing.
 - Preserve original request material securely only as required for replay; define retention and access policy.
 - Never log full payloads by default.
