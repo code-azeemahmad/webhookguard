@@ -84,6 +84,11 @@ function Heading({ endpoint }: { endpoint: Endpoint }) {
           {paused ? "Resume" : "Pause"}
         </Button>
       </div>
+      <p className="text-sm">
+        <Link href={`/events?endpoint_id=${endpoint.id}`} className="text-action underline">
+          Events of this endpoint
+        </Link>
+      </p>
       {paused && (
         <p className="text-sm">
           Senders are told to try again later, and nothing is delivered until you resume.
