@@ -21,6 +21,24 @@
 11. Two workers race to claim one generation.
 12. Outbox dispatcher publishes then crashes before marking published.
 
+Where each one is tested (`backend/tests/integration/`):
+
+| Scenario | Tests |
+|---|---|
+| 1, 2 | `test_failure_injection.py`: the egress proxy reports a failed connection (502), and a timeout; then recovery |
+| 3 | `test_delivery.py` |
+| 4 | `test_outbox_dispatcher.py`: broker outage, then recovery |
+| 5 | `test_delivery.py`, `test_sweeper.py` |
+| 6 | `test_failure_injection.py`: a worker process is killed after the destination got the request |
+| 7 | `test_failure_injection.py`: eight workers get the same message, one request is sent |
+| 8 | `test_dedupe.py` |
+| 9 | `test_failure_injection.py`: PostgreSQL ends the connection at the commit of a capture, of a claim, and of an outcome |
+| 10 | `test_sweeper.py`, `test_failure_injection.py` |
+| 11 | `test_delivery_claims.py` |
+| 12 | `test_outbox_dispatcher.py` |
+
+`test_failure_injection.py` also runs dispatchers, sweepers and workers together while messages get lost or doubled, destinations fail, workers stop before saving the outcome and connections drop. Every event must be delivered, and the attempt history must match the requests exactly.
+
 ## Required assertions
 - No 2xx acknowledgement before durable commit.
 - Duplicate inbound event does not create duplicate logical event under configured dedupe key.
