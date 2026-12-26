@@ -11,7 +11,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Hash passwords with Argon2id or a reviewed equivalent.
 - Generate high-entropy API/capture keys; store only cryptographic hashes.
 - Show API key/capture secret material only when created, where applicable.
-- Use secure, revocable access/refresh token handling; exact cookie/JWT strategy is an open decision.
+- Use server-side sessions in `HttpOnly` cookies with idle and absolute expiry, stored only as hashes; CSRF defended by `SameSite=Lax` plus `Origin` verification (ADR-015).
 - Rate-limit registration/login and revoke sessions/keys.
 
 ### Tenant isolation
@@ -19,6 +19,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Never authorize based only on a client-supplied resource ID.
 - Add cross-tenant integration tests for every resource family.
 - Consider PostgreSQL row-level security as defense in depth only after design review.
+- Implemented (T012, ADR-017): tenant = user; `TenantScopedRepository` adds the tenant predicate to every statement; other tenants' resource IDs get the same `404` as nonexistent IDs; a schema guard, a cross-tenant harness, and a route coverage guard enforce this in CI. RLS review is part of T045.
 
 ### SSRF and outbound networking
 - Permit only explicitly supported URL schemes (normally HTTPS; HTTP only if explicitly enabled).
@@ -49,6 +50,9 @@ Apply distributed rate limits and account quotas to login, registration, ingesti
 
 ### Operations
 - Keep PostgreSQL and Redis private; expose only Nginx publicly.
+- PostgreSQL roles: schema owner (migrations), DML-only app role, and a dispatcher role limited to the `outbox` claim columns (ADR-024): no tenant data, no inserts, deletes or DDL.
+- Redis (ADR-023): per-service ACL users with `default` disabled. `wg_api` may only `PING`. `wg_worker` is limited to `~wg:celery:*` with no channels, no `@dangerous`, no key enumeration or `SELECT`, and no scripting except `EVALSHA`/`SCRIPT LOAD` (an accepted risk, see ADR-023). `wg_dispatcher` (ADR-024) may only `PING` and `LPUSH` to the delivery queue key (write-only); it cannot read, count, consume or delete messages. Passwords are stored only as SHA-256 hashes and never appear on argv.
+- Celery accepts JSON only (no pickle). Task messages carry event IDs only. Celery's own log records are sanitised, because task arguments and message bodies are attacker-influenced for anyone with broker write access.
 - Store secrets in environment/secret manager, never source control.
 - Encrypt backups; test restoration.
 - Use least-privilege service accounts and container permissions. Use a separate schema-owner database role for migrations (`MIGRATION_DATABASE_URL`) and a DML-only role for the application.

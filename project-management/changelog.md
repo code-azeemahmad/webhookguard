@@ -2,6 +2,140 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-09 — Outbox dispatcher (T025)
+### Added
+- Outbox dispatcher (`python -m app.workers.dispatcher`, `dispatcher` Compose service).
+  - It claims committed outbox records in PostgreSQL (`FOR UPDATE SKIP LOCKED`, 120 s lease, claim token).
+  - It publishes event IDs to the worker queue and marks each record published.
+  - It recovers crashed claims after the lease. ADR-024.
+- Migration `0008`: outbox `available_at`, `claim_token`, `publish_attempts`, `last_publish_error`, CHECKs, and the index `ix_outbox_unpublished_available_at`.
+- New env vars:
+  - `WG_REDIS_DISPATCHER_PASSWORD`;
+  - `WG_DISPATCHER_DB_USER` / `WG_DISPATCHER_DB_PASSWORD`;
+  - `MIGRATION_DISPATCHER_ROLE` (set for the migrate job).
+
+### Changed
+- A failed publish is retried forever: 1 s doubling to 60 s, with jitter, per record and process-wide. Published records are kept until retention (T065).
+- The publisher no longer declares the queue. Celery routes through the anonymous exchange, and the worker declares the queue when it consumes.
+
+### Security
+- The dispatcher has its own PostgreSQL role. It can read and update the outbox claim columns only: no event bodies, no other tenant data, no inserts, deletes or DDL.
+- The Redis user `wg_dispatcher` may only `PING` and `LPUSH` to the delivery queue.
+- The tenant code guard now limits each unscoped class to its module and models, and catches column selects.
+
+### Operations
+- Existing data volumes need the dispatcher role created by hand, or a recreated volume (docs/deployment.md).
+- Dispatcher health means the database loop is running. A broker outage shows up as `outbox_publish_failed` logs.
+
+## 2026-12-09 — Celery worker and Redis ACL users (T024)
+### Added
+- Celery 5.7 worker (`app/workers/`, `worker` Compose service). Task messages carry the event ID only (`enqueue_delivery` → `webhookguard.deliver_event`). JSON only, late acks, prefetch 1, `wg:celery:` key prefix, no remote control or events. ADR-023.
+- Heartbeat-file health check for the worker (`python -m app.workers.heartbeat`).
+- Per-service Redis ACL users from `infrastructure/redis/acl.rules`: `wg_api` (PING only) and `wg_worker` (Celery keys only). New env vars `WG_REDIS_API_PASSWORD`, `WG_REDIS_WORKER_PASSWORD`, `WG_REDIS_MAXMEMORY`, `WG_REDIS_MEM_LIMIT`, `WORKER_CONCURRENCY`.
+
+### Changed
+- `REDIS_PASSWORD`/`requirepass` removed; the Redis `default` user is disabled. Each service's `REDIS_URL` names its own ACL user, and staging/production require a user and password.
+
+### Security
+- Pickle refused. Celery's log records are sanitised so task arguments and message bodies never reach logs.
+- Redis runs as uid 999 with no capabilities and a memory cap. Passwords are stored as hashes and never appear on argv.
+- The worker has no internet egress (backend network only).
+- Accepted exception: `wg_worker` may use `EVALSHA`/`SCRIPT LOAD`, because kombu's lock release needs Lua (ADR-023).
+
+## 2026-12-09 — Deduplication (T022)
+### Added
+- Endpoint settings `dedupe_strategy` (`none` default, `stripe`, `github`, `shopify`, `header`) and `dedupe_header`. Redeliveries with a known key get `200 {"event_id": <original>, "duplicate": true}` and store nothing. ADR-022.
+- `webhook_events.dedupe_key` / `dedupe_outcome` with a per-endpoint partial unique index (migration `0007`). Requests without a usable key are stored and marked `missing`.
+
+### Changed
+- Capture `202` responses now include `"duplicate": false`.
+
+### Security
+- Keys are namespaced by source and long or non-printable values are hashed, so a raw value cannot collide with a digest. Credential, proxy and hop-by-hop headers can't be chosen as the dedupe header. Concurrent duplicates store exactly one event.
+
+## 2026-12-09 — Inbound signature adapters (T021)
+### Added
+- `app/modules/security/signatures`: Stripe, GitHub and Shopify verifiers behind one interface (`get_verifier(provider).verify(request, secret, now)`), returning `verified`/`missing`/`invalid`/`expired`. Library only; T041 wires it into ingestion. ADR-021.
+
+### Security
+- Exact raw bytes, constant-time comparison, strict header parsing (repeated or ambiguous headers are invalid), Stripe 300 s tolerance in both directions, `expired` only for genuine signatures, secrets hidden from `repr`, pickling and equality.
+
+## 2026-12-09 — Durable ingestion (T020 + T023)
+### Added
+- `POST /webhooks/in/{token}`: bounded raw capture; event and outbox record committed in one transaction before `202 {"event_id"}`. ADR-020.
+- `webhook_events` and `outbox` tables (migration `0006`), tenant-owned with composite FKs.
+- Settings `MAX_REQUEST_HEADER_COUNT` (100) and `MAX_REQUEST_HEADER_BYTES` (32 KiB).
+
+### Security
+- Unknown, malformed, rotated, deleted and deactivated-owner tokens get the same `404`; paused endpoints get `503` with `Retry-After: 60`.
+- Credential, hop-by-hop and proxy headers are not stored, and neither is the token-bearing path. The endpoint is locked `FOR SHARE`, so a rotation, deletion or pause that commits first always wins.
+- The Compose smoke test checks a real capture through Nginx, and that the payload and token stay out of the logs.
+- Captures wait at most 2 s behind an endpoint change (`503 ENDPOINT_BUSY`). Nginx's request ID header is now `X-WG-Request-ID`, so a provider's `X-Request-ID` is stored unchanged.
+
+### Changed
+- `CaptureTokenLookup.resolve()` was replaced by `lock_for_capture()`.
+
+## 2026-12-09 — Endpoint API and audit records (T014)
+### Added
+- `POST/GET /api/v1/endpoints`, `GET/PATCH/DELETE /api/v1/endpoints/{id}`, `POST /api/v1/endpoints/{id}/pause`, `/resume`, `/rotate-token`, using a session or an API key. ADR-018.
+- `audit_logs` table (migration `0005`): endpoint create/update/delete/pause/resume/token rotation and API key create/revoke, with actor (session or API key) and changed fields. ADR-019.
+
+### Changed
+- API key authentication now identifies the key, so audit records name it; key revocation locks the key row.
+
+### Security
+- Audit records never contain destination URL values or tokens, and are written in the same transaction as the change. The application role cannot update, delete or truncate them (also checked in the Compose smoke test).
+- Capture token shown only on creation and rotation; rotation invalidates the old token immediately. Endpoint responses are `no-store`. Foreign, deleted and unknown endpoints get the same `404`.
+- Endpoint changes are validated before any row lock and serialized by it, so concurrent edits keep a complete audit trail.
+
+## 2026-12-08 — Endpoint domain model (T013)
+### Added
+- `webhook_endpoints` table (migration `0004`): tenant-owned, soft delete (`deleted_at`), pause (`paused_at`), per-endpoint `max_attempts` (1–20) and `timeout_seconds` (1–30) defaulting from settings. ADR-018.
+- Capture tokens `wgc_…` (256-bit) with capture URLs built from `PUBLIC_BASE_URL`; `CaptureTokenLookup` for ingestion.
+- At most 100 non-deleted endpoints per user (provisional).
+
+### Changed
+- `DEFAULT_RETRY_LIMIT` bounded to 1–20 and `DEFAULT_DELIVERY_TIMEOUT` to 1–30 s.
+- API key and endpoint names share one display-name rule (`app/common/text.py`).
+
+### Security
+- Capture tokens stored only as SHA-256 hashes; shown only at creation (and on rotation, T014).
+- Save-time destination checks: https only; printable ASCII only; no credentials, fragments, localhost or single-label hosts; no non-public IP literals, including non-canonical IPv4 spellings, multicast, zone IDs and IPv4 embedded in IPv6. The stored URL is the normalised, validated one. Error messages never echo the URL. Connection-time SSRF controls remain T040.
+
+## 2026-12-08 — Tenant scoping (T012)
+### Added
+- Tenant model (user = tenant) and tenant-scoped data access: `TenantOwned` mixin, `TenantScopedRepository`, `CurrentTenant`/`SessionTenant` dependencies. ADR-017.
+- CI guards: schema guard (every table tenant-owned or exempt; composite FKs between tenant tables), code guard (no unscoped queries on tenant models), cross-tenant harness and operation coverage guard.
+
+### Changed
+- API keys use the tenant-scoped repository; authentication lookup is a separately named unscoped class.
+
+### Security
+- Ownership (`user_id`) and IDs are immutable on loaded rows; scoped updates cannot change them; other tenants' IDs get the same 404 as missing IDs.
+
+## 2026-12-08 — API keys (T011)
+### Added
+- `POST /api/v1/api-keys`, `GET /api/v1/api-keys`, `DELETE /api/v1/api-keys/{key_id}` (session-only), and `Authorization: Bearer wgk_…` authentication for API routes (`api_keys` table; migration `0003`).
+- Optional key expiry (1–365 days); `last_used_at` tracking; at most 25 unrevoked keys per user (provisional).
+
+### Security
+- Keys (256-bit) stored only as SHA-256 hashes; plaintext shown once. Keys cannot manage keys.
+- Ambiguous credentials (cookie plus `Authorization`, or repeated `Authorization`) are rejected; invalid keys never fall back to the session. Strict Bearer parsing; `WWW-Authenticate: Bearer` on 401. ADR-016.
+
+## 2026-12-08 — Dashboard authentication (T010)
+### Added
+- `POST /api/v1/auth/register`, `/login`, `/logout`, `GET /api/v1/auth/me` with server-side sessions (`users`, `user_sessions`; migration `0002`).
+- Settings: `PUBLIC_BASE_URL`, `SESSION_IDLE_TIMEOUT_SECONDS`, `SESSION_ABSOLUTE_TIMEOUT_SECONDS`.
+
+### Changed
+- `POST /auth/refresh` removed from the API contract; sessions extend on activity up to the absolute lifetime.
+- Coverage now measures async ORM code correctly (greenlet concurrency).
+
+### Security
+- Session tokens (256-bit) stored only as SHA-256 hashes; `HttpOnly`, `SameSite=Lax`, `__Host-` + `Secure` when deployed; rotation on login and server-side revocation on logout.
+- Origin-based CSRF protection on every state-changing API operation.
+- Argon2id with pinned parameters on a bounded worker pool (fail-fast 503 under load); generic login errors with dummy verification for unknown emails; NFKC password normalization. ADR-015.
+
 ## 2026-12-08 — CI baseline (T005)
 ### Added
 - GitHub Actions CI: lint/format/types, unit + integration tests on PostgreSQL/Redis with an 80% coverage gate, dependency audit (pip-audit) and workflow lint (zizmor), Docker image + Compose smoke test.

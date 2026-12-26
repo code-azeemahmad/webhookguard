@@ -1,0 +1,33 @@
+"""Worker entry module wires settings, the app, and JSON logging (ADR-023)."""
+
+import importlib
+import logging
+import sys
+
+import pytest
+from celery.signals import setup_logging
+
+from app.common.logging import JsonFormatter
+from app.workers.celery_app import DELIVER_EVENT_TASK
+
+MODULE = "app.workers.main"
+
+
+@pytest.mark.usefixtures("restore_logging")
+def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("REDIS_URL", "redis://wg_worker:pw@redis:6379/0")
+    monkeypatch.delitem(sys.modules, MODULE, raising=False)
+    try:
+        main = importlib.import_module(MODULE)
+
+        assert DELIVER_EVENT_TASK in main.celery_app.tasks
+        # Connected with weak=False, so the receiver list holds the function itself.
+        assert any(r is main._configure_logging for _, r in setup_logging.receivers)
+        setup_logging.send(sender=None, loglevel="INFO", logfile=None, format="", colorize=False)
+        root = logging.getLogger()
+        assert any(isinstance(h.formatter, JsonFormatter) for h in root.handlers)
+    finally:
+        loaded = sys.modules.get(MODULE)
+        if loaded is not None:
+            setup_logging.disconnect(loaded._configure_logging)

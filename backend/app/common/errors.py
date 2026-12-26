@@ -1,6 +1,7 @@
 """Domain error type, error-code mapping, and handlers producing the API error envelope."""
 
 import logging
+from collections.abc import Mapping
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
@@ -40,13 +41,20 @@ ERROR_CODES: dict[int, str] = {
 class AppError(Exception):
     """Domain error mapped to a stable API error code."""
 
-    def __init__(self, code: str, message: str, status_code: int = HTTPStatus.BAD_REQUEST) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status_code: int = HTTPStatus.BAD_REQUEST,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         if status_code < MIN_ERROR_STATUS:
             raise ValueError(f"AppError status_code must be >= {MIN_ERROR_STATUS}")
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
+        self.headers = dict(headers) if headers else None
 
 
 def error_code_for_status(status_code: int) -> str:
@@ -69,7 +77,9 @@ def _route_template(scope: Scope) -> str:
 
 async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AppError)  # noqa: S101 - guaranteed by registration
-    return JSONResponse(failure(exc.code, exc.message), status_code=exc.status_code)
+    return JSONResponse(
+        failure(exc.code, exc.message), status_code=exc.status_code, headers=exc.headers
+    )
 
 
 async def _http_exception_handler(_: Request, exc: Exception) -> JSONResponse:

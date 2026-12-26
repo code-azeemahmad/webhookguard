@@ -1,0 +1,52 @@
+"""API request/response contracts for auth. ORM objects are never returned directly."""
+
+import unicodedata
+import uuid
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.modules.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+
+
+class _EmailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("email", mode="after")
+    @classmethod
+    def _lowercase_normalized_email(cls, value: str) -> str:
+        # email-validator may re-normalize (NFC/IDNA); keep the stored form lowercase.
+        return value.lower()
+
+
+def _normalize_password(value: object) -> object:
+    # NFKC (NIST SP 800-63B): equivalent input methods yield the same password bytes.
+    return unicodedata.normalize("NFKC", value) if isinstance(value, str) else value
+
+
+class RegisterRequest(_EmailRequest):
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+    _normalize = field_validator("password", mode="before")(_normalize_password)
+
+
+class LoginRequest(_EmailRequest):
+    # No strength policy at login: it would leak policy details and lock out legacy users.
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+    _normalize = field_validator("password", mode="before")(_normalize_password)
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    email: str
+    created_at: datetime

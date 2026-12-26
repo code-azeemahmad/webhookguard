@@ -7,15 +7,20 @@ postgres:16-alpine container via testcontainers. Requires Docker in that case.
 import os
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from app.common.config import AppEnv, Settings
-from app.db.engine import SYNC_DRIVER, to_driver_url
+from app.db.engine import SYNC_DRIVER, create_migration_engine, to_driver_url
+from tests.celery_harness import ran  # noqa: F401  (re-exported fixture)
 
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
 POSTGRES_IMAGE = "postgres:16-alpine"
 REDIS_IMAGE = "redis:7-alpine"
 TEST_REDIS_ENV = "TEST_REDIS_URL"
@@ -69,6 +74,22 @@ def redis_url() -> Iterator[str]:
         yield f"redis://{host}:{port}/0"
 
 
+@pytest.fixture(scope="session")
+def redis_acl_urls(redis_url: str) -> dict[str, str]:
+    """``{user: url}`` for the deployed Redis ACL users (infrastructure/redis/acl.rules)."""
+    from redis import Redis
+
+    from tests.redis_acl import apply_acl_rules
+
+    parts = urlsplit(redis_url)
+    assert parts.hostname is not None and parts.port is not None
+    admin = Redis.from_url(redis_url)
+    try:
+        return apply_acl_rules(admin, parts.hostname, parts.port)
+    finally:
+        admin.close()
+
+
 @pytest.fixture
 def db_settings(postgres_url: str) -> Settings:
     return Settings(app_env=AppEnv.TEST, database_url=postgres_url)
@@ -95,3 +116,43 @@ def scratch_database_url(postgres_url: str) -> Iterator[str]:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     finally:
         admin.dispose()
+
+
+@pytest.fixture(scope="session")
+def migrated_database(postgres_url: str) -> str:
+    """Upgrade the shared test database to head once per session."""
+    config = Config(str(BACKEND_ROOT / "alembic.ini"))
+    config.attributes["configure_logger"] = False
+    previous = os.environ.get("MIGRATION_DATABASE_URL")
+    os.environ["MIGRATION_DATABASE_URL"] = postgres_url
+    try:
+        command.upgrade(config, "head")
+    finally:
+        if previous is None:
+            os.environ.pop("MIGRATION_DATABASE_URL", None)
+        else:
+            os.environ["MIGRATION_DATABASE_URL"] = previous
+    return postgres_url
+
+
+# Tables holding per-test data, truncated after each test that uses the schema.
+DATA_TABLES = (
+    "outbox",
+    "webhook_events",
+    "audit_logs",
+    "webhook_endpoints",
+    "api_keys",
+    "user_sessions",
+    "users",
+)
+
+
+@pytest.fixture
+def clean_database(migrated_database: str) -> Iterator[str]:
+    yield migrated_database
+    engine = create_migration_engine(migrated_database)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(f"TRUNCATE {', '.join(DATA_TABLES)} RESTART IDENTITY CASCADE"))
+    finally:
+        engine.dispose()

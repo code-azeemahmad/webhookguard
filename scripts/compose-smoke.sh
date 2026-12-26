@@ -22,8 +22,12 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(rand)|" \
     -e "s|^WG_OWNER_DB_PASSWORD=.*|WG_OWNER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
-    -e "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(rand)|" \
+    -e "s|^WG_DISPATCHER_DB_PASSWORD=.*|WG_DISPATCHER_DB_PASSWORD=$(rand)|" \
+    -e "s|^WG_REDIS_API_PASSWORD=.*|WG_REDIS_API_PASSWORD=$(rand)|" \
+    -e "s|^WG_REDIS_WORKER_PASSWORD=.*|WG_REDIS_WORKER_PASSWORD=$(rand)|" \
+    -e "s|^WG_REDIS_DISPATCHER_PASSWORD=.*|WG_REDIS_DISPATCHER_PASSWORD=$(rand)|" \
     -e "s|^NGINX_HTTP_PORT=.*|NGINX_HTTP_PORT=${PORT}|" \
+    -e "s|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=http://localhost:${PORT}|" \
     -e "s|^WG_PROXY_SUBNET=.*|WG_PROXY_SUBNET=${SUBNET}|" \
     -e "s|^WG_NGINX_PROXY_IP=.*|WG_NGINX_PROXY_IP=${NGINX_IP}|" \
     -e "s|^BACKEND_IMAGE_TAG=.*|BACKEND_IMAGE_TAG=${IMAGE_TAG}|" \
@@ -32,7 +36,9 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
 env_value() { grep "^$1=" "$ENV_FILE" | cut -d= -f2-; }
 DB_NAME="$(env_value POSTGRES_DB)"
 APP_USER="$(env_value WG_APP_DB_USER)"
-REDIS_PASSWORD="$(env_value REDIS_PASSWORD)"
+REDIS_API_PASSWORD="$(env_value WG_REDIS_API_PASSWORD)"
+REDIS_WORKER_PASSWORD="$(env_value WG_REDIS_WORKER_PASSWORD)"
+REDIS_DISPATCHER_PASSWORD="$(env_value WG_REDIS_DISPATCHER_PASSWORD)"
 
 dc() { docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" "$@"; }
 
@@ -75,6 +81,44 @@ ready="$(dc exec -T api python -c "import urllib.request; print(urllib.request.u
   || fail "internal readiness: $ready"
 pass "internal readiness: database and redis ok"
 
+# --- Auth round trip (app role can write new tables; cookie + CSRF behave via nginx) -------
+ORIGIN="http://localhost:${PORT}"
+JAR="$WORK/cookies"
+creds='{"email":"smoke@example.com","password":"smoke-test-password-123"}'
+[ "$(http_status -X POST "$BASE/api/v1/auth/register" -H "Origin: $ORIGIN" \
+     -H 'Content-Type: application/json' -d "$creds")" = "201" ] || fail "register via nginx"
+[ "$(http_status -X POST "$BASE/api/v1/auth/login" -H 'Origin: https://evil.example' \
+     -H 'Content-Type: application/json' -d "$creds")" = "403" ] || fail "cross-site login must be 403"
+login_headers="$(curl -s -o /dev/null -D - -c "$JAR" -X POST "$BASE/api/v1/auth/login" \
+  -H "Origin: $ORIGIN" -H 'Content-Type: application/json' -d "$creds")"
+contains "$login_headers" "HttpOnly" || fail "session cookie must be HttpOnly"
+contains "$login_headers" "no-store" || fail "login response must be no-store"
+[ "$(http_status -b "$JAR" "$BASE/api/v1/auth/me")" = "200" ] || fail "/auth/me with session"
+api_key="$(curl -sf -b "$JAR" -X POST "$BASE/api/v1/api-keys" -H "Origin: $ORIGIN" \
+  -H 'Content-Type: application/json' -d '{"name":"smoke"}' \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key"])')" \
+  || fail "create API key via nginx"
+key_status="$(curl -s -o /dev/null -w '%{http_code}' -K - "$BASE/api/v1/auth/me" \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"  # key never on argv
+[ "$key_status" = "200" ] || fail "Bearer API key via nginx returned $key_status"
+[ "$(http_status -b "$JAR" -X POST "$BASE/api/v1/auth/logout" -H "Origin: $ORIGIN")" = "200" ] \
+  || fail "logout"
+[ "$(http_status -b "$JAR" "$BASE/api/v1/auth/me")" = "401" ] || fail "session must be revoked"
+pass "auth: register, CSRF rejection, login cookie, me, API key via Bearer, server-side logout"
+
+# --- Endpoints via API key (T014): created, no-store, token only in the response ----------
+dest_secret="smoke-dest-secret-$(rand)"
+endpoint_body="{\"name\":\"smoke\",\"destination_url\":\"https://receiver.example.com/h?k=${dest_secret}\"}"
+endpoint_response="$(curl -s -D "$WORK/endpoint_headers" -K - -X POST "$BASE/api/v1/endpoints" \
+  -H 'Content-Type: application/json' -d "$endpoint_body" \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"
+grep -q '^HTTP/[0-9.]* 201' "$WORK/endpoint_headers" || fail "create endpoint via nginx"
+grep -qi '^cache-control: no-store' "$WORK/endpoint_headers" || fail "endpoint response must be no-store"
+capture_token="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["capture_token"])' \
+  <<<"$endpoint_response")" || fail "endpoint response has no capture token"
+case "$capture_token" in wgc_*) ;; *) fail "unexpected capture token format" ;; esac
+pass "endpoint created with an API key via nginx; response is no-store"
+
 # --- Proxy trust (client IP spoofing) ---------------------------------------------------
 rendered="$(dc exec -T nginx cat /etc/nginx/wg_proxy_headers.conf)"
 contains "$rendered" 'proxy_set_header X-Forwarded-For $remote_addr;' \
@@ -99,10 +143,22 @@ for line in sys.stdin:
 [ "$published" = "nginx " ] || fail "only nginx may publish ports; published: '$published'"
 pass "only nginx publishes ports"
 
-if dc exec -T api python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" >/dev/null 2>&1; then
-  fail "api must not have internet egress"
-fi
-pass "api has no internet egress"
+for svc in api worker dispatcher; do
+  if dc exec -T "$svc" python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" >/dev/null 2>&1; then
+    fail "$svc must not have internet egress"
+  fi
+done
+pass "api, worker and dispatcher have no internet egress"
+
+for svc in worker dispatcher; do
+  svc_networks="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
+    "$(dc ps -q "$svc")")"
+  [ "$svc_networks" = "${PROJECT}_backend " ] \
+    || fail "$svc must be on the backend network only, got '$svc_networks'"
+  dc exec -T "$svc" printenv FORWARDED_ALLOW_IPS >/dev/null 2>&1 \
+    && fail "$svc must not trust forwarded headers"
+done
+pass "worker and dispatcher on the backend network only; no forwarded-header trust"
 
 # --- Database roles ----------------------------------------------------------------------
 [ "$(dc ps --all --format '{{.Service}} {{.ExitCode}}' | awk '$1=="migrate"{print $2}')" = "0" ] \
@@ -125,24 +181,178 @@ for denied in 'CREATE TABLE smoke_should_fail (i int)' \
 done
 if app_psql 'SELECT 1' postgres >/dev/null 2>&1; then fail "app role must not connect to 'postgres'"; fi
 pass "app role cannot create tables/temp tables, rewrite alembic_version, or reach other DBs"
+# The auth round trip created an API key, so there is at least one audit record (ADR-019).
+[ "$(app_psql "SELECT count(*) FROM audit_logs WHERE action IN ('api_key.created', 'endpoint.created')")" = "2" ] \
+  || fail "API key and endpoint creation were not both audited"
+app_psql 'SELECT details::text FROM audit_logs' | grep -q "$dest_secret" \
+  && fail "destination URL written to the audit log"
+for denied in "UPDATE audit_logs SET action = 'x'" 'DELETE FROM audit_logs' 'TRUNCATE audit_logs'; do
+  if app_psql "$denied" >/dev/null 2>&1; then fail "app role must not be able to: $denied"; fi
+done
+pass "audit log is written and append-only for the app role"
+
+# --- Durable ingestion ------------------------------------------------------------------
+payload_secret="payload-secret-$(rand)"
+capture_status="$(http_status -X POST "$BASE/webhooks/in/$capture_token?src=smoke" \
+  -H 'Content-Type: application/json' -H 'Authorization: Basic c21va2U6c21va2U=' \
+  -H 'X-Forwarded-For: 198.51.100.7' -H 'X-Provider-Signature: v1=abc' -H 'X-Request-Id: provider-req-1' \
+  -d "{\"secret\":\"$payload_secret\"}")"
+[ "$capture_status" = "202" ] || fail "capture via nginx returned $capture_status, expected 202"
+[ "$(app_psql 'SELECT count(*) FROM webhook_events') $(app_psql 'SELECT count(*) FROM outbox')" = "1 1" ] \
+  || fail "capture must commit exactly one event and one outbox record"
+[ "$(app_psql "SELECT convert_from(body, 'UTF8') FROM webhook_events")" = "{\"secret\":\"$payload_secret\"}" ] \
+  || fail "captured body differs from the bytes sent"
+[ "$(app_psql 'SELECT query_string FROM webhook_events')" = "src=smoke" ] || fail "query string not preserved"
+stored_headers="$(app_psql "SELECT string_agg(h->>0, ',') FROM webhook_events, jsonb_array_elements(headers) h")"
+contains "$stored_headers" "x-provider-signature" || fail "provider header not stored: $stored_headers"
+[ "$(app_psql "SELECT h->>1 FROM webhook_events, jsonb_array_elements(headers) h WHERE h->>0 = 'x-request-id'")" = "provider-req-1" ] \
+  || fail "provider X-Request-Id must reach the app unchanged"
+for dropped in authorization x-forwarded-for x-real-ip host x-wg-request-id; do
+  contains ",$stored_headers," ",$dropped," && fail "header '$dropped' must not be stored"
+done
+pass "capture through nginx: 202 after event + outbox commit; body, query, headers preserved/filtered"
+
+# --- Deduplication (T022): a redelivery gets 200 and the original event -------------------
+endpoint_id="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["id"])' \
+  <<<"$endpoint_response")" || fail "endpoint response has no id"
+patch_status="$(curl -s -o /dev/null -w '%{http_code}' -K - -X PATCH "$BASE/api/v1/endpoints/$endpoint_id" \
+  -H 'Content-Type: application/json' -d '{"dedupe_strategy":"github"}' \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"
+[ "$patch_status" = "200" ] || fail "enable GitHub dedupe returned $patch_status"
+first_delivery="$(curl -s -w ' %{http_code}' -X POST "$BASE/webhooks/in/$capture_token" \
+  -H 'X-GitHub-Delivery: smoke-delivery-1' -d '{"n":1}')"
+redelivery="$(curl -s -w ' %{http_code}' -X POST "$BASE/webhooks/in/$capture_token" \
+  -H 'X-GitHub-Delivery: smoke-delivery-1' -d '{"n":1}')"
+[ "${first_delivery##* }" = "202" ] || fail "first delivery returned ${first_delivery##* }"
+[ "${redelivery##* }" = "200" ] || fail "redelivery returned ${redelivery##* }, expected 200"
+contains "$redelivery" '"duplicate":true' || fail "redelivery not reported as duplicate"
+event_of() { python3 -c 'import json, sys; print(json.loads(sys.stdin.read().rsplit(" ", 1)[0])["data"]["event_id"])'; }
+[ "$(event_of <<<"$first_delivery")" = "$(event_of <<<"$redelivery")" ] \
+  || fail "redelivery must return the original event_id"
+[ "$(app_psql "SELECT count(*) FROM webhook_events WHERE dedupe_key = 'github:smoke-delivery-1'") $(app_psql 'SELECT count(*) FROM outbox')" = "1 2" ] \
+  || fail "redelivery must not store a second event or outbox record"
+pass "dedupe through nginx: redelivery answered 200 with the original event, nothing stored"
 
 # --- Process hardening -------------------------------------------------------------------
 [ "$(dc exec -T api id -u)" = "10001" ] || fail "api must run as uid 10001"
 [ "$(dc exec -T nginx id -u)" = "101" ] || fail "nginx must run as uid 101"
-pass "api and nginx run as non-root"
+[ "$(dc exec -T worker id -u)" = "10001" ] || fail "worker must run as uid 10001"
+[ "$(dc exec -T dispatcher id -u)" = "10001" ] || fail "dispatcher must run as uid 10001"
+pass "api, worker, dispatcher and nginx run as non-root"
 
-for svc in api nginx; do
+for svc in api worker dispatcher nginx; do
   if dc exec -T "$svc" sh -c 'touch /smoke-write-test' >/dev/null 2>&1; then
     fail "$svc root filesystem must be read-only"
   fi
 done
-pass "api and nginx root filesystems are read-only"
+pass "api, worker, dispatcher and nginx root filesystems are read-only"
 
+# --- Redis ACL users (ADR-023) ----------------------------------------------------------
 noauth="$(dc exec -T redis redis-cli ping 2>&1 || true)"
 contains "$noauth" "NOAUTH" || fail "redis accepted unauthenticated command: $noauth"
-cmdline="$(dc exec -T redis sh -c 'tr "\0" " " < /proc/1/cmdline')"
-contains "$cmdline" "$REDIS_PASSWORD" && fail "redis password visible in process command line"
-pass "redis requires auth; password not on command line"
+acl_file="$(dc exec -T redis cat /tmp/users.acl)"
+[ "$(head -n 1 <<<"$acl_file")" = "user default off resetpass resetkeys resetchannels -@all" ] \
+  || fail "redis default user must be disabled"
+for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD"; do
+  contains "$acl_file" "$pw" && fail "redis ACL file must hold password hashes only"
+  for svc in redis api worker dispatcher; do
+    cmdline="$(dc exec -T "$svc" sh -c 'tr "\0" " " < /proc/1/cmdline')"
+    contains "$cmdline" "$pw" && fail "redis password visible in $svc process command line"
+  done
+  contains "$(docker inspect --format '{{json .Config.Cmd}} {{json .Config.Entrypoint}}' \
+    "$(dc ps -q redis)")" "$pw" && fail "redis password in container command"
+done
+# Password via stdin, never argv: rcli <user> <password> <command...>
+rcli() {
+  local user="$1" pw="$2"
+  shift 2
+  dc exec -T redis sh -c 'REDISCLI_AUTH="$(cat)" redis-cli --no-auth-warning --user "$0" "$@" 2>&1' \
+    "$user" "$@" <<<"$pw" || true
+}
+[ "$(rcli wg_api "$REDIS_API_PASSWORD" ping)" = "PONG" ] || fail "wg_api must be able to PING"
+set -f  # the commands below are word-split on purpose; "KEYS *" must not glob host files
+for cmd in "GET wg:celery:deliveries" "LPUSH wg:celery:deliveries x" "KEYS *" "INFO"; do
+  # shellcheck disable=SC2086  # word splitting intended
+  contains "$(rcli wg_api "$REDIS_API_PASSWORD" $cmd)" "NOPERM" || fail "wg_api allowed: $cmd"
+done
+for cmd in "FLUSHALL" "CONFIG GET *" "KEYS *" "INFO" "EVAL return 1 0" "SCRIPT FLUSH" \
+           "ACL LIST" "SET other:key v" "PUBLISH chan m" "SCAN 0" "SELECT 1"; do
+  # shellcheck disable=SC2086
+  contains "$(rcli wg_worker "$REDIS_WORKER_PASSWORD" $cmd)" "NOPERM" || fail "wg_worker allowed: $cmd"
+done
+# wg_dispatcher (ADR-024) may only PING and LPUSH to the delivery queue.
+[ "$(rcli wg_dispatcher "$REDIS_DISPATCHER_PASSWORD" ping)" = "PONG" ] || fail "wg_dispatcher must be able to PING"
+for cmd in "RPOP wg:celery:deliveries" "BRPOP wg:celery:deliveries 1" "LRANGE wg:celery:deliveries 0 -1" \
+           "LLEN wg:celery:deliveries" "DEL wg:celery:deliveries" "LPUSH wg:celery:other x" "SET wg:celery:x v" \
+           "SMEMBERS wg:celery:_kombu.binding.deliveries" "SADD wg:celery:_kombu.binding.deliveries x" "MULTI" \
+           "EVALSHA 0000000000000000000000000000000000000000 0" "KEYS *" "SCAN 0" "INFO" \
+           "FLUSHALL" "CONFIG GET *" "PUBLISH chan m"; do
+  # shellcheck disable=SC2086
+  contains "$(rcli wg_dispatcher "$REDIS_DISPATCHER_PASSWORD" $cmd)" "NOPERM" || fail "wg_dispatcher allowed: $cmd"
+done
+set +f
+contains "$(rcli wg_worker wrong-password ping)" "WRONGPASS" || fail "wrong redis password accepted"
+[ "$(dc exec -T redis id -u)" = "999" ] || fail "redis must run as uid 999"
+[ "$(dc exec -T redis awk '/^CapEff/ {print $2}' /proc/1/status)" = "0000000000000000" ] \
+  || fail "redis must run with no capabilities"
+contains "$(dc exec -T redis cat /tmp/redis.conf)" "maxmemory 64mb" || fail "redis maxmemory not set"
+pass "redis: default disabled, per-service ACL users (api, worker, dispatcher) enforced, hashed passwords, none on argv, non-root, no capabilities, memory cap"
+
+# --- Worker round trip (T024): ID-only message published and consumed ------------------
+event_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+dc exec -T worker python -c '
+import sys, uuid
+from app.workers.main import celery_app
+from app.workers.publisher import enqueue_delivery
+enqueue_delivery(celery_app, uuid.UUID(sys.argv[1]))
+' "$event_id" >/dev/null || fail "publish deliver_event from the worker container"
+received=""
+for _ in $(seq 1 30); do
+  if dc logs --no-color --no-log-prefix worker | grep -F '"delivery_task_received"' | grep -qF "$event_id"; then
+    received=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$received" ] || fail "worker did not log delivery_task_received for $event_id"
+[ "$(dc ps --format '{{.Health}}' worker)" = "healthy" ] || fail "worker must be healthy"
+pass "worker consumed an ID-only task over the ACL user; heartbeat health check healthy"
+
+# --- Outbox dispatch (T025): captured events reach the worker via the dispatcher -----------
+captured_event="$(app_psql "SELECT id FROM webhook_events WHERE query_string = 'src=smoke'")"
+[ -n "$captured_event" ] || fail "captured event not found"
+dispatched=""
+for _ in $(seq 1 30); do
+  if [ "$(app_psql 'SELECT count(*) FROM outbox WHERE published_at IS NULL OR claim_token IS NOT NULL')" = "0" ] \
+    && dc logs --no-color --no-log-prefix worker | grep -F '"delivery_task_received"' | grep -qF "$captured_event"; then
+    dispatched=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$dispatched" ] || fail "captured event $captured_event was not published to the worker by the dispatcher"
+[ "$(app_psql 'SELECT count(*) FROM outbox WHERE publish_attempts <> 0')" = "0" ] \
+  || fail "dispatcher recorded publish failures against a healthy broker"
+[ "$(dc ps --format '{{.Health}}' dispatcher)" = "healthy" ] || fail "dispatcher must be healthy"
+pass "dispatcher published every outbox record; worker received the captured event; healthy"
+
+# The dispatcher's database role sees outbox claim columns only (ADR-024).
+dispatcher_psql() {
+  # A subshell: PGPASSWORD changes only for this call and is passed by name, never on argv.
+  (PGPASSWORD="$(env_value WG_DISPATCHER_DB_PASSWORD)"
+   dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_DISPATCHER_DB_USER)" \
+     -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
+}
+[ "$(dispatcher_psql 'SELECT count(*) FROM outbox WHERE published_at IS NOT NULL')" = "2" ] \
+  || fail "dispatcher role must read outbox claim columns"
+for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM webhook_endpoints' \
+              'SELECT user_id FROM outbox' 'SELECT count(*) FROM users' 'DELETE FROM outbox' \
+              'UPDATE outbox SET event_id = id' 'CREATE TABLE smoke_should_fail (i int)'; do
+  if dispatcher_psql "$denied" >/dev/null 2>&1; then fail "dispatcher role must not be able to: $denied"; fi
+done
+contains "$(dc exec -T dispatcher printenv DATABASE_URL)" "postgresql://$(env_value WG_DISPATCHER_DB_USER):" \
+  || fail "dispatcher must connect as its own database role"
+pass "dispatcher role: outbox claim columns only; no tenant data, no deletes, no DDL"
 
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"
@@ -157,6 +367,11 @@ pass "oversized body rejected (413)"
 
 api_logs="$(dc logs --no-color --no-log-prefix api)"
 contains "$api_logs" "$token" && fail "token leaked to api logs"
+contains "$api_logs" "smoke-test-password-123" && fail "password leaked to api logs"
+contains "$api_logs" "$api_key" && fail "API key leaked to api logs"
+contains "$api_logs" "$capture_token" && fail "issued capture token leaked to api logs"
+contains "$api_logs" "$dest_secret" && fail "destination URL leaked to api logs"
+contains "$api_logs" "$payload_secret" && fail "webhook payload leaked to api logs"
 python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):
@@ -164,6 +379,21 @@ for n, line in enumerate(sys.stdin, 1):
         json.loads(line)
 ' <<<"$api_logs" || fail "api logs contain non-JSON lines"
 pass "api logs are all JSON and contain no capture token"
+
+for svc in worker dispatcher; do
+  svc_logs="$(dc logs --no-color --no-log-prefix "$svc")"
+  for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD" "$(env_value WG_DISPATCHER_DB_PASSWORD)"; do
+    contains "$svc_logs" "$pw" && fail "password leaked to $svc logs"
+  done
+  contains "$svc_logs" "$payload_secret" && fail "payload leaked to $svc logs"
+  python3 -c '
+import json, sys
+for n, line in enumerate(sys.stdin, 1):
+    if line.strip():
+        json.loads(line)
+' <<<"$svc_logs" || fail "$svc logs contain non-JSON lines"
+done
+pass "worker and dispatcher logs are all JSON and contain no passwords or payload"
 
 # Force an upstream failure (502) on the capture path, then inspect all nginx output.
 dc stop api >/dev/null
@@ -175,6 +405,9 @@ nginx_logs="$(dc logs --no-color nginx 2>&1)"
 contains "$nginx_logs" '/webhooks/in/[REDACTED]' || fail "nginx did not log redacted path"
 contains "$nginx_logs" "$token" && fail "capture token leaked to nginx logs"
 contains "$nginx_logs" "query-secret" && fail "query string leaked to nginx logs"
+contains "$nginx_logs" "$api_key" && fail "API key leaked to nginx logs"
+contains "$nginx_logs" "$capture_token" && fail "issued capture token leaked to nginx logs"
+contains "$nginx_logs" "$payload_secret" && fail "webhook payload leaked to nginx logs"
 pass "capture token and query string absent from nginx access+error logs (incl. 413/5xx)"
 
 echo "All smoke checks passed."

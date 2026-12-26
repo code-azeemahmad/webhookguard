@@ -7,12 +7,59 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 |---|---|---|
 | POST | `/auth/register` | Create account |
 | POST | `/auth/login` | Authenticate |
-| POST | `/auth/refresh` | Refresh session |
 | POST | `/auth/logout` | Revoke session |
 | GET | `/auth/me` | Current user |
 | POST | `/api-keys` | Generate key (show plaintext once) |
 | GET | `/api-keys` | List keys, never reveal secret |
 | DELETE | `/api-keys/{key_id}` | Revoke key |
+
+Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
+
+### Endpoint contract (implemented, T014, ADR-018)
+- Accepts a dashboard session or an API key (no `SESSION_REQUIRED`: only key management is session-only). All `/endpoints` responses send `Cache-Control: no-store`.
+- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at"}`. It never contains the capture token or its hash.
+- `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30, "dedupe_strategy"?: "none"|"stripe"|"github"|"shopify"|"header", "dedupe_header"?: "<header name>"}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The stored destination is normalised (lowercase scheme and host).
+- `GET /endpoints` → `200` list, newest first. `GET /endpoints/{id}` → `200` endpoint object.
+- `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`, `dedupe_strategy` (+ `dedupe_header`, only together with `dedupe_strategy`; switching away from `header` clears it); empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused.
+- `POST /endpoints/{id}/pause`, `/resume` → `200` endpoint object; idempotent.
+- `POST /endpoints/{id}/rotate-token` → `200` endpoint object plus a new `capture_token` and `capture_url`; the old token stops working immediately. Not idempotent: each call issues a new token.
+- `DELETE /endpoints/{id}` → `200` `data: null`. Soft delete: the capture token stops working, the endpoint disappears from all reads, and its history is kept. A second delete returns `404`.
+- Unknown, deleted, or another user's endpoint → `404 ENDPOINT_NOT_FOUND` for every operation.
+- Every change is recorded in the audit log (ADR-019).
+
+### API key contract (implemented, T011, ADR-016)
+- Key management requires a dashboard session; a request authenticated by an API key gets `403 SESSION_REQUIRED`.
+- `POST /api-keys` `{"name": "1-100 chars", "expires_in_days": 1-365 | null}` → `201` `{"id","name","key_prefix","created_at","expires_at","last_used_at","key"}`. `key` (`wgk_…`) is returned only here. At most 25 unrevoked keys per user, otherwise `409 API_KEY_LIMIT_REACHED`.
+- `GET /api-keys` → `200` list of unrevoked keys (active and expired), newest first, without `key`.
+- `DELETE /api-keys/{key_id}` → `200` `data: null`. Unknown, already-revoked, or another user's key → `404 API_KEY_NOT_FOUND`.
+- Use a key as `Authorization: Bearer wgk_…`. Header-authenticated requests skip the `Origin` check. Sending a session cookie together with `Authorization` → `400 AMBIGUOUS_CREDENTIALS`. Invalid, revoked, or expired keys, or keys of inactive users → `401 NOT_AUTHENTICATED`.
+- `/api-keys` responses send `Cache-Control: no-store`.
+
+### Session auth contract (implemented, T010)
+- `POST /auth/register` `{"email","password"}` → `201` `{"id","email","created_at"}`; no cookie is set. Email is trimmed and lowercased; password 12–128 characters after NFKC normalization. Unknown fields → `422`.
+- `POST /auth/login` `{"email","password"}` → `200` user object and `Set-Cookie: <name>=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute lifetime>` (+ `Secure`, name `__Host-wg_session` in staging/production; `wg_session` in dev/test). Any session presented with the request is revoked.
+- `POST /auth/logout` → `200` `data: null`; revokes the presented session server-side and clears the cookie. Idempotent without a session.
+- `GET /auth/me` → `200` user object, or `401 NOT_AUTHENTICATED`.
+- All `/auth/*` responses send `Cache-Control: no-store`.
+- Every state-changing `/api/v1` operation authenticated by cookie (or not authenticated) requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations. Requests with an `Authorization` header are exempt (see API keys).
+
+| Code | Status | Meaning |
+|---|---|---|
+| `INVALID_CREDENTIALS` | 401 | Wrong email or password, unknown or inactive account (indistinguishable) |
+| `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
+| `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
+| `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
+| `SESSION_REQUIRED` | 403 | API key used for a session-only operation (key management) |
+| `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
+| `ENDPOINT_LIMIT_REACHED` | 409 | 100 endpoints already exist |
+| `INVALID_DESTINATION` | 422 | Destination rejected by the service's save-time validation. HTTP clients normally get `VALIDATION_ERROR` first from the request schema; messages never echo the URL |
+| `INVALID_ENDPOINT_SETTINGS` | 422 | Name or delivery settings rejected by the service (HTTP clients normally get `VALIDATION_ERROR` first) |
+| `API_KEY_NOT_FOUND` | 404 | No such unrevoked key for this user |
+| `API_KEY_LIMIT_REACHED` | 409 | 25 unrevoked keys already exist |
+| `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
+| `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
+| `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
+| `SERVICE_BUSY` | 503 | Password-hashing capacity exhausted; retry shortly |
 
 ## Endpoints
 | Method | Path | Purpose |
@@ -21,9 +68,10 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 | GET | `/endpoints` | List owned endpoints |
 | GET | `/endpoints/{id}` | Get owned endpoint |
 | PATCH | `/endpoints/{id}` | Update configuration |
-| DELETE | `/endpoints/{id}` | Delete/disable according to retention policy |
+| DELETE | `/endpoints/{id}` | Soft delete (ADR-018) |
 | POST | `/endpoints/{id}/pause` | Pause |
 | POST | `/endpoints/{id}/resume` | Resume |
+| POST | `/endpoints/{id}/rotate-token` | Issue a new capture token (shown once) |
 
 ## Events and attempts
 | Method | Path | Purpose |
@@ -44,7 +92,16 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 Use database aggregation and bounded date ranges.
 
 ## Public ingestion
-`POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements. Enforce request size and rate limits.
+`POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements; other methods get `405`. Implemented in T020/T023 (ADR-020):
+- `202` `{"success": true, "data": {"event_id": "…", "duplicate": false}}`: sent only after the event and its outbox record commit. Any body and content type is accepted, including an empty body.
+- `200` `{"success": true, "data": {"event_id": "<original>", "duplicate": true}}`: the endpoint deduplicates and this key was already captured; nothing new is stored (ADR-022).
+- `404 CAPTURE_NOT_FOUND`: unknown, malformed, rotated or deleted token, or an endpoint whose owner is deactivated. All of these get the same response.
+- `503 ENDPOINT_PAUSED` with `Retry-After: 60`: the endpoint is paused.
+- `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change held its lock for over 2 s.
+- `413 PAYLOAD_TOO_LARGE` (body > `MAX_REQUEST_SIZE`), `431 HEADERS_TOO_LARGE` (> `MAX_REQUEST_HEADER_COUNT` headers or > `MAX_REQUEST_HEADER_BYTES` in total), `414 QUERY_STRING_TOO_LONG` (> 8 KiB), `400` for a malformed query string, header or body length.
+- Stored: method, raw query string, filtered headers, content type, exact body bytes, receipt time. Credentials, hop-by-hop and proxy headers, and the path are not stored.
+- Behind Nginx, bodies over `MAX_REQUEST_SIZE` and over-long header lines are rejected at the edge with Nginx's own (non-JSON) responses.
+- Rate limits: T044.
 
 ## Response conventions
 Success example:

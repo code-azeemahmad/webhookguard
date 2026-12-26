@@ -38,7 +38,7 @@ See `assumptions-and-open-questions.md`.
 - Session/JWT/cookie model and CSRF strategy — blocks **T010**.
 - Endpoint pause/delete semantics for queued and in-flight work — blocks **T014**.
 - Replay/cancel semantics — blocks **T034**.
-- Dedupe policy when provider event ID is absent — blocks **T022**.
+- Dedupe policy when provider event ID is absent — resolved in ADR-022 (T022).
 - HTTP destination policy (HTTPS-only vs opt-in) — blocks **T031/T040**.
 
 ## Decisions made during reconnaissance

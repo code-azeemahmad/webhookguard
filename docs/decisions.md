@@ -70,7 +70,7 @@
 - Unknown `Host` headers are dropped (444). Public URLs (e.g. capture URLs, T013) must be built from configuration, never from the request Host.
 - Nginx: body limit and in-memory body buffer both equal `MAX_REQUEST_SIZE` (single source, envsubst template), so bodies are never written to disk. Error-log level is `error` globally and `crit` for `/webhooks/in/` because error lines embed the token-bearing request line. Access log is JSON with masked capture paths and no query strings. `underscores_in_headers on` so provider headers are captured transparently.
 - Database roles: schema-owner role for migrations, DML-only app role; the app role cannot create tables or temp tables, cannot connect to other databases, gets no default EXECUTE on new functions, and cannot write `alembic_version` (revoked after each migration via `MIGRATION_APP_ROLE`).
-- Containers: API, migrations, and Nginx run non-root with read-only root filesystems, `cap_drop: ALL`, and `no-new-privileges`; Redis gets its password via a tmpfs config file (never argv) with `maxmemory-policy noeviction` and no persistence.
+- Containers: API, migrations, and Nginx run non-root with read-only root filesystems, `cap_drop: ALL`, and `no-new-privileges`; Redis gets its password via a tmpfs config file (never argv) with `maxmemory-policy noeviction` and no persistence. *Superseded for Redis by ADR-023:* per-service ACL users replace `requirepass`, the `default` user is disabled, and Redis runs non-root with no capabilities and a `maxmemory` cap.
 - **Constraint for T024/T025/T031/T040:** workers that make outbound requests must not sit on `backend` and an unrestricted egress network simultaneously. Route delivery traffic through an egress proxy on its own network, and include Docker subnets and `127.0.0.11` in the private-range denylist.  
 **Reason:** T004 implementation and security review (2026-12-08).
 
@@ -82,16 +82,357 @@
 - Dependabot covers actions, uv, Dockerfile, and Compose images with a 7-day cooldown (14 for majors); majors arrive as individual PRs. CI service images are updated manually alongside Compose.  
 **Reason:** T005 implementation and security review (2026-12-08).
 
+### ADR-015: Server-side sessions for the dashboard
+**Decision (confirmed by product owner 2026-12-08):**
+- Browser authentication uses server-side sessions: a 256-bit random session token in an `HttpOnly` cookie; PostgreSQL stores only its SHA-256 hash with idle and absolute expiry. No JWTs.
+- Cookie: `__Host-wg_session` with `Secure; HttpOnly; SameSite=Lax; Path=/` in staging/production; `wg_session` without `Secure` in dev/test (local Compose is plain HTTP).
+- Lifetimes: idle timeout and absolute lifetime are configurable (`SESSION_IDLE_TIMEOUT_SECONDS`, `SESSION_ABSOLUTE_TIMEOUT_SECONDS`). **Provisional defaults** 30 minutes idle / 7 days absolute; confirm before production.
+- Login always issues a new session (and revokes any session presented with the request) to prevent fixation. Logout revokes the session server-side and clears the cookie.
+- `POST /auth/refresh` is removed: sessions extend on activity up to the absolute lifetime.
+- CSRF: `SameSite=Lax` plus an `Origin` check against `PUBLIC_BASE_URL` (fallback `Sec-Fetch-Site: same-origin`) on every state-changing cookie-authenticated request and on register/login/logout. Requests with neither header are rejected.
+- Programmatic clients use API keys via `Authorization: Bearer` (T011); both credential types resolve to the same current-user dependency.
+- Passwords: Argon2id (`argon2-cffi` defaults), hashed off the event loop; length 12–128. Login failures return one generic error and perform a dummy hash for unknown emails to reduce timing-based account enumeration. Registration of an existing email returns 409 (enumeration via registration is accepted for the MVP; mitigated by rate limits in T044).
+- No email verification or password reset in the MVP (no email provider).
+
+**Implementation constraints (T010 review, 2026-12-08):**
+- Argon2id parameters are pinned to RFC 9106 low-memory (t=3, 64 MiB, p=4), not library defaults. Hashing runs on a dedicated pool of 4 threads (never the loop's default executor, which serves DNS lookups for DB/Redis connections); more than 32 in-flight hash jobs per process fail fast with `503 SERVICE_BUSY`. Peak hashing memory is ~256 MiB per API process. Rate limits (T044) are still required.
+- Passwords are NFKC-normalized before length checks and hashing (register and login).
+- `last_seen_at` is written at most every `min(60s, idle_timeout/4)`. The `CurrentUser` dependency may commit that update, so it must be resolved before handlers write.
+- The request `Origin` must be a bare serialized origin (no userinfo/path/query; no surrounding whitespace). `PUBLIC_BASE_URL` may not contain userinfo.
+- Every state-changing `/api/v1` operation must reject cross-site requests (test over all OpenAPI operations). Cookie and Bearer credential handling for API keys is defined in ADR-016.
+- Rehashing outdated hashes on login adds one hash to that successful login (accepted timing difference). The cookie `Max-Age` equals the absolute lifetime (survives browser restarts; the server enforces idle expiry).  
+**Reason:** Same-origin dashboard, PostgreSQL already consulted per request, immediate revocation required; least security-critical code. See the options analysis in the 2026-12-08 session notes (`project-management/progress.md`).
+
+### ADR-016: API keys for programmatic access
+**Decision (confirmed by product owner 2026-12-08):**
+- **Scopes:** none in the MVP. A key acts with its user's full API access, except key management (below). Scopes can be added later as an additive column; existing keys would default to full access.
+- **Expiry and rotation:** expiry is optional and chosen at creation as `expires_in_days` (1–365) or never. Rotation is manual: create a new key, move clients over, revoke the old one. There is no automatic rotation.
+- **Credential conflict:** a request carrying both the session cookie and `Authorization` is rejected with `400 AMBIGUOUS_CREDENTIALS`. There is never a silent choice between credentials, and never a fallback from an invalid key to the cookie.
+- **Key management is session-only:** creating, listing, and revoking keys requires a dashboard session. A key gets `403 SESSION_REQUIRED`, so a leaked key cannot mint replacement keys that outlive its revocation.
+- **Format and storage:**
+  - The key is `wgk_` followed by 256 bits from `secrets.token_urlsafe(32)`. Only its SHA-256 digest is stored, the same as session tokens.
+  - The first 12 characters (`key_prefix`) are stored for display.
+  - The plaintext is returned once, in the creation response.
+- **Authentication:**
+  - `Authorization: Bearer <key>` (scheme case-insensitive). Any other scheme, a malformed value, or an unknown, revoked, or expired key, or a key whose user is inactive, gives `401 NOT_AUTHENTICATED`.
+  - CSRF origin checks apply to cookie credentials only: a header credential cannot be sent cross-site by a browser.
+  - `last_used_at` is written at most once per minute.
+- **Limits:** at most 25 unrevoked keys per user (provisional; revoke keys to free slots); otherwise `409 API_KEY_LIMIT_REACHED`. Listing returns only unrevoked keys (active and expired), so it is bounded. Revoked keys are hidden; their audit trail belongs to audit records (T014).
+- **Tenant isolation:** every key query filters by the owning user. Another user's key id gets `404`, never `403`.
+
+**Implementation constraints (T011 review, 2026-12-08):**
+- Credential resolution lives in `app/api/principal.py`, so `auth` and `api_keys` never import each other. It runs before any database query: repeated `Authorization` headers, or a cookie together with `Authorization`, give `400 AMBIGUOUS_CREDENTIALS`. Anonymous cross-site writes give `403`.
+- Bearer parsing is strict (RFC 6750): `Bearer`, ASCII space(s), then the token. Tabs and other whitespace are rejected. A key must exactly match `wgk_` plus 43 base64url characters before it is hashed. A 401 on the header path carries `WWW-Authenticate: Bearer`.
+- `last_used_at` is recorded on successful authentication, including when the operation itself is then refused (e.g. `403 SESSION_REQUIRED`).
+- Key names reject control and format characters (Unicode `Cc`/`Cf`, including bidi overrides).
+- Future account-level actions (password change, account deletion, session listing) must use `SessionUser`, like key management. Reactivating a deactivated user re-enables their unrevoked keys.
+- **Edge authentication constraint:** because any `Authorization` header is treated as the credential, HTTP Basic (or SSO/Negotiate) in front of the app must not forward `Authorization` to the API. Otherwise every dashboard request gets `400`. Whether to support such deployments is an open question (`assumptions-and-open-questions.md`).  
+**Reason:** Least privilege for the credential most likely to leak (stored in scripts and CI). It is consistent with ADR-015's session design, and avoids inventing a scope taxonomy before resource routes exist.
+
+### ADR-017: Tenant model and tenant-scoped data access
+**Decision (tenant model and enforcement layer confirmed by product owner 2026-12-08; details from the T012 reviews):**
+- **Tenant = user** for the MVP (PRD §8 excludes team and organization RBAC; team workspaces are FR-26, P2).
+- **Every tenant-owned table carries `user_id`**, including deep children (events, attempts, replays): `user_id UUID NOT NULL REFERENCES users ON DELETE CASCADE`, indexed, declared through the `TenantOwned` mixin (`app/db/tenancy.py`). This keeps the guard, predicates, indexes, and any future RLS policy uniform (no joins), and lets workers derive the tenant from a claimed row.
+- **Parent and child tenants must match, enforced by the database:**
+  - a parent that has tenant-owned children adds `UNIQUE (id, user_id)`;
+  - a child references it with a composite FK `(parent_id, user_id) REFERENCES parent (id, user_id)`;
+  - every parent ID taken from a request (path, query, or body) is first resolved through the caller's scoped repository.
+- **One seam for scoping:** request code obtains a `TenantContext` only from `CurrentTenant` / `SessionTenant` (`app/api/principal.py`). Tenant-owned data is loaded only through `TenantScopedRepository` subclasses:
+  - every statement they build carries the tenant predicate;
+  - ORM flushes of objects loaded that way are addressed by primary key;
+  - `add()` accepts only new objects and stamps the tenant;
+  - `_update_one()` refuses `id`/`user_id`;
+  - a flush-time check makes `id` and `user_id` immutable on loaded rows;
+  - per-tenant invariants serialize on `lock_tenant()` (`SELECT … FOR NO KEY UPDATE` on the user row, which does not block foreign-key inserts).
+- **Unscoped access is explicit, named, and narrow.** There are three categories, each a separately named class documented at its definition and allowlisted in the code guard:
+  1. credential lookups by secret hash (sessions, `ApiKeyCredentialLookup`);
+  2. capture-token ingestion (T020);
+  3. system processes (worker, dispatcher, sweeper) that claim rows by lease. These derive a `TenantContext` from the claimed row and load related tenant data through scoped repositories, so a corrupted reference fails closed. The worker-side `TenantContext` factory is added to the guard's allowlist when it is first needed.
+- **Other tenants' resources are indistinguishable from missing ones:** another tenant's resource ID gets the identical response to a nonexistent ID (`404`), for reads and mutations. Never "load by ID, then check owner".
+- **Enforced by tests:**
+  - **Schema guard:** every table is tenant-owned (mixin, NOT NULL, cascading FK, leading index) or exempt with a reason, and FKs between tenant-owned tables must be composite with `user_id`.
+  - **Code guard (AST):** no `select`/`update`/`delete`/`insert`/`session.get`/`merge` on a tenant-owned model outside scoped repositories or allowlisted unscoped classes; no `TenantContext(...)` outside `principal.py`.
+  - **Cross-tenant harness:** listings; identical 404 for foreign and missing IDs, via session and API key; the owner's view unchanged after foreign probes; a positive control.
+  - **Operation guard:** every API operation belongs to a resource family or is exempt with a reason.
+- **PostgreSQL row-level security** is deferred to a design review in T045. It would need policy bypass for the system roles, and every connection path would need to set the tenant variable.  
+**Reason:** NFR-03 and security.md. These checks turn "remember to filter" into structure and failing tests before the first customer-facing resources (endpoints, T013) arrive.
+
+### ADR-018: Webhook endpoints, capture tokens, and lifecycle semantics
+**Decision (product owner confirmed the first four bullets, 2026-12-08):**
+- **Capture URL shown once.** The capture token is `wgc_` plus 256 random bits. Only its SHA-256 digest and a 12-character display prefix are stored (FR-04). The full capture URL, `{PUBLIC_BASE_URL}/webhooks/in/{token}`, built from configuration and never from the request Host (ADR-013), is returned only on creation and on token rotation. A lost URL is recovered by rotating (`POST /endpoints/{id}/rotate-token`, T014); the old token stops working immediately.
+- **HTTPS-only destinations.** `http://` and every other scheme are rejected.
+- **Pause holds deliveries.** A paused endpoint rejects new captures (FR-05). Captured events not yet delivered are not dispatched while it is paused and continue on resume. An attempt already in flight finishes. The worker-side enforcement belongs to T030–T034.
+- **Delete is soft.**
+  - `deleted_at` is set and the capture token stops working at once.
+  - Pending deliveries are cancelled (worker-side, T030–T034).
+  - The endpoint disappears from listings and reads (`404`).
+  - Its events and attempts remain until a retention purge; retention periods are still TBD (NFR-10).
+  - Deleted endpoints cannot be resumed, rotated, or updated.
+- **Save-time destination validation** (syntactic only; ADR-008 keeps the real SSRF defence at the outbound connection, T040). A destination must be:
+  - an absolute `https` URL of at most 2048 characters, with a host and no fragment;
+  - free of userinfo (credentials in URLs leak into logs and UIs; provisional);
+  - printable ASCII only: spaces, control characters (tab, CR, LF, NUL), DEL and non-ASCII are rejected (IDNs must be punycode; paths percent-encoded), because parsers disagree on them;
+  - not an IP literal that is not globally routable unicast (`is_public_address`): IPv4/IPv6, multicast, IPv6 zone IDs, and any IPv4 address embedded in IPv6 (mapped, IPv4-compatible, 6to4, Teredo, NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`);
+  - not a host whose last label is numeric or hex (`127.1`, `0x7f.0.0.1`, `0177.0.0.1`): WHATWG and `inet_aton` treat these as IPv4 addresses, so only canonical dotted-quad literals are accepted;
+  - not `localhost`/`*.localhost`, and not a single-label host (e.g. `postgres`, `redis`, which are Docker service names).
+
+  The stored URL is re-serialised from the validated parts (scheme and host lowercased), so the string T040's client parses is exactly the one that was checked. DNS is not resolved at save time: resolution there cannot prevent rebinding. T040 must apply `is_public_address` to every *resolved* address and also decide a destination port policy (all ports 1–65535 are accepted today; open question).
+- **Delivery settings per endpoint:**
+  - `max_attempts` (1–20) and `timeout_seconds` (1–30) are stored on the endpoint, defaulting from `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT` (the settings are bounded to the same ranges);
+  - at most 100 non-deleted endpoints per user (provisional; serialized with `lock_tenant()`);
+  - the endpoint name is 1–100 printable characters (no control, format, line/paragraph separator, private-use, surrogate or unassigned code points; the same `DisplayName` rule as API keys) and the database requires non-blank names;
+  - `EndpointService` validates the name, destination and settings itself (422 `INVALID_ENDPOINT_SETTINGS` / `INVALID_DESTINATION`), so callers that bypass the API schema cannot reach a database constraint error.
+- **Data model:**
+  - `webhook_endpoints` is `TenantOwned`, with `UNIQUE (id, user_id)` so events can use composite FKs (ADR-017);
+  - no `is_active` column: state derives from `paused_at` / `deleted_at`;
+  - outbound signing secrets arrive with T042.
+- **Ingestion lookup:** `CaptureTokenLookup` is the named unscoped class (ADR-017, category 2). It resolves a token hash to a non-deleted endpoint, and the ingestion path (T020) decides on paused endpoints. Captures for a deactivated user are refused with `404` (decided in T020, ADR-020).  
+**Reason:** FR-03/04/05, security.md (show secrets once; HTTPS by default; destination URLs are secret-bearing), and consistency with ADR-016's show-once/rotate model.
+
+**T014 API semantics (implementation defaults, not product decisions):**
+- Endpoint routes accept a session or an API key (ADR-016: keys have full access except key management).
+- `PATCH /endpoints/{id}` takes any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`; `null` is rejected (no "reset to default"), and unknown fields are rejected. Input is validated before any lock is taken. Changes are applied under a row lock (`SELECT ... FOR NO KEY UPDATE`, refreshing any cached copy) so concurrent edits serialize and each audit diff starts from the previous writer's result. A request that changes nothing after normalisation returns `200`, leaves `updated_at` alone and records nothing. Editing a paused endpoint keeps it paused.
+- `pause` and `resume` are idempotent: repeating one returns `200` with the current state and records no audit entry. Deleted endpoints return `404` (`ENDPOINT_NOT_FOUND`) for every operation, as do other tenants' endpoints.
+- `POST /endpoints/{id}/rotate-token` issues a new token and returns the capture URL once; the old token stops resolving for every lookup that starts after the rotation commits. Rotation and delete are not idempotent (a second delete is `404`; each rotation issues a new token).
+- **Requirement for T020:** a capture that resolved the old token (or a just-deleted endpoint) before a rotation or delete committed must not insert its event afterwards. The endpoint row lock is `FOR NO KEY UPDATE`, which does not conflict with the `KEY SHARE` lock an FK insert takes, so ingestion must re-read the endpoint `FOR SHARE` by token hash and `deleted_at IS NULL` in its own transaction (PostgreSQL re-checks the condition after waiting), with a test that interleaves rotation/delete and capture.
+- The owner can read the endpoint's full `destination_url` (they set it and need it to edit); it is still never logged or written to audit records. Responses carry `Cache-Control: no-store`.
+- No pagination: listings are bounded by the 100-endpoint limit.
+
+### ADR-019: Audit records
+**Decision (product owner confirmed the first three bullets, 2026-12-09):**
+- **Lifetime:** `audit_logs` is an ordinary tenant-owned table: rows cascade when their user is deleted. Revisit with account deletion and retention periods (NFR-10).
+- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins come with rate limiting (T044). Replay comes with T03x.
+- **Content:**
+  - actor: `session` or `api_key`, with the key's ID and display prefix (never the key);
+  - action, resource type and resource ID;
+  - `details`: for updates, changed field names with old and new values for non-secret fields (`name`, `max_attempts`, `timeout_seconds`). For the destination, only that it changed and the new host: destination URLs can carry credentials in the path or query, so their values are never stored;
+  - no client IP or user agent.
+- **Consistency:** the audit row is written in the same transaction as the change, so a change is never committed without its record (and no-op requests record nothing).
+- **Append-only:** after migrations, the application role loses `UPDATE`, `DELETE` and `TRUNCATE` on `audit_logs` (`migrations/privileges.py`). Cascades from `users` still run, because referential actions execute with the table owner's privileges.
+- There is no read API yet; one is added with the dashboard's audit view.
+- **Accepted limits (documented, not prevented):**
+  - Append-only applies to `audit_logs` itself. The application role can still delete a user, which cascades that user's audit history (a consequence of the cascade decision above), and it can insert records with any timestamp or actor. Protecting history from a compromised application needs an external log sink (T061/T064).
+  - `destination_host` is stored, so a secret placed in a hostname label would be kept; the owner chose host-level detail knowingly.
+  - An API key revoked while one of its requests is in flight can complete that request; revocation applies to requests that authenticate afterwards.
+  - The restriction is applied only when `MIGRATION_APP_ROLE` is set; failing closed in deployed environments is tracked in T064, and the Compose smoke test asserts the privileges.
+
+**Reason:** FR-23, security.md ("audit endpoint changes, pause/resume, replay, and key revocation"), ADR-017 (tenant ownership), and the rule that secret-bearing data is never logged.
+
+### ADR-020: Durable ingestion (capture, event and outbox)
+**Decision (product owner confirmed the first four bullets, 2026-12-09):**
+- **Scope:** T020 (capture) and T023 (event + outbox in one transaction) are one task, because a capture cannot be acknowledged until both commit (FR-09). Dedupe (T022), signature adapters (T021) and the dispatcher (T025) stay separate.
+- **Deactivated owners:** captures for an endpoint whose owner is deactivated get `404 CAPTURE_NOT_FOUND`, identical to unknown, malformed, rotated and deleted tokens (consistent with ADR-016). Reactivation re-enables capture.
+- **Paused endpoints:** `503 ENDPOINT_PAUSED` with `Retry-After: 60`. Most providers retry 5xx, so events sent during a short pause usually arrive after resume. A paused endpoint is distinguishable from an unknown one only to holders of its token.
+- **Stored headers:** every received header except hop-by-hop and framing headers (`Connection` and the headers it names, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `Expect`), headers set by our proxy (`Host`, `Forwarded`, `X-Real-IP`, `X-Forwarded-*`), and credentials (`Authorization`, `Proxy-Authorization`, `Cookie`). Stored as a JSON array of `[name, value]` pairs: lowercase names, received order, duplicates kept, values decoded as Latin-1 so the bytes round-trip.
+- **Not stored:** the request path, because it contains the capture token. The client IP is also not stored.
+- **Query string:** stored verbatim (still percent-encoded) as `query_string TEXT`, which replaces the `path`/`query_params JSONB` columns in database.md. Only request-target characters are accepted (visible ASCII except `#`, else `400`), up to 8 KiB (`414`).
+- **Limits (application level, in addition to Nginx):** body `MAX_REQUEST_SIZE` (declared length checked before reading; streamed bodies counted; `413`), header count `MAX_REQUEST_HEADER_COUNT` (100) and total header bytes `MAX_REQUEST_HEADER_BYTES` (32 KiB) over *all* received headers (`431`). A body that does not match its `Content-Length` gets `400`.
+- **Order of work:** check the token format (no body read and no query when malformed), then read and bound the whole request, then open the transaction: lock the endpoint `FOR SHARE` (by token hash, `deleted_at IS NULL`, active owner) via `CaptureTokenLookup.lock_for_capture`, insert the event and one outbox record through tenant-scoped repositories, and commit. Return `202 {"event_id"}` only after the commit. No transaction is open while the body is read, and none spans network I/O. There is a single lookup: an unauthenticated well-formed token costs one body read (bounded by Nginx and `MAX_REQUEST_SIZE`) and one indexed query; rate limits come in T044.
+- **Rotation, deletion and pause win:** `FOR SHARE` conflicts with the `FOR NO KEY UPDATE` that endpoint changes hold. If a change commits while a capture waits, PostgreSQL re-checks the row, and the capture gets `404` (rotate, delete) or `503` (pause) and inserts nothing. A capture already holding the lock finishes first. Tests interleave both orders. The owner's `is_active` is read without a lock: a capture concurrent with deactivation may still commit (accepted; deactivation has no API yet).
+- **Bounded lock waits:** the ingestion transaction sets `lock_timeout = 2s`. A capture still waiting after that gets `503 ENDPOINT_BUSY` with `Retry-After: 5`, so a burst on one locked endpoint cannot hold pool connections for the whole statement timeout. Rejected captures (`404`/`503`) roll back at once rather than at dependency teardown. Overlapping `FOR SHARE` lockers do not starve endpoint changes: a test rotates an endpoint under 8 concurrent capture loops and requires it to finish within 5 s (measured: about 0.2 s).
+- **Behind Nginx:**
+  - Nginx's correlation header is `X-WG-Request-ID`, and the `X-WG-` prefix is never stored. A provider's own `X-Request-ID` passes through unchanged.
+  - Nginx drops the client's `Connection` header, so headers it nominates are removed only when the app is reached directly.
+  - Header count and byte limits include the 5 headers Nginx adds.
+  - Bodies over `client_max_body_size` and over-long header lines are rejected by Nginx itself, with Nginx's own (non-JSON) `413`/`400`.
+- **Commit outcome unknown:** if the connection drops after `COMMIT` reaches the server, the provider gets `500` but the event exists. A retry then stores a duplicate. This is consistent with at-least-once delivery; dedupe is T022.
+- **Stored as received, not yet protected:** credential-like headers outside the excluded names (e.g. `X-Api-Key`, signature headers), query strings and bodies are stored in plaintext. Decide what the dashboard shows and what delivery forwards before T03x/T05x; payload encryption is deferred (below).
+- **Tenant:** `lock_for_capture` derives the `TenantContext` from the endpoint row (ADR-017 category 2; `capture.py` is on the guard's factory allowlist). The earlier unlocked `CaptureTokenLookup.resolve()` was removed, so no lookup path can skip the lock or the owner check. `webhook_events` and `outbox` are tenant-owned with composite FKs `(endpoint_id, user_id)` and `(event_id, user_id)`.
+- **Outbox:** `outbox (id, user_id, event_id, created_at, published_at)` (CHECK `published_at >= created_at`), with a partial index on `created_at WHERE published_at IS NULL`. Claim and lease columns are added by the dispatcher (T025; implemented in ADR-024, which also replaces that index). There is no unique constraint on `event_id`, so replay can add records.
+- **Event status:** `pending` only. Delivery states arrive with T030+ (a CHECK pinned to `EventStatus` by a test).
+- **Redis is not involved:** ingestion succeeds while Redis is unavailable (tested). Publishing is the dispatcher's job.
+- **Deferred:** payload encryption at rest and retention (FR-22, NFR-10, T045/T06x); rate limits (T044); dedupe columns (T022); signature verification (T021).
+
+**Reason:** FR-05–FR-10, NFR-06, CLAUDE.md (no acknowledgement before event and outbox commit; exact raw bytes; PostgreSQL is authoritative), and ADR-018's requirement that rotation and deletion beat in-flight captures.
+
+### ADR-021: Inbound signature adapters
+**Decision (product owner confirmed the first two bullets, 2026-12-09):**
+- **Launch providers:** Stripe, GitHub and Shopify. Each uses a different scheme, so the interface is tested against all three.
+- **Scope of T021:** the adapters only, as a pure library (`app/modules/security/signatures`). Per-endpoint provider choice, encrypted secret storage (after T042), and enforcement at ingestion with a reject-or-flag policy come in T041.
+- **Interface:** `get_verifier(SignatureProvider).verify(SignedRequest(body, headers), SigningSecret, now) -> SignatureOutcome`.
+  - `headers` are the `[name, value]` pairs ingestion stores (ADR-020), looked up case-insensitively, so T041 can verify at capture time or later from a stored event.
+  - `now` is injected; adapters do no I/O and no logging.
+  - `SigningSecret` never shows its value in `repr`/`str`.
+- **Outcomes:**
+  - `verified`;
+  - `missing`: the provider's signature header is absent;
+  - `invalid`: malformed, ambiguous or not matching;
+  - `expired`: genuine, but its signed timestamp is outside the tolerance. It is reported only after the signature matches, so it reveals nothing to a forger.
+- **Strict parsing:**
+  - **Repeated headers:** a repeated signature header is `invalid` even if one copy matches, because picking one copy would let a forged copy ride alongside a genuine one.
+  - **Encodings:** hex must be exactly 64 digits (either case). Base64 must be standard, padded, 32 bytes, with no whitespace or URL-safe alphabet.
+  - **Bounded work:** at most 8 Stripe `v1` signatures are checked, and all of them are compared (no early exit).
+  - **Stricter than Stripe's own libraries:** any malformed or ambiguous Stripe element invalidates the whole header. This covers no `=`, a bad `v1` beside a valid one, a second `t`, `t`/`v1` keys with stray whitespace or case (e.g. merged duplicate headers), and a non-canonical `t`.
+- **Schemes (checked against provider docs):**
+  - **Stripe:** `t=…,v1=…`, HMAC-SHA256 over `"{t}." + body`, keyed with the secret string including its `whsec_` prefix. Any `v1` may match (secret rolling), and `v0` and other elements are ignored. Exactly one numeric `t` is required. The 300 s tolerance (Stripe's library default) is applied in both directions, so future timestamps beyond it are also rejected.
+  - **GitHub:** `X-Hub-Signature-256: sha256=<hex>` over the raw body. The legacy SHA-1 `X-Hub-Signature` is never accepted.
+  - **Shopify:** `X-Shopify-Hmac-Sha256: <base64>` over the raw body.
+- **Contracts for T041:**
+  - **Fail closed:** accept a capture only if `outcome.accepted` (`VERIFIED`). For an endpoint configured with a provider, `MISSING` and `EXPIRED` are failures like `INVALID`; otherwise leaving out the header, or replaying an old genuine request, would bypass verification. The finer outcomes are for display and audit.
+  - **Unknown provider:** an unknown or unloadable provider value rejects the capture, never skips verification.
+  - **Time:** `now` must be timezone-aware (a naive one raises `ValueError` before any work). To re-verify a stored event, pass its `received_at`, not the current time.
+  - **Secret rotation:** with several active secrets, try each and accept if any returns `VERIFIED`. Record the best outcome (`VERIFIED` > `EXPIRED` > `INVALID` > `MISSING`).
+  - **Configuration:** the registry holds module-level verifiers with the default 300 s tolerance. If the tolerance becomes configurable, build the registry from settings in T041.
+  - **Exact input:** verify the same `CapturedRequest.headers` and body that are stored.
+- **Never treat a signature string as an identity:** different strings can verify as the same signature (hex case, unused base64 bits). Dedupe and the UI must not key on it.
+- **Secret handling:** `SigningSecret` is a slotted class with no equality. Its value cannot be pickled, read with `vars`, or shown by `repr`/`str`. T042 keeps decrypted values short-lived.
+- **Stripe clock dependency:** future timestamps are rejected too, so our clock running more than the tolerance behind would turn genuine events into `EXPIRED`. Clock synchronisation is an operational requirement (deployment.md).
+- **No replay window for GitHub and Shopify:** they sign no timestamp. Their delivery IDs (`X-GitHub-Delivery`, `X-Shopify-Webhook-Id`) are not signed, so deduplication on them (T022) gives idempotency, not replay protection. Anyone holding a genuine captured request can resend it with a new ID. If replay resistance is wanted, T022 may also key on a hash of (provider, body) within a retention window.
+- **Tests:** reference values computed independently with `openssl` (the GitHub value is the one published in GitHub's docs), plus mutation checks on repeated-header handling, the tolerance and strict base64.
+
+**Reason:** FR-19 and security.md (exact raw bytes, constant-time comparison, timestamp tolerance where the scheme supports it, provider-specific adapters), and the PRD's example providers.
+
+### ADR-022: Deduplication
+**Decision (product owner confirmed the first four bullets, 2026-12-09):**
+- **Key source:** a per-endpoint setting, `dedupe_strategy`, `none` by default.
+  - Presets: `stripe` reads the body's top-level JSON `id`; `github` reads `X-GitHub-Delivery`; `shopify` reads `X-Shopify-Webhook-Id`.
+  - `header` reads a custom request header named by `dedupe_header` (e.g. `Idempotency-Key`).
+  - Identical payloads are never duplicates by themselves (FR-08); there is no body-hash fallback.
+- **No usable key:** the request is stored as a new event and marked `dedupe_outcome = missing`, never rejected. This covers a configured header that is absent, empty or repeated, and for `stripe` a body that is not a JSON object or has no non-empty string `id`.
+- **Duplicates:** a duplicate gets `200 {"event_id": <original>, "duplicate": true}`. Nothing is stored and no delivery is scheduled. First captures now return `202 {"event_id", "duplicate": false}`.
+- **Window:** a key is remembered for as long as its event exists. It is unique per endpoint via a partial unique index `(endpoint_id, dedupe_key) WHERE dedupe_key IS NOT NULL`, so retention (later) ends it naturally.
+- **Concurrency:** the event is inserted with `INSERT … ON CONFLICT DO NOTHING`. A concurrent capture with the same key waits for the first to commit or roll back, so exactly one event and one outbox record are stored (tested with 10 parallel captures, and deterministically for the commit and rollback cases). The wait is bounded by the capture `lock_timeout` (2 s); past it the capture gets `503 ENDPOINT_BUSY`. The duplicate path then reads the original's id and rolls back. If that event has vanished in between, the capture also gets `503 ENDPOINT_BUSY` so the sender retries.
+- **Order:** pause and unknown-token checks come first (`503`/`404`), then dedupe.
+- **Key format:** keys are namespaced by source (`stripe:…`, `github:…`, `shopify:…`, `header:<name>:…`), so changing the strategy never matches keys taken from somewhere else. Values that are printable ASCII up to 200 characters are stored as received (case-sensitive, unnormalised). Anything else is stored as `<namespace>:sha256:<hex>`, including values that themselves start with `sha256:`, so a raw value can never equal a digest. Keys are at most 512 characters (CHECK).
+- **Stored on the event:** `dedupe_key` (NULL unless keyed) and `dedupe_outcome` (`disabled`/`keyed`/`missing`), with CHECKs tying them together and pinning the enum.
+- **Settings rules:**
+  - `dedupe_header` is required with, and only allowed with, `header`.
+  - It must be a valid field name of at most 64 characters, stored lowercase, and a header ingestion actually keeps. Credential, hop-by-hop, proxy and `X-WG-` headers are refused. So are headers that cannot identify one delivery: provider signature headers (keying on a body HMAC would make identical payloads duplicates, against FR-08 and ADR-021) and content/client headers such as `Content-Type`, `User-Agent`, `Accept*` and `Date` (every event after the first would be dropped).
+  - In `PATCH`, the two fields change together: `dedupe_header` only alongside `dedupe_strategy`, and switching away from `header` clears it.
+  - Changes are audited like other settings.
+- **Stripe parsing:** the body is parsed read-only, the stored bytes are never rewritten, and nested `id`s are ignored. The body must be strict UTF-8 (no BOM, no UTF-16/32 guessing). Duplicate object keys anywhere, invalid encodings and nesting deep enough to hit the recursion limit all count as no key, so such payloads are never deduplicated. The body is bounded by `MAX_REQUEST_SIZE`; parsing (~60 ms per MiB in the worst case) runs in a worker thread so the event loop is not blocked, while the endpoint lock is held for that time.
+- **Not replay protection:** delivery IDs from GitHub and Shopify, and custom headers, are not signed (ADR-021). Dedupe gives idempotency against provider retries, not protection against someone with the capture URL resending a request under a new ID.
+- **Suppression risk, and the T041 contract:** until T041 verifies signatures, anyone holding the capture URL can claim a key first. A later genuine delivery with that ID is then acknowledged as a duplicate and dropped, and rotating the token does not release claimed keys. T041 must therefore:
+  - verify before the key is claimed;
+  - let only `VERIFIED` captures hold a `dedupe_key`. If unverified captures are stored flagged rather than rejected, they are stored with `dedupe_key = NULL` and their own outcome (e.g. `unverified`);
+  - never answer `200 duplicate` (or reveal an `event_id`) to a request whose own signature fails.
+
+  Even then, GitHub and Shopify delivery IDs and custom headers are outside the signature, so someone holding the URL and one genuine signed request can resend its body under a predicted ID. That residual risk is accepted for those presets; Stripe's `id` is inside the signed body. Owners will need a way to release a key or purge an event; this is recorded as an open question.
+- **Accepted disclosure:** the duplicate response tells anyone holding the capture URL whether a key was seen, and returns that event's id. The id grants nothing: every event read is tenant-scoped. The owner chose this response shape.
+
+**Reason:** FR-08, NFR-02, glossary ("Deduplication key"), testing.md ("duplicate inbound event does not create duplicate logical event"), and the open question in reconnaissance.md that blocked T022.
+
+### ADR-023: Celery worker and Redis ACL users
+**Decision (product owner confirmed per-service users, no remote control, a validate-and-log task, and accepting the Lua exception with mitigations, 2026-12-09):**
+- **Worker:** Celery 5.7 (`celery[redis]`, kombu 5.7) in `app/workers/`. The `worker` Compose service runs `celery --quiet --app=app.workers.main:celery_app worker --pool=prefork` on the `deliveries` queue, with gossip, mingle and event heartbeats off. It uses the same image and hardening as the API: non-root, read-only rootfs, `cap_drop: ALL`. It sits on the `backend` network only: no internet egress (T031 adds the egress path), no `proxy`/`public` membership, no forwarded-header trust.
+- **Messages carry identifiers only (FR-10):** `enqueue_delivery(app, event_id: UUID)` is the only producer API. It sends `args=[str(event_id)]`, no kwargs and `retry=False`, and raises when the broker is unreachable (tested: within seconds). `deliver_event` accepts exactly one canonical lowercase UUID. Anything else is logged as `invalid_task_payload` (counts only, never content) and acked, because retrying cannot fix it. Until T030 the task only logs `delivery_task_received`: no database access.
+- **Serialization:** JSON only (`task_serializer`, `accept_content`, `result_accept_content`). Pickle messages are refused before deserialization (integration tripwire test). No result backend; `task_ignore_result`.
+- **At-least-once settings:**
+  - `task_acks_late`, `task_reject_on_worker_lost`, `worker_prefetch_multiplier=1`, `worker_cancel_long_running_tasks_on_connection_loss`.
+  - Hard limit 120 s, soft limit 100 s, visibility timeout 600 s. The timeout must exceed the hard limit, or a running task would be handed to a second worker.
+  - Kombu redelivers expired unacked messages on a scan roughly every `unacked_restore_interval` × `unacked_restore_throttle` (about 100 s by default), so recovery of a crashed worker's message takes up to about 12 minutes.
+  - PostgreSQL claims (T030) and the sweeper (T035) remain the authoritative recovery path.
+- **Key prefix:** kombu `global_keyprefix = "wg:celery:"`, so every broker key (queue, bindings, unacked index and mutex) is under one ACL pattern (tested by key snapshot).
+- **No remote control, events or pub/sub:** `worker_enable_remote_control=False`, `worker_send_task_events=False`, `task_send_sent_event=False`. The worker user needs no channel permissions, and nobody holding a credential can issue `inspect`/`control` commands.
+- **Health:** a consumer bootstep touches `/tmp/worker-heartbeat` every 10 s while the consumer is connected. The step stops on connection loss, and the worker reconnects after `CLIENT KILL` (tested). Compose's health check requires the file to be fresh within 30 s (`python -m app.workers.heartbeat`). Limits:
+  - The timer runs on the consumer's event loop, so it does not show that prefork children are making progress.
+  - `restart: unless-stopped` does not restart unhealthy containers; the check gates `up --wait`, smoke runs and orchestrators.
+- **Logging:** a `setup_logging` receiver installs the app's JSON formatter (`worker_hijack_root_logger=False`, `worker_redirect_stdouts=False`, `--quiet` for the banner). Celery logs task `argsrepr`/`kwargsrepr` (which a broker writer controls), return values, exception text and, on decode errors, whole message bodies, both as format arguments and in an `extra={"data": ...}` dict. `CeleryLogSanitizer` (a handler filter for `celery.*`/`kombu.*`) drops `data`, keeps only `id`, `name`, `runtime`, `hostname`, `description` and `internal` from task contexts, and withholds the arguments of `WARNING`+ templates. Tested with a forged `argsrepr` through a real worker.
+- **Redis ACL users** (`infrastructure/redis/acl.rules`, the single source used by Compose and by the integration tests via `ACL SETUSER`):
+  - `default` is `off`.
+  - `wg_api`: `+ping` only (readiness). T044 widens it for rate-limit keys.
+  - `wg_worker`: `~wg:celery:* +@all -@dangerous -@scripting +evalsha +script|load -scan -randomkey -dbsize -select -pubsub`. No channels. Key patterns do not limit enumeration commands, so those are denied explicitly. Kombu needs none of them with db 0 (tested).
+  - The entrypoint (`infrastructure/redis/entrypoint.sh`) renders `user <name> reset on #<sha256> <rules>` into tmpfs (mode 0600):
+    - passwords come from `WG_REDIS_<NAME>_PASSWORD`, are stored only as hashes, and never appear on argv;
+    - user names must match `wg_[a-z]+`, and inline comments are rejected (a `#<hex>` token would be read as a password hash);
+    - a missing password fails startup.
+  - Deployed settings reject a `REDIS_URL` without a username and password, or with `default`.
+- **Lua exception (deviation from "no scripting"):** kombu's `restore_visible` takes a `redis-py` `Lock`, whose release runs Lua through `EVALSHA` (after `SCRIPT LOAD`). Without these commands the worker crashes at startup on an empty broker (regression test). Redis 7 applies the user's ACL to commands run inside scripts, so scripts stay within `wg:celery:*` and denied commands stay denied. Residual risk, accepted: whoever holds the worker credential can run arbitrary Lua.
+  - A busy-loop script blocks Redis, and nobody can send `SCRIPT KILL`, so recovery is a restart. Redis is transport only (ADR-002), so a restart loses queued messages, which the outbox and sweeper recover.
+  - Loaded scripts are never evicted (`SCRIPT FLUSH` is denied), but they count against `maxmemory`.
+  - Mitigations: the image is pinned by digest (Redis 7.4.12); Redis runs as uid 999 with `cap_drop: ALL`; `maxmemory 64mb` (`WG_REDIS_MAXMEMORY`) under a 128 MiB container limit, with `noeviction`, so writes past the cap fail with OOM instead of evicting broker keys.
+  - Rejected alternative: a custom kombu transport whose lock releases with `WATCH`/`MULTI`. It drops scripting entirely, but subclasses kombu internals.
+- **Follow-ups:**
+  - **T025 (done, ADR-024):** add a `wg_dispatcher` user (name `wg_[a-z]+`) with only what publishing needs (e.g. `PING`, `SMEMBERS`/`SADD` on the binding key, `LPUSH` on the queue; consider Redis 7 selectors), with a negative ACL test like the worker's. Treat "published" as "handed off": a Redis restart or OOM loses or refuses messages. Publish outside the outbox-claim transaction or under a lease, so a broker stall cannot hold row locks. Expect duplicate enqueues after a crash between publish and mark-published. A publisher must declare the queue (Celery's `send_task` does): kombu's Redis transport silently drops messages for an exchange with no binding yet. (Corrected in ADR-024: this applies only to named exchanges; the dispatcher publishes through the anonymous exchange without declaring.) Never use `countdown`/`eta`, because delays past the visibility timeout cause duplicate delivery; PostgreSQL owns scheduling (ADR-005).
+  - **T030:** treat a message only as a hint (the worker credential can push forged IDs). Load tenant, endpoint and state from PostgreSQL and claim atomically. Bound attempts per event, so a poison event that kills prefork children (`task_reject_on_worker_lost`) cannot redeliver forever.
+  - **T031:** give the worker a third internal network that holds only the egress proxy, and keep the proxy off `backend`. The proxy denylist must include the backend and proxy subnets, `127.0.0.11`, and the Redis/PostgreSQL addresses. Before then, give the worker an env without `SECRET_KEY`; `Settings` currently requires it in deployed environments.
+  - **T035:** re-enqueue events still unclaimed after a deadline (covers Redis restarts and lost messages).
+  - **T044:** add rate-limit permissions to `wg_api` only.
+  - **T064:** file-based secrets for the Redis passwords.
+
+**Reason:** FR-10, ADR-002 (Redis transport only), ADR-010 (sync worker), ADR-013 (worker egress constraint, least privilege), CLAUDE.md (at-least-once, no unrestricted payload logging), T024 implementation findings and security/code review (2026-12-09).
+
+### ADR-024: Outbox dispatcher
+**Decision (product owner confirmed its own polling process, retry forever with backoff, keeping published records and a measured Redis user; and, after review, a dedicated database role, health tied to the database loop, and shrinking the Redis user to a no-declare publish, 2026-12-09):**
+- **Process:** `python -m app.workers.dispatcher` runs as its own Compose service, `dispatcher`.
+  - Hardening matches the worker: non-root, read-only rootfs, `cap_drop: ALL`, `backend` network only, no egress, no forwarded-header trust.
+  - It polls PostgreSQL. After an empty or partial batch it waits 1 s (`POLL_INTERVAL_SECONDS`); after a full one it starts the next pass at once.
+  - Several dispatchers can run at once (tested with four).
+  - It is an unscoped system process (ADR-017 category 3). The tenant code guard allows `OutboxClaimer` in `app/modules/outbox/claims.py` to touch `OutboxRecord` only. The guard is keyed by module, class and models, and now also catches `select(Model.column)`.
+- **Database role** `WG_DISPATCHER_DB_USER` (default `webhookguard_dispatcher`):
+  - `01-roles.sh` creates it with `CONNECT` and schema `USAGE` only, and no default privileges.
+  - After every upgrade, the migration job (`MIGRATION_DISPATCHER_ROLE`, `migrations/privileges.py`) grants `SELECT (id, event_id, created_at, available_at, published_at, claim_token, publish_attempts)` and `UPDATE (available_at, published_at, claim_token, publish_attempts, last_publish_error)` on `outbox`.
+  - The role cannot read event bodies, endpoints, users or `outbox.user_id`, and cannot insert, delete or truncate. A real dispatch pass runs as this role in a migration test; the smoke test checks the denials.
+  - Existing data volumes need the role created by hand (or `down -v`), like the other roles.
+- **Claim columns** (migration `0008`):
+  - `available_at`: when the record may next be claimed. It is creation time (from the database clock: `statement_timestamp()` at ingestion, so API clock skew cannot delay dispatch), then claim time plus the lease, or failure time plus the backoff.
+  - `claim_token`.
+  - `publish_attempts`: server default 0.
+  - `last_publish_error`: the exception type name only, never the message.
+  - CHECKs: `publish_attempts >= 0`, and `published_at IS NULL OR claim_token IS NULL`.
+  - Index: `ix_outbox_unpublished_available_at (available_at, id) WHERE published_at IS NULL` replaces `ix_outbox_unpublished_created_at`.
+  - Backfill: `available_at = created_at` for existing rows (tested).
+- **Claim:** a single statement.
+  - A CTE picks due records (`published_at IS NULL AND available_at <= now`), ordered by `(available_at, id)`, `LIMIT 100`, `FOR UPDATE SKIP LOCKED`.
+  - The update sets `available_at = now + lease` and a fresh `claim_token`.
+  - The claim commits before any publish, so no row lock is held across broker I/O.
+  - `mark_published`, `record_failure` and `release` all match on `id` and `claim_token`, so a dispatcher that lost its claim changes nothing (tested). A published record never holds a token (enforced by the CHECK), so a token match also excludes published records.
+  - All times come from the database clock.
+- **Lease, 120 s:**
+  - A dispatcher stops starting publishes once half the lease has passed (monotonic clock) or a stop is requested, and releases the rest of the batch for immediate re-claim.
+  - The other half must cover the slowest publish that can still succeed: `PUBLISH_ROUND_TRIPS_BOUND` (10) × the 5 s broker socket timeout = 50 s. A unit test pins `LEASE × (1 − fraction) ≥ SLOWEST_PUBLISH`.
+  - A crashed dispatcher's records are re-published after at most 120 s.
+- **Publish and mark:**
+  - Each event ID goes out through `enqueue_delivery` (ADR-023: ID only, `retry=False`), then is marked published in its own short transaction.
+  - If the mark fails with a database error, the dispatcher logs `outbox_mark_failed` and releases the rest of the batch on a best-effort basis. The record itself stays claimed and is published again after the lease.
+  - If the mark finds the claim lost (the lease ran out and another dispatcher took the record), it logs `outbox_claim_lost` and does not count the record.
+- **At-least-once:** a crash between publish and mark publishes the record again after the lease (tested). Duplicate messages are expected, and T030's PostgreSQL claim makes handling them idempotent. "Published" means handed to Redis, which keeps no data across restarts; T035's sweeper re-enqueues events that stay unclaimed.
+- **Failures:**
+  - A failed publish (any `Exception`) increments `publish_attempts`, stores the exception type, and delays the record by `publish_backoff(attempts)`: 1 s doubling, ±20 % jitter, capped at 60 s. The rest of the batch gets the same delay.
+  - The process also backs off: after consecutive failed passes it waits `publish_backoff(failed_passes)`, and the count resets after a pass that publishes something. Otherwise records captured during an outage are due at once and would probe the broker every second.
+  - Publishing is retried forever; outbox records never reach a dead state.
+  - Database errors end the pass, and the loop waits 1 s doubling to 30 s (the exponent is bounded, so a long outage cannot overflow).
+  - Any other exception is logged as `outbox_dispatcher_crashed` through the JSON formatter (no exception message in deployed environments) and exits 1. Compose then restarts the process.
+- **Health (product owner: tied to the database loop):**
+  - The dispatcher touches `/tmp/dispatcher-heartbeat` after every settled record and after every pass in which the database answered, including passes whose publish failed.
+  - Compose requires the heartbeat within `HEARTBEAT_MAX_AGE` (120 s ≥ 60 s maximum backoff + 50 s slowest publish; pinned to the Compose file by a unit test).
+  - A broker outage or a wrong Redis password does not make the dispatcher unhealthy. Restarting it would not help. These problems show up in `outbox_publish_failed` logs and rising `publish_attempts`, and T061 adds metrics and alerts.
+- **Shutdown:** `SIGTERM`/`SIGINT` set a stop event from a helper thread, because `Event.set()` inside a signal handler can deadlock against `Event.wait()`. The current publish finishes, unpublished claimed records are released, and the engine is disposed.
+- **Logs:**
+  - `outbox_published` (count);
+  - `outbox_publish_failed` (outbox and event IDs, attempts, error type, retry delay, number held back);
+  - `outbox_mark_failed`, `outbox_claim_lost`, `outbox_dispatch_error`, `outbox_dispatcher_crashed`.
+  - Never exception messages, payloads, URLs or credentials. Tested with a distinctive broker password.
+- **Redis user `wg_dispatcher`:** `%W~wg:celery:deliveries +ping +lpush`.
+  - The publisher passes `declare=[]`. Celery sends a direct-queue task through the anonymous exchange, and kombu then `LPUSH`es straight to the queue key without reading any binding. The worker declares the queue when it consumes.
+  - Measured with `MONITOR`, a publish is `HELLO`, `CLIENT SETINFO`, `PING`, `LPUSH`.
+  - The first measurement included the declaration (`SADD` on the two binding sets, `LLEN`, `MULTI`/`EXEC`). It was replaced after review.
+  - The user cannot read, pop, count, move or delete messages, write any other key, run scripts, enumerate keys or use pub/sub (integration and smoke tests).
+  - Tests cover a message published before any worker has run (no binding in Redis; consumed later) and a Redis restart between publishes.
+  - This corrects ADR-023's T025 note: kombu drops messages only for a *named* exchange with no binding, which this producer never uses.
+  - Residual risk: a leaked dispatcher credential can push forged IDs and fill Redis up to `maxmemory`. T030 treats messages as hints.
+- **Rejected:**
+  - publishing inside the claim transaction (ADR-023);
+  - `LISTEN/NOTIFY` wake-ups (polling is enough for now);
+  - Celery `countdown`/`eta` for backoff (PostgreSQL owns scheduling, ADR-005);
+  - giving up after N attempts (a stuck backlog is visible, a lost event is not);
+  - an unhealthy status during broker outages (product owner).
+- **Follow-ups:**
+  - **T030:**
+    - load the event and its tenant from PostgreSQL, never from the message;
+    - ignore unknown or terminal IDs, with a test for forged and replayed IDs;
+    - give the worker its own database role the same way.
+  - **T031:** an environment for the dispatcher without `SECRET_KEY`, which it never uses but `Settings` requires in deployed environments.
+  - **T035:** re-enqueue events that were published but never claimed.
+  - **T044:** per-tenant fairness. Claims are global FIFO, so a burst from one tenant delays the others.
+  - **T061:** metrics for pending outbox, oldest unpublished `available_at`, publish failures and lost claims.
+  - **T065:** outbox retention.
+
+**Reason:** FR-09, FR-10, ADR-002, ADR-005, ADR-017, ADR-020, the ADR-023 follow-ups, CLAUDE.md (PostgreSQL authoritative, atomic claims with leases, at-least-once, least privilege), and the T025 security and code reviews (2026-12-09: code 2 HIGH, 7 MEDIUM; security 2 MEDIUM; all addressed or tracked above).
+
 ## Decisions requiring confirmation
-- Session/JWT/cookie model and CSRF strategy.
-- Multi-tenant identity model: individual users only for MVP or organization/workspace abstraction from day one.
-- Provider signature adapters included in MVP and first supported providers.
-- Exact dedupe behavior when provider event ID is absent.
-- Endpoint pause/delete semantics for queued and in-flight events.
 - Replay data model and cancellation semantics.
 - Redirect policy (recommended: disabled).
-- HTTP destinations policy (HTTPS-only vs opt-in HTTP).
 - Payload encryption and retention defaults.
-- API key authentication scopes and rotation policy.
 - Numeric SLOs, quotas, rate limits, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.
