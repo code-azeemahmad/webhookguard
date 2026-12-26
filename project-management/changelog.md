@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Hiding secrets in payloads (T043)
+### Security
+- The events API replaces secrets in query strings, JSON and form bodies and destination answers with `[redacted]`, by field name. Deliveries and replays still send the original. ADR-038.
+- Logs also recognise secret names in `camelCase`, such as `accessKey`.
+
 ## 2026-12-26 — Tests against hostile DNS answers (T040)
 ### Added
 - Tests that run the deployed egress proxy against DNS answers that change or mix public and internal addresses, and against redirects to internal addresses. No internal server was contacted. ADR-037.

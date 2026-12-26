@@ -638,7 +638,7 @@
 **Limits:**
 - An API key could still reach payloads in two steps: list the event IDs, then point the endpoint at another server and replay (ADR-031). Closed by ADR-033: changing a destination needs a session.
 - Hiding headers by name can never be complete: a customer's own `x-partner-id: <secret>` is shown.
-- Values in the query string and the body are not redacted, even if they are secrets (T043).
+- Values in the query string and the body are not redacted, even if they are secrets. Closed by ADR-038, by field name.
 
 **Rejected:** `GET /attempts/{id}` (the attempts list already has the same data); page numbers, which skip or repeat events while new ones arrive.
 
@@ -791,6 +791,27 @@
 - The limits of ADR-026 remain until T064: any port at the proxy, and the host's own public address counts as public.
 
 **Reason:** ADR-008, ADR-026, NFR-04, docs/PRD.md (SSRF acceptance criteria), and the T040 security review.
+
+### ADR-038: Hiding secrets in queries, bodies and answers
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):** the events API also hides secrets in the captured query string, the captured body and the destination's stored answer, by field name, in the dashboard too. This extends ADR-032, which hid only header values.
+- **Only what is shown changes.** Stored bytes, deliveries, replays and signature checks are untouched, so a field that is hidden wrongly costs nothing but its view.
+- **Which names:** one rule for logs, headers, queries and bodies (`is_sensitive_key`). It now also understands `camelCase` and other separators, and covers private, signing and encryption keys and passphrases. Added whole names: `auth`, `cvc`, `cvv`, `otp`, `pin`, `pwd`, `sig`.
+- **`key` and `code`** are hidden in a query string (`?key=`, `?code=`) but shown in a body, where they are usually identifiers (Jira, S3).
+- **JSON:** the whole value is hidden, objects and lists included. `true`, `false` and `null` stay visible. JSON is recognised whatever content type is declared. Everything else looks exactly as received, because the text is scanned and never parsed and written again. That also covers previews that are cut inside a secret.
+- **Forms** (`application/x-www-form-urlencoded`), nested names (`card[cvc]`) and JSON in a form field (Slack) included, and the addresses in `Location`, `Content-Location` and `Referer`, a user name and password in them included, are covered too.
+- **Bodies shown as base64** are treated the same way, so one invalid byte does not reveal the secrets around it.
+- **`size`** is still the size of the real body.
+- **Cost:** tens of milliseconds for a 64 KiB body made to be slow (up to 72 ms measured on a busy machine), normally far less. The work grows only with the size.
+
+**Limits:**
+- Names can never be complete: `{"partner_ref": "<secret>"}` is shown. Customers cannot add their own names yet (T049).
+- Shown: secrets in JSON inside a JSON string (such as the `Message` of AWS SNS), in name/value pairs (`{"name": "token", "value": "…"}`), in XML, multipart and UTF-16 bodies, in free text, and in a URL inside a body.
+- A whole object is hidden if its name matches, even if most of it is harmless (GitHub's `secret_scanning_alert`). Some harmless fields are hidden as well, such as Stripe's `authorization_code` and `tokenization_method`.
+- The database keeps the original values (retention and encryption: T065).
+
+**Rejected:** removing secrets at capture (deliveries, replays and signatures need the exact bytes); parsing and writing the JSON again (it fails on cut previews, and changes numbers, spacing and repeated names); guessing from values.
+
+**Reason:** FR-21, docs/security.md, ADR-020, ADR-032.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

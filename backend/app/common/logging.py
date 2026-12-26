@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sys
 import traceback
 from collections.abc import Mapping, Set
@@ -13,8 +14,8 @@ from pydantic import BaseModel
 
 REDACTED = "[REDACTED]"
 
-# Keys are normalized (lowercase, "_" -> "-") and matched by substring, so
-# "signing_secret", "X-Hub-Signature-256" and "refresh_token" are all covered.
+# Names are normalized (words_of) and matched by substring, so
+# "signing_secret", "X-Hub-Signature-256" and "refreshToken" are all covered.
 SENSITIVE_KEY_MARKERS = (
     "authorization",
     "cookie",
@@ -26,11 +27,18 @@ SENSITIVE_KEY_MARKERS = (
     "hmac",  # X-Shopify-Hmac-Sha256
     "x-auth",
     "access-key",
+    "accesskey",
+    "private-key",
+    "privatekey",
+    "signing-key",
+    "encryption-key",
     "apikey",
     "credential",
     "jwt",
     "passwd",
+    "passphrase",
     "database-url",
+    "databaseurl",
     "redis-url",
 )
 
@@ -50,15 +58,22 @@ _STANDARD_RECORD_ATTRS = frozenset(
 )
 
 
-def _normalize_key(key: object) -> str:
-    text = key.decode("latin-1") if isinstance(key, bytes) else str(key)
-    return text.lower().replace("_", "-")
+_CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_SEPARATORS = re.compile(r"[\W_]+")
+
+
+def words_of(name: str) -> str:
+    """The words of a name, lowercase and joined by "-": ``apiKey`` and ``API_KEY`` give
+    ``api-key``."""
+    return _SEPARATORS.sub("-", _CAMEL_CASE_BOUNDARY.sub("-", name)).lower()
 
 
 def is_sensitive_key(key: object) -> bool:
     """Whether a field or header with this name may hold a credential or signature."""
-    normalized = _normalize_key(key)
-    return any(marker in normalized for marker in SENSITIVE_KEY_MARKERS)
+    text = key.decode("latin-1") if isinstance(key, bytes) else str(key)
+    # Also without splitting words: "passWord" and "APIkey" would otherwise fall apart.
+    forms = (words_of(text), _SEPARATORS.sub("-", text).lower())
+    return any(marker in form for form in forms for marker in SENSITIVE_KEY_MARKERS)
 
 
 def _decode(value: object) -> object:

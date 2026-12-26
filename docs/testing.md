@@ -60,6 +60,8 @@ Real sending (T032) is covered by `tests/integration/test_delivery.py`: real Pos
 
 Reading events (ADR-032) is covered by `tests/integration/test_events_api.py` (pages, filters, what API keys must not see) and the unit tests of cursors and payloads in `tests/unit/events/`.
 
+Hiding secrets (ADR-038) is covered by `tests/unit/security/test_redaction.py`: names, whole values, previews cut at every position, unchanged text elsewhere, and work that grows only with the size.
+
 Replay (ADR-031) is covered by `tests/integration/test_replay.py`: state, history, queueing, refusals, simultaneous replays, and delivery over real TLS.
 
 The retry schedule (ADR-030) is covered by `tests/unit/delivery/test_retries.py`; `tests/integration/test_delivery.py` covers its effect on events, exhaustion included.

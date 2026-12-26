@@ -72,3 +72,26 @@ def test_other_headers_are_shown_in_order_with_duplicates() -> None:
     ]
 
     assert visible_headers(stored) == [tuple(pair) for pair in stored]
+
+
+def test_secret_fields_of_the_body_are_hidden() -> None:
+    body = b'{"password":"zz9","n":1}'
+
+    shown = body_out(body, len(body), "application/json")
+
+    assert (shown.content, shown.size) == ('{"password":"[redacted]","n":1}', len(body))
+
+
+def test_a_form_body_is_read_as_one() -> None:
+    shown = body_out(b"a=1&password=zz9", 16, "application/x-www-form-urlencoded")
+
+    assert shown.content == "a=1&password=[redacted]"
+
+
+def test_an_invalid_byte_does_not_reveal_the_secrets_around_it() -> None:
+    body = b'{"name":"Jos\xe9","password":"zz9\xe9"}'
+
+    shown = body_out(body, len(body), "application/json")
+
+    assert shown.encoding == "base64"
+    assert base64.b64decode(shown.content) == b'{"name":"Jos\xe9","password":"[redacted]"}'

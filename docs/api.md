@@ -139,6 +139,8 @@ Cancel is not implemented.
 ```
 `content` is the first 64 KiB, as text (`utf-8`) or, if it is not valid UTF-8, as `base64`. `size` is the size of the whole body in bytes.
 
+Secrets are replaced by `[redacted]` in headers, the query string, JSON and form bodies, and the destination's answers, by field name (ADR-038). For example, `{"user":"a","password":"x"}` is shown as `{"user":"a","password":"[redacted]"}`. Only the view changes: deliveries and replays send the original.
+
 **`GET /events/{id}/attempts`** returns the attempts of all generations, oldest first, with the same `limit` and `cursor`: `id`, `generation`, `attempt_number`, `status` (`started`, `succeeded`, `failed`, `lost`, `not_sent`), `http_status_code`, `duration_ms`, `error_type`, `started_at`, `completed_at`, and `response` (`headers` and `body_excerpt`, the first 4 KiB).
 
 With an API key, `request` and `response` are always `null`: only a dashboard session sees payloads. Everything in them is untrusted text; escape it when showing it.

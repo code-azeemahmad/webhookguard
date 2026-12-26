@@ -9,6 +9,8 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 from app.modules.delivery.models import AttemptStatus, DeliveryAttempt
 from app.modules.events.models import EventStatus
 from app.modules.events.payloads import BodyOut, body_out, visible_headers
+from app.modules.ingestion.request_capture import first_header
+from app.modules.security.redaction import redact_body, redact_query
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
@@ -79,9 +81,9 @@ class EventDetailOut(EventOut):
         if not with_payload:
             return event
         request = CapturedRequestOut(
-            query_string=row.query_string,
+            query_string=redact_query(row.query_string),
             headers=visible_headers(row.headers),
-            body=body_out(row.body_preview, row.body_size),
+            body=body_out(row.body_preview, row.body_size, row.content_type),
         )
         return event.model_copy(update={"request": request})
 
@@ -112,8 +114,11 @@ class AttemptOut(BaseModel):
         out = cls.model_validate(attempt)
         if not with_payload:
             return out
+        headers = tuple((name, value) for name, value in attempt.response_headers or [])
+        excerpt = attempt.response_body_excerpt
         response = AttemptResponseOut(
-            headers=visible_headers(attempt.response_headers or []),
-            body_excerpt=attempt.response_body_excerpt,
+            headers=visible_headers(headers),
+            # A destination may echo what it was sent, secrets included.
+            body_excerpt=excerpt and redact_body(excerpt, first_header(headers, "content-type")),
         )
         return out.model_copy(update={"response": response})
