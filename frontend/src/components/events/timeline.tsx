@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { ErrorAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Time } from "@/components/ui/time";
-import { type Attempt, type Event, useAttempts } from "@/lib/events";
+import { type Attempt, type Event, isUnfinished, useAttempts } from "@/lib/events";
 
 import { HeaderList, Payload } from "./payload";
 import { attemptText, duration } from "./wording";
@@ -22,7 +22,7 @@ const MARKS: Record<Attempt["status"], { look: string; name: string }> = {
  * What happened to an event, in order. The waits between the attempts are part of the story, so
  * they are on the line too.
  */
-export function Timeline({ event }: { event: Event }) {
+export function Timeline({ event, paused }: { event: Event; paused: boolean }) {
   const attempts = useAttempts(event);
   const known = attempts.data ?? [];
   const generations = [...new Set([...known.map((attempt) => attempt.generation), event.generation])];
@@ -33,7 +33,7 @@ export function Timeline({ event }: { event: Event }) {
       <ErrorAlert error={attempts.error} onRetry={() => void attempts.refetch()} />
       {generations.map((generation) => {
         const own = known.filter((attempt) => attempt.generation === generation);
-        const next = generation === event.generation && !attempts.hasNextPage && nextStep(event);
+        const next = generation === event.generation && !attempts.hasNextPage && nextStep(event, paused);
         return (
           <div key={generation}>
             {(generations.length > 1 || generation > 1) && (
@@ -41,7 +41,7 @@ export function Timeline({ event }: { event: Event }) {
                 {generation === 1 ? "First delivery" : `Replay ${generation - 1}`}
               </h3>
             )}
-            {own.length === 0 && !next && !attempts.error && !attempts.hasNextPage && <p>No attempt was made.</p>}
+            {own.length === 0 && !next && !attempts.isFetching && !attempts.error && !attempts.hasNextPage && <p>No attempt was made.</p>}
             <ol className="ml-1.5 border-l-2 border-line">
               {own.map((attempt, index) => (
                 <AttemptItem key={attempt.id} attempt={attempt} previous={own[index - 1]} />
@@ -64,7 +64,11 @@ export function Timeline({ event }: { event: Event }) {
   );
 }
 
-function nextStep(event: Event): ReactNode {
+function nextStep(event: Event, paused: boolean): ReactNode {
+  // One that is being sent now is finished first.
+  if (paused && event.status !== "processing" && isUnfinished(event)) {
+    return <p>Held until you resume the endpoint</p>;
+  }
   if (event.status === "retry_scheduled" && event.next_attempt_at) {
     return (
       <p>

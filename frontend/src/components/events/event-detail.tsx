@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { ErrorAlert } from "@/components/ui/alert";
 import { Section } from "@/components/ui/section";
 import { Time } from "@/components/ui/time";
-import { useEndpoints } from "@/lib/endpoints";
+import { type Endpoint, useEndpoints } from "@/lib/endpoints";
 import { type EventDetail as Detail, useEvent } from "@/lib/events";
 
 import { EventStatusLabel } from "./event-status";
@@ -32,20 +32,27 @@ export function EventDetail({ id }: { id: string }) {
 }
 
 function Loaded({ event }: { event: Detail }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const endpoints = useEndpoints();
+  const endpoint = endpoints.data?.find(({ id }) => id === event.endpoint_id);
+  const paused = endpoint?.status === "paused";
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h1 className="text-2xl font-semibold">Event</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold">
+          Event
+        </h1>
         <span role="status">
           <EventStatusLabel status={event.status} />
         </span>
         <div className="ml-auto">
-          <Replay event={event} />
+          {/* The button goes away then, and the focus must not go with it. */}
+          <Replay event={event} paused={paused} onReplayed={() => heading.current?.focus()} />
         </div>
       </div>
-      <Facts event={event} />
+      <Facts event={event} endpoint={endpoint} deleted={endpoints.isSuccess && !endpoint} />
       <Section title="Attempts">
-        <Timeline event={event} />
+        <Timeline event={event} paused={paused} />
       </Section>
       <Section title="Request">
         <Request event={event} />
@@ -54,9 +61,9 @@ function Loaded({ event }: { event: Detail }) {
   );
 }
 
-function Facts({ event }: { event: Detail }) {
-  const endpoints = useEndpoints();
-  const endpoint = endpoints.data?.find(({ id }) => id === event.endpoint_id);
+type FactsProps = { event: Detail; endpoint: Endpoint | undefined; deleted: boolean };
+
+function Facts({ event, endpoint, deleted }: FactsProps) {
   return (
     <dl className="my-6 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[max-content_1fr]">
       <Fact name="Event ID">
@@ -68,7 +75,7 @@ function Facts({ event }: { event: Detail }) {
             {endpoint.name}
           </Link>
         ) : (
-          endpoints.data && "Deleted endpoint"
+          deleted && "Deleted endpoint"
         )}
       </Fact>
       <Fact name="Received">
@@ -103,7 +110,8 @@ function Request({ event }: { event: Detail }) {
   return (
     <>
       <p className="text-sm text-muted">
-        Values that look like secrets are replaced by [redacted] here. Deliveries send the original.
+        A value is replaced by [redacted] if the name of its field suggests a secret. Others are
+        shown, so check before you share this page. Deliveries send the original.
       </p>
       <h3 className="font-medium">Headers</h3>
       <HeaderList headers={request.headers} />

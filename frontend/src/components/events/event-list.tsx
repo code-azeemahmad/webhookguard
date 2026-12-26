@@ -7,7 +7,7 @@ import { ErrorAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Time } from "@/components/ui/time";
 import { useEndpoints } from "@/lib/endpoints";
-import { type Event, type EventFilters as Filters, useEvents } from "@/lib/events";
+import { type Event, type EventFilters as Filters, isUnfinished, useEvents } from "@/lib/events";
 
 import { EventFilters } from "./event-filters";
 import { EventStatusLabel } from "./event-status";
@@ -20,6 +20,8 @@ export function EventList() {
   const endpoints = useEndpoints();
   const names = new Map(endpoints.data?.map((endpoint) => [endpoint.id, endpoint.name]));
   const nameOf = (id: string) => names.get(id) ?? (endpoints.data ? "Deleted endpoint" : "…");
+  const isPaused = (id: string) =>
+    !!endpoints.data?.some((endpoint) => endpoint.id === id && endpoint.status === "paused");
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -27,20 +29,19 @@ export function EventList() {
         <FindEvent />
       </div>
       <div className="mt-6 space-y-6">
-        <EventFilters
-          key={JSON.stringify([filters, endpoints.isSuccess])}
-          filters={filters}
-          endpoints={endpoints.data ?? []}
-        />
-        <Results filters={filters} nameOf={nameOf} />
+        <EventFilters filters={filters} endpoints={endpoints.data ?? []} />
+        <Results filters={filters} nameOf={nameOf} isPaused={isPaused} />
       </div>
     </>
   );
 }
 
-type ResultsProps = { filters: Filters; nameOf: (endpointId: string) => string };
+type Lookup = {
+  nameOf: (endpointId: string) => string;
+  isPaused: (endpointId: string) => boolean;
+};
 
-function Results({ filters, nameOf }: ResultsProps) {
+function Results({ filters, ...lookup }: Lookup & { filters: Filters }) {
   const events = useEvents(filters);
   const filtered = Object.keys(filters).length > 0;
   return (
@@ -69,7 +70,7 @@ function Results({ filters, nameOf }: ResultsProps) {
             : "No events yet. They appear here as soon as something arrives at one of your capture addresses."}
         </p>
       )}
-      {!!events.data?.length && <Table events={events.data} nameOf={nameOf} />}
+      {!!events.data?.length && <Table events={events.data} {...lookup} />}
       {events.hasNextPage && (
         <Button
           variant="secondary"
@@ -86,7 +87,7 @@ function Results({ filters, nameOf }: ResultsProps) {
 const COLUMNS = ["Event", "Endpoint", "Received", "Status", "Attempts", "Next attempt", "Last error"];
 const CELL = "px-3 py-3";
 
-function Table({ events, nameOf }: { events: Event[]; nameOf: ResultsProps["nameOf"] }) {
+function Table({ events, nameOf, isPaused }: Lookup & { events: Event[] }) {
   return (
     <div className="overflow-x-auto rounded border border-line bg-paper">
       <table className="w-full text-left text-sm">
@@ -119,9 +120,10 @@ function Table({ events, nameOf }: { events: Event[]; nameOf: ResultsProps["name
               </td>
               <td className={`${CELL} tabular-nums`}>{event.attempt_count}</td>
               <td className={`${CELL} whitespace-nowrap`}>
-                {event.status === "retry_scheduled" && event.next_attempt_at && (
-                  <Time value={event.next_attempt_at} />
-                )}
+                {isUnfinished(event) && isPaused(event.endpoint_id)
+                  ? "Endpoint paused"
+                  : event.status === "retry_scheduled" &&
+                    event.next_attempt_at && <Time value={event.next_attempt_at} />}
               </td>
               <td className={`${CELL} min-w-44`}>
                 {event.last_error && errorText(event.last_error)}

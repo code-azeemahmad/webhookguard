@@ -100,5 +100,6 @@ test("revokes the chosen key after a question", async () => {
 
   await waitFor(() => expect(screen.queryByRole("button", { name: "Revoke New" })).toBeNull());
   expect(screen.getByRole("button", { name: "Revoke Billing" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "API keys" })).toHaveFocus();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

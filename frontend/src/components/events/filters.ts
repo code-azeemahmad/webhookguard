@@ -13,8 +13,8 @@ export function filtersFrom(params: URLSearchParams): EventFilters {
   return {
     ...(isStatus(status) && { status }),
     ...(endpoint && { endpoint_id: endpoint }),
-    ...(isMoment(from) && { received_from: from }),
-    ...(isMoment(to) && { received_to: to }),
+    ...(isMoment(from) && { received_from: new Date(from).toISOString() }),
+    ...(isMoment(to) && { received_to: new Date(to).toISOString() }),
   };
 }
 

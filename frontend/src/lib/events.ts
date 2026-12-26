@@ -8,6 +8,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
+import { useEffect, useRef } from "react";
+
 import { type Page, request, requestPage } from "./api";
 
 export const EVENT_STATUSES = [
@@ -63,6 +65,7 @@ export type EventFilters = {
 
 const ALL = ["events"] as const;
 const POLL_MS = 5_000;
+const POLL_EMPTY_MS = 10_000;
 const MAX_PAGE = "100";
 const UNFINISHED: readonly EventStatus[] = ["pending", "processing", "retry_scheduled"];
 const path = (id: string, action = "") => `/events/${encodeURIComponent(id)}${action}`;
@@ -83,6 +86,8 @@ export function useEvents(filters: EventFilters) {
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     select: items,
+    // Someone with no events yet has just sent a first one and is waiting for it.
+    refetchInterval: ({ state }) => (state.data?.pages[0]?.items.length === 0 ? POLL_EMPTY_MS : false),
   });
 }
 
@@ -94,19 +99,27 @@ export function useEvent(id: string) {
   });
 }
 
-/** `event` tells when there is something new: its attempts are then asked for again. */
+/** Asks again whenever `event` has changed, since its attempts then have too. */
 export function useAttempts(event: Event) {
-  const { id, status, generation, attempt_count } = event;
-  return useInfiniteQuery({
-    queryKey: [...ALL, "attempts", id, { status, generation, attempt_count }],
+  const { id, status, generation, attempt_count, next_attempt_at, last_error } = event;
+  const attempts = useInfiniteQuery({
+    queryKey: [...ALL, "attempts", id],
     queryFn: ({ pageParam }) =>
       requestPage<Attempt>(path(id, `/attempts${query({ limit: MAX_PAGE, cursor: pageParam })}`)),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     select: items,
-    // Keeps showing the known attempts while the new ones are on their way.
-    placeholderData: (previous) => previous,
   });
+
+  const { refetch } = attempts;
+  const state = [status, generation, attempt_count, next_attempt_at, last_error].join();
+  const known = useRef(state);
+  useEffect(() => {
+    if (known.current === state) return;
+    known.current = state;
+    void refetch();
+  }, [state, refetch]);
+  return attempts;
 }
 
 export function useReplay(id: string) {

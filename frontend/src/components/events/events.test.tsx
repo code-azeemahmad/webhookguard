@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -124,9 +124,66 @@ test("takes the filters from the address and puts new ones there", async () => {
   expect(router.push).toHaveBeenCalledWith("/events?status=delivered&endpoint_id=e1");
 });
 
+test("the filters follow the address and keep the focus", async () => {
+  fakeApi({ ...ENDPOINTS, "GET /events": page([]), "GET /events?status=dead": page([]) });
+  const { rerender } = render(<EventList />, { wrapper: Providers });
+  const from = screen.getByLabelText(/Received from/);
+  fireEvent.change(from, { target: { value: "2026-12-26T10:00" } });
+  await screen.findByRole("option", { name: "Orders" });
+  expect(from).toHaveValue("2026-12-26T10:00"); // the endpoints arrived meanwhile
+
+  const button = screen.getByRole("button", { name: "Filter" });
+  button.focus();
+  address = "status=dead";
+  rerender(<EventList />);
+  expect(screen.getByLabelText("Status")).toHaveValue("dead");
+  expect(from).toHaveValue("");
+  expect(button).toHaveFocus();
+  await screen.findByText("No event matches these filters.");
+});
+
+test("promises no attempts while the endpoint is paused", async () => {
+  const next_attempt_at = "2026-12-26T12:00:00Z";
+  await showDetail({ ...DETAIL, status: "retry_scheduled", next_attempt_at }, [FAILED], {
+    "GET /endpoints": ok([{ id: "e1", name: "Orders", status: "paused" }]),
+  });
+
+  expect(await screen.findByText(/Held until you resume the endpoint/)).toBeVisible();
+  expect(screen.queryByText(/Next attempt planned/)).not.toBeInTheDocument();
+});
+
+test("a replay for a paused endpoint is announced as held", async () => {
+  await showDetail(DETAIL, [], {
+    "GET /endpoints": ok([{ id: "e1", name: "Orders", status: "paused" }]),
+  });
+  await screen.findByRole("link", { name: "Orders" });
+
+  await userEvent.click(screen.getByRole("button", { name: "Replay" }));
+
+  expect(screen.getByText(/The endpoint is paused/)).toBeVisible();
+});
+
+test("an empty list notices the first event by itself", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { handlers } = fakeApi({ ...ENDPOINTS, "GET /events": page([]) });
+    render(<EventList />, { wrapper: Providers });
+    await screen.findByText(/No events yet/);
+    handlers["GET /events"] = page([EVENT]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await screen.findByRole("link", { name: ID })).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("ignores filters that make no sense", () => {
   const params = new URLSearchParams({ status: "lost", received_from: "soon", endpoint_id: "" });
   expect(filtersFrom(params)).toEqual({});
+  // The API wants a time zone.
+  expect(filtersFrom(new URLSearchParams({ received_from: "2026-12-26" }))).toEqual({
+    received_from: "2026-12-26T00:00:00.000Z",
+  });
   expect(addressOf({})).toBe("/events");
 });
 
@@ -145,6 +202,7 @@ test("opens an event by its ID only", async () => {
   await userEvent.type(screen.getByLabelText("Event ID"), "../endpoints");
   await open();
   expect(screen.getByLabelText("Event ID")).toBeInvalid();
+  expect(screen.getByLabelText("Event ID")).toHaveFocus();
   expect(router.push).not.toHaveBeenCalled();
 
   await userEvent.clear(screen.getByLabelText("Event ID"));
@@ -193,7 +251,9 @@ test("shows what strangers sent as text only", async () => {
 
 test("replays after a question, and keeps the history apart", async () => {
   const { calls, handlers } = await showDetail(DETAIL, [FAILED]);
+  const held: Attempt = { ...FAILED, id: "a3", generation: 2, status: "started", http_status_code: null };
   handlers[`POST /events/${ID}/replay`] = () => {
+    handlers[ATTEMPTS] = page([FAILED, held]);
     handlers[`GET /events/${ID}`] = ok({ ...DETAIL, status: "pending", generation: 2 });
     return ok({ id: ID, status: "pending", generation: 2 });
   };
@@ -205,7 +265,8 @@ test("replays after a question, and keeps the history apart", async () => {
 
   expect(await screen.findByRole("heading", { name: "Replay 1" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "First delivery" })).toBeVisible();
-  expect(screen.getByText("Waiting to be sent")).toBeVisible();
+  expect(await screen.findByText("Attempt 1: In progress")).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Event" })).toHaveFocus();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(calls.filter(({ request }) => request.startsWith("POST"))).toHaveLength(1);
 });
@@ -229,9 +290,11 @@ test("asks again while an event is unfinished, and stops when it is done", async
     const { calls, handlers } = await showDetail({ ...DETAIL, status: "processing" }, []);
     const asked = () => calls.filter(({ request }) => request === `GET /events/${ID}`).length;
     handlers[`GET /events/${ID}`] = ok({ ...DETAIL, status: "delivered" });
+    handlers[ATTEMPTS] = page([{ ...FAILED, status: "succeeded", http_status_code: 200 }]);
 
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await screen.findByText("Delivered")).toBeVisible();
+    expect(await screen.findByText("Attempt 1: Delivered")).toBeVisible();
     const done = asked();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(asked()).toBe(done);

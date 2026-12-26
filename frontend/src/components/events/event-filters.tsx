@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import type { FormEvent } from "react";
+import { type FormEvent, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -14,22 +14,40 @@ import { STATUS_NAMES } from "./wording";
 
 type Props = { filters: Filters; endpoints: Endpoint[] };
 
-/** Render it with a key made of the filters: its fields then follow the browser's back button. */
+const fieldsOf = (filters: Filters) => ({
+  status: filters.status ?? "",
+  endpoint: filters.endpoint_id ?? "",
+  from: toLocalField(filters.received_from),
+  to: toLocalField(filters.received_to),
+});
+
 export function EventFilters({ filters, endpoints }: Props) {
   const router = useRouter();
+  const [fields, setFields] = useState(() => fieldsOf(filters));
+  // The address has changed, for example with the back button: follow it.
+  const address = addressOf(filters);
+  const [shown, setShown] = useState(address);
+  if (shown !== address) {
+    setShown(address);
+    setFields(fieldsOf(filters));
+  }
+  const field = (name: keyof typeof fields) => ({
+    value: fields[name],
+    onChange: ({ target }: { target: { value: string } }) =>
+      setFields((current) => ({ ...current, [name]: target.value })),
+  });
+
   const names: Record<string, string> = Object.fromEntries(endpoints.map((e) => [e.id, e.name]));
-  const chosen = filters.endpoint_id;
+  const chosen = fields.endpoint;
   if (chosen && !names[chosen]) names[chosen] = "Deleted or unknown endpoint";
 
   const apply = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const text = (name: string) => String(form.get(name) ?? "");
     const params = new URLSearchParams({
-      status: text("status"),
-      endpoint_id: text("endpoint_id"),
-      received_from: fromLocalField(text("from")) ?? "",
-      received_to: fromLocalField(text("to")) ?? "",
+      status: fields.status,
+      endpoint_id: fields.endpoint,
+      received_from: fromLocalField(fields.from) ?? "",
+      received_to: fromLocalField(fields.to) ?? "",
     });
     router.push(addressOf(filtersFrom(params)));
   };
@@ -42,27 +60,23 @@ export function EventFilters({ filters, endpoints }: Props) {
     >
       <Select
         label="Status"
-        name="status"
-        defaultValue={filters.status ?? ""}
+        {...field("status")}
         options={{ "": "All", ...STATUS_NAMES }}
       />
       <Select
         label="Endpoint"
-        name="endpoint_id"
-        defaultValue={chosen ?? ""}
+        {...field("endpoint")}
         options={{ "": "All", ...names }}
       />
       <Field
         label="Received from (your time)"
         type="datetime-local"
-        name="from"
-        defaultValue={toLocalField(filters.received_from)}
+        {...field("from")}
       />
       <Field
         label="Received before (your time)"
         type="datetime-local"
-        name="to"
-        defaultValue={toLocalField(filters.received_to)}
+        {...field("to")}
       />
       <div className="flex gap-3">
         <Button type="submit" variant="secondary">

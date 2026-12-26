@@ -1,6 +1,7 @@
 "use client";
 
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { ErrorAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { type ApiKey, useApiKeys, useCreateApiKey, useRevokeApiKey } from "@/lib
 export function ApiKeys() {
   const keys = useApiKeys();
   const [revoking, setRevoking] = useState<ApiKey | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const revoke = useRevokeApiKey();
   const close = () => {
     setRevoking(null);
@@ -22,7 +24,9 @@ export function ApiKeys() {
   };
   return (
     <>
-      <h1 className="text-2xl font-semibold">API keys</h1>
+      <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold">
+        API keys
+      </h1>
       <p className="mt-2 mb-6 max-w-2xl">
         With a key, your own programs can use the API: manage endpoints, list events and replay
         them. A key never sees what an event contains, and cannot change the destination of an
@@ -42,7 +46,14 @@ export function ApiKeys() {
           danger
           pending={revoke.isPending}
           error={revoke.error}
-          onConfirm={() => revoke.mutate(revoking.id, { onSuccess: close })}
+          onConfirm={() =>
+            revoke.mutate(revoking.id, {
+              onSuccess: () => {
+                flushSync(close); // the dialog first gives the focus back, to a row that goes away
+                heading.current?.focus();
+              },
+            })
+          }
           onCancel={close}
         >
           <p>Programs that use this key are refused at once. This cannot be undone.</p>
@@ -181,6 +192,9 @@ function CreateKey() {
         <Button type="submit" pending={create.isPending} disabled={!name.trim()}>
           Create key
         </Button>
+        <p role="status" className="text-sm">
+          {create.isPending && "Stay on this page: the key is shown only here, and only once."}
+        </p>
       </form>
     </Section>
   );
