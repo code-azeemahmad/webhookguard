@@ -171,10 +171,11 @@ class Settings(BaseSettings):
         ]
         if placeholders:
             raise ValueError(f"Placeholder values are not allowed for: {', '.join(placeholders)}")
-        redis_parts = urlsplit(required["REDIS_URL"])
-        if redis_parts.username in (None, "", "default") or not redis_parts.password:
-            # The default user is disabled in deployed Redis (ADR-023).
-            raise ValueError("REDIS_URL must name a Redis ACL user and password")
+        if "REDIS_URL" in required:
+            redis_parts = urlsplit(required["REDIS_URL"])
+            if redis_parts.username in (None, "", "default") or not redis_parts.password:
+                # The default user is disabled in deployed Redis (ADR-023).
+                raise ValueError("REDIS_URL must name a Redis ACL user and password")
         if not self.public_origin.startswith("https://"):
             raise ValueError("PUBLIC_BASE_URL must use https in deployed environments")
         if "SECRET_KEY" in required and len(required["SECRET_KEY"]) < MIN_SECRET_KEY_LENGTH:
@@ -190,6 +191,12 @@ class DispatcherSettings(Settings):
     """The outbox dispatcher never uses SECRET_KEY, so it is not given one (ADR-026)."""
 
     required_when_deployed = ("database_url", "redis_url")
+
+
+class SweeperSettings(Settings):
+    """The sweeper works only in PostgreSQL (ADR-027)."""
+
+    required_when_deployed = ("database_url",)
 
 
 class WorkerSettings(Settings):

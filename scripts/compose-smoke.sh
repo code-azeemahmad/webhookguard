@@ -24,6 +24,7 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_DISPATCHER_DB_PASSWORD=.*|WG_DISPATCHER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_WORKER_DB_PASSWORD=.*|WG_WORKER_DB_PASSWORD=$(rand)|" \
+    -e "s|^WG_SWEEPER_DB_PASSWORD=.*|WG_SWEEPER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_API_PASSWORD=.*|WG_REDIS_API_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_WORKER_PASSWORD=.*|WG_REDIS_WORKER_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_DISPATCHER_PASSWORD=.*|WG_REDIS_DISPATCHER_PASSWORD=$(rand)|" \
@@ -144,12 +145,12 @@ for line in sys.stdin:
 [ "$published" = "nginx " ] || fail "only nginx may publish ports; published: '$published'"
 pass "only nginx publishes ports"
 
-for svc in api worker dispatcher; do
+for svc in api worker dispatcher sweeper; do
   if dc exec -T "$svc" python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" >/dev/null 2>&1; then
     fail "$svc must not have internet egress"
   fi
 done
-pass "api, worker and dispatcher have no internet egress"
+pass "api, worker, dispatcher and sweeper have no internet egress"
 
 networks_of() {
   docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(dc ps -q "$1")"
@@ -160,7 +161,10 @@ networks_of() {
   || fail "dispatcher networks: '$(networks_of dispatcher)'"
 [ "$(networks_of egress-proxy)" = "${PROJECT}_delivery ${PROJECT}_egress " ] \
   || fail "egress-proxy networks: '$(networks_of egress-proxy)'"
-for svc in worker dispatcher; do
+[ "$(networks_of sweeper)" = "${PROJECT}_backend " ] \
+  || fail "sweeper networks: '$(networks_of sweeper)'"
+dc exec -T sweeper printenv REDIS_URL >/dev/null 2>&1 && fail "sweeper must not be given REDIS_URL"
+for svc in worker dispatcher sweeper; do
   for unused in FORWARDED_ALLOW_IPS SECRET_KEY; do
     dc exec -T "$svc" printenv "$unused" >/dev/null 2>&1 && fail "$svc must not be given $unused"
   done
@@ -281,14 +285,15 @@ pass "dedupe through nginx: redelivery answered 200 with the original event, not
 [ "$(dc exec -T nginx id -u)" = "101" ] || fail "nginx must run as uid 101"
 [ "$(dc exec -T worker id -u)" = "10001" ] || fail "worker must run as uid 10001"
 [ "$(dc exec -T dispatcher id -u)" = "10001" ] || fail "dispatcher must run as uid 10001"
-pass "api, worker, dispatcher and nginx run as non-root"
+[ "$(dc exec -T sweeper id -u)" = "10001" ] || fail "sweeper must run as uid 10001"
+pass "api, worker, dispatcher, sweeper and nginx run as non-root"
 
-for svc in api worker dispatcher nginx; do
+for svc in api worker dispatcher sweeper nginx; do
   if dc exec -T "$svc" sh -c 'touch /smoke-write-test' >/dev/null 2>&1; then
     fail "$svc root filesystem must be read-only"
   fi
 done
-pass "api, worker, dispatcher and nginx root filesystems are read-only"
+pass "api, worker, dispatcher, sweeper and nginx root filesystems are read-only"
 
 # --- Redis ACL users (ADR-023) ----------------------------------------------------------
 noauth="$(dc exec -T redis redis-cli ping 2>&1 || true)"
@@ -432,6 +437,37 @@ contains "$(dc exec -T dispatcher printenv DATABASE_URL)" "postgresql://$(env_va
   || fail "dispatcher must connect as its own database role"
 pass "dispatcher role: outbox claim columns only; no tenant data, no deletes, no DDL"
 
+# --- Sweeper (T035, ADR-027): an event whose message was lost reaches a worker again --------
+receipts() {
+  dc logs --no-color --no-log-prefix worker | grep -F '"delivery_task_received"' | grep -cF "$captured_event" || true
+}
+before="$(receipts)"
+app_psql "UPDATE outbox SET created_at = now() - interval '1 hour', published_at = now() - interval '1 hour'
+          WHERE event_id = '$captured_event'" >/dev/null
+resent=""
+for _ in $(seq 1 30); do
+  if [ "$(receipts)" -gt "$before" ]; then resent=1; break; fi
+  sleep 1
+done
+[ -n "$resent" ] || fail "sweeper did not queue $captured_event again"
+[ "$(dc ps --format '{{.Health}}' sweeper)" = "healthy" ] || fail "sweeper must be healthy"
+sweeper_psql() {
+  (PGPASSWORD="$(env_value WG_SWEEPER_DB_PASSWORD)"
+   dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_SWEEPER_DB_USER)" \
+     -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
+}
+[ "$(sweeper_psql "SELECT count(*) FROM webhook_events WHERE status = 'pending'")" = "2" ] \
+  || fail "sweeper role must read event state"
+for denied in 'SELECT body FROM webhook_events' "UPDATE webhook_events SET status = 'pending'" \
+              'SELECT destination_url FROM webhook_endpoints' 'SELECT email FROM users' \
+              'UPDATE outbox SET published_at = NULL' 'DELETE FROM outbox' \
+              'CREATE TABLE smoke_should_fail (i int)'; do
+  if sweeper_psql "$denied" >/dev/null 2>&1; then fail "sweeper role must not be able to: $denied"; fi
+done
+contains "$(dc exec -T sweeper printenv DATABASE_URL)" "postgresql://$(env_value WG_SWEEPER_DB_USER):" \
+  || fail "sweeper must connect as its own database role"
+pass "sweeper queued a lost event again; its role reads state and adds outbox records only"
+
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"
 http_status -X POST "$BASE/webhooks/in/$token?sig=query-secret" -d '{}' >/dev/null
@@ -458,9 +494,9 @@ for n, line in enumerate(sys.stdin, 1):
 ' <<<"$api_logs" || fail "api logs contain non-JSON lines"
 pass "api logs are all JSON and contain no capture token"
 
-for svc in worker dispatcher; do
+for svc in worker dispatcher sweeper; do
   svc_logs="$(dc logs --no-color --no-log-prefix "$svc")"
-  for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD" "$(env_value WG_DISPATCHER_DB_PASSWORD)" "$(env_value WG_WORKER_DB_PASSWORD)"; do
+  for pw in "$REDIS_API_PASSWORD" "$REDIS_WORKER_PASSWORD" "$REDIS_DISPATCHER_PASSWORD" "$(env_value WG_DISPATCHER_DB_PASSWORD)" "$(env_value WG_WORKER_DB_PASSWORD)" "$(env_value WG_SWEEPER_DB_PASSWORD)"; do
     contains "$svc_logs" "$pw" && fail "password leaked to $svc logs"
   done
   contains "$svc_logs" "$payload_secret" && fail "payload leaked to $svc logs"
@@ -471,7 +507,7 @@ for n, line in enumerate(sys.stdin, 1):
         json.loads(line)
 ' <<<"$svc_logs" || fail "$svc logs contain non-JSON lines"
 done
-pass "worker and dispatcher logs are all JSON and contain no passwords or payload"
+pass "worker, dispatcher and sweeper logs are all JSON and contain no passwords or payload"
 
 # Force an upstream failure (502) on the capture path, then inspect all nginx output.
 dc stop api >/dev/null

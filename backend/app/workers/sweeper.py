@@ -1,0 +1,104 @@
+"""Sweeper process: ``python -m app.workers.sweeper`` (T035, ADR-027).
+
+Queues again every event that is due but has no message on its way: its message was lost
+(Redis keeps nothing across a restart), its worker crashed, its retry is due, or its endpoint
+or account was on hold. It works only in PostgreSQL; the dispatcher does the sending.
+"""
+
+import logging
+import threading
+from datetime import timedelta
+from pathlib import Path
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.common.config import SweeperSettings
+from app.db.engine import create_sync_db_engine
+from app.modules.delivery.recovery import StalledEventRequeuer
+from app.workers.celery_app import install_worker_logging
+from app.workers.heartbeat import touch
+from app.workers.process import (
+    db_error_level,
+    db_error_wait,
+    describe_db_error,
+    stop_on_signals,
+)
+
+logger = logging.getLogger(__name__)
+
+POLL_INTERVAL_SECONDS = 5.0
+# With the poll interval, at most 40 events a second, shared by all tenants in turn.
+BATCH_SIZE = 200
+# How long a sent message may wait in the queue before it counts as lost. It doubles with
+# each message sent, up to the maximum: Redis is small, and a slow queue must not fill it.
+RESEND_AFTER = timedelta(minutes=5)
+RESEND_MAX = timedelta(hours=1)
+HEARTBEAT_PATH = Path("/tmp/sweeper-heartbeat")  # noqa: S108  # private tmpfs in the container
+# More than one wait plus the slowest statement (DB_STATEMENT_TIMEOUT_MS, 30 s).
+HEARTBEAT_MAX_AGE = timedelta(seconds=60)
+
+
+class Sweeper:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        *,
+        stop: threading.Event | None = None,
+        heartbeat_path: Path = HEARTBEAT_PATH,
+    ) -> None:
+        self._sessions = sessions
+        self.stop = stop or threading.Event()
+        self._heartbeat_path = heartbeat_path
+
+    def sweep_once(self) -> int:
+        with self._sessions() as session:
+            count = StalledEventRequeuer(session).requeue(BATCH_SIZE, RESEND_AFTER, RESEND_MAX)
+            session.commit()
+        if count:
+            logger.info("events_requeued", extra={"count": count})
+        return count
+
+    def run(self) -> None:
+        """Sweep until ``stop`` is set. Survives database outages; other errors propagate."""
+        db_errors = 0
+        while not self.stop.is_set():
+            try:
+                self.sweep_once()
+            except SQLAlchemyError as exc:
+                db_errors += 1
+                delay = db_error_wait(db_errors)
+                logger.log(
+                    db_error_level(exc),
+                    "sweep_failed",
+                    extra={**describe_db_error(exc), "retry_in_seconds": delay},
+                )
+                self.wait(delay)
+                continue
+            db_errors = 0
+            touch(self._heartbeat_path)
+            self.wait(POLL_INTERVAL_SECONDS)
+
+    def wait(self, seconds: float) -> None:
+        self.stop.wait(seconds)
+
+
+def main() -> None:
+    settings = SweeperSettings()
+    install_worker_logging(settings)
+    engine = create_sync_db_engine(settings)
+    sweeper = Sweeper(sessionmaker(engine, expire_on_commit=False), stop=stop_on_signals())
+    logger.info("sweeper_started")
+    try:
+        sweeper.run()
+    except Exception:
+        # Through the JSON formatter, not Python's plain-text excepthook. Compose restarts it.
+        logger.exception("sweeper_crashed")
+        raise SystemExit(1) from None
+    finally:
+        engine.dispose()
+        logger.info("sweeper_stopped")
+
+
+if __name__ == "__main__":
+    main()

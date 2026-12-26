@@ -18,13 +18,13 @@ from app.workers.dispatcher import (
     LEASE,
     LEASE_USABLE_FRACTION,
     MAX_BACKOFF,
-    MAX_DB_ERROR_WAIT_SECONDS,
     POLL_INTERVAL_SECONDS,
     SLOWEST_PUBLISH,
     BatchResult,
     OutboxDispatcher,
     publish_backoff,
 )
+from app.workers.process import MAX_DB_ERROR_WAIT_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -235,7 +235,8 @@ def test_heartbeat_max_age_covers_backoff_and_slowest_publish() -> None:
 def test_compose_health_check_matches_dispatcher_heartbeat() -> None:
     compose = (Path(__file__).parents[4] / "docker-compose.yml").read_text()
     match = re.search(
-        r"app\.workers\.heartbeat\", \"--path\", \"([^\"]+)\", \"--max-age\", \"(\d+)\"", compose
+        r"\"--path\", \"(/tmp/dispatcher[^\"]*)\", \"--max-age\", \"(\d+)\"",
+        compose,
     )
     assert match, "dispatcher health check not found in docker-compose.yml"
     assert match.group(1) == str(HEARTBEAT_PATH)

@@ -11,12 +11,13 @@ from collections.abc import Callable
 from datetime import timedelta
 from functools import cache
 
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.common.config import Settings
 from app.db.engine import create_sync_db_engine
 from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim, DeliveryClaimer
+from app.workers.process import db_error_level, describe_db_error
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ def check_database(settings: Settings) -> None:
             DeliveryClaimer(session).verify_access()
             session.rollback()
     except SQLAlchemyError as exc:
-        logger.error("worker_database_check_failed", extra=_error(exc))
+        logger.error("worker_database_check_failed", extra=describe_db_error(exc))
         raise SystemExit(1) from None
     finally:
         engine.dispose()
@@ -94,16 +95,8 @@ class DeliveryProcessor:
             logger.warning("delivery_claim_lost", extra=_ids(result))
 
 
-def _error(exc: SQLAlchemyError) -> dict[str, str | int]:
-    """Type and SQLSTATE only: messages can carry connection details or row values."""
-    sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
-    return {"error_type": type(exc).__name__, "sqlstate": sqlstate or "none"}
-
-
 def _log_failure(event: str, exc: SQLAlchemyError, ids: dict[str, str | int]) -> None:
-    # A missing grant or column (ProgrammingError) does not heal by itself, unlike an outage.
-    level = logging.ERROR if isinstance(exc, ProgrammingError) else logging.WARNING
-    logger.log(level, event, extra={**ids, **_error(exc)})
+    logger.log(db_error_level(exc), event, extra={**ids, **describe_db_error(exc)})
 
 
 def _ids(claim: DeliveryClaim) -> dict[str, str | int]:
