@@ -23,7 +23,7 @@ from app.common.config import AppEnv, Settings
 from app.db.engine import (
     create_sync_db_engine,
 )
-from app.modules.outbox.claims import OutboxClaimer
+from app.modules.outbox.claims import ClaimedRecord, OutboxClaimer
 from app.workers.celery_app import DELIVER_EVENT_TASK, DELIVERY_QUEUE, KEY_PREFIX, create_celery_app
 from app.workers.dispatcher import OutboxDispatcher
 from app.workers.publisher import enqueue_delivery
@@ -37,6 +37,7 @@ SHORT_LEASE = timedelta(seconds=1)
 # Long enough that "nobody may claim it yet" cannot race the lease on a slow runner.
 CRASH_LEASE = timedelta(seconds=3)
 RUN_TIMEOUT_SECONDS = 20
+NO_LIMIT = 1000  # the limit per tenant has its own tests: test_tenant_delivery_limit.py
 
 
 class Crash(BaseException):
@@ -97,7 +98,9 @@ def _rows(engine: Engine) -> list[dict[str, Any]]:
 def _dispatcher(
     sessions: sessionmaker[Session], publish: Callable[[uuid.UUID], None], **kwargs: Any
 ) -> OutboxDispatcher:
-    return OutboxDispatcher(sessions, publish, rng=lambda: 0.5, **kwargs)
+    return OutboxDispatcher(
+        sessions, publish, rng=lambda: 0.5, **{"tenant_limit": NO_LIMIT, **kwargs}
+    )
 
 
 # --- claim, publish, mark ------------------------------------------------------------------
@@ -145,21 +148,27 @@ def test_records_not_yet_available_are_not_claimed(
     assert _dispatcher(sessions, RecordingPublisher()).dispatch_once().claimed == 0
 
 
-def test_concurrent_claimers_get_disjoint_records(
-    engine: Engine, sessions: sessionmaker[Session], seed: Callable[[int], list[uuid.UUID]]
+def test_concurrent_claimers_wait_and_get_disjoint_records(
+    sessions: sessionmaker[Session], seed: Callable[[int], list[uuid.UUID]]
 ) -> None:
     event_ids = seed(6)
-    # Claimer A holds its row locks (transaction open) while B claims: SKIP LOCKED.
-    with sessions() as a_session, sessions() as b_session:
-        a = OutboxClaimer(a_session).claim(uuid.uuid4(), limit=3, lease=LEASE)
-        b = OutboxClaimer(b_session).claim(uuid.uuid4(), limit=10, lease=LEASE)
-        a_session.commit()
-        b_session.commit()
 
-    a_ids = {r.event_id for r in a}
-    b_ids = {r.event_id for r in b}
-    assert len(a_ids) == 3 and not a_ids & b_ids
-    assert a_ids | b_ids == set(event_ids)
+    def claim_rest() -> list[ClaimedRecord]:
+        with sessions() as session:
+            rest = OutboxClaimer(session).claim(uuid.uuid4(), 10, LEASE, NO_LIMIT)
+            session.commit()
+            return rest
+
+    with ThreadPoolExecutor(1) as pool, sessions() as session:
+        first = OutboxClaimer(session).claim(uuid.uuid4(), 3, LEASE, NO_LIMIT)
+        racing = pool.submit(claim_rest)
+        with pytest.raises(TimeoutError):
+            racing.result(timeout=0.5)  # must see what the first claimer did, so it waits
+        session.commit()
+        rest = racing.result(timeout=10)
+
+    assert [r.event_id for r in first] == event_ids[:3]
+    assert [r.event_id for r in rest] == event_ids[3:]
 
 
 def test_parallel_dispatchers_publish_each_record_once(
@@ -215,11 +224,13 @@ def test_stale_claim_cannot_mark_or_fail_a_reclaimed_record(
     seed(1)
     stale, fresh = uuid.uuid4(), uuid.uuid4()
     with sessions() as session:
-        [record] = OutboxClaimer(session).claim(stale, limit=1, lease=SHORT_LEASE)
+        [record] = OutboxClaimer(session).claim(
+            stale, limit=1, lease=SHORT_LEASE, tenant_limit=NO_LIMIT
+        )
         session.commit()
     _wait_until_due(engine)
     with sessions() as session:
-        assert OutboxClaimer(session).claim(fresh, limit=1, lease=LEASE)
+        assert OutboxClaimer(session).claim(fresh, limit=1, lease=LEASE, tenant_limit=NO_LIMIT)
         session.commit()
 
     with sessions() as session:
@@ -241,7 +252,7 @@ def test_published_record_cannot_be_failed_released_or_marked_again(
     token = uuid.uuid4()
     with sessions() as session:
         claimer = OutboxClaimer(session)
-        [record] = claimer.claim(token, limit=1, lease=LEASE)
+        [record] = claimer.claim(token, limit=1, lease=LEASE, tenant_limit=NO_LIMIT)
         assert claimer.mark_published(token, record.id) is True
         session.commit()
     [before] = _rows(engine)

@@ -80,9 +80,12 @@ def check_database(settings: Settings) -> None:
 
 
 class DeliveryProcessor:
-    def __init__(self, sessions: SessionFactory, transport: OutboundTransport) -> None:
+    def __init__(
+        self, sessions: SessionFactory, transport: OutboundTransport, tenant_limit: int
+    ) -> None:
         self._sessions = sessions
         self._transport = transport
+        self._tenant_limit = tenant_limit
 
     def __call__(self, event_id: uuid.UUID) -> None:
         """Never raises on database errors: the message is only a hint, and the event keeps
@@ -118,7 +121,7 @@ class DeliveryProcessor:
         try:
             with self._sessions() as session:
                 claimer = DeliveryClaimer(session)
-                claim = claimer.claim(event_id, uuid.uuid4(), DELIVERY_LEASE)
+                claim = claimer.claim(event_id, uuid.uuid4(), DELIVERY_LEASE, self._tenant_limit)
                 webhook = claimer.load_request(claim) if isinstance(claim, DeliveryClaim) else None
                 session.commit()
         except SQLAlchemyError as exc:

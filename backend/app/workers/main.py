@@ -11,7 +11,10 @@ from app.workers.delivery import DeliveryProcessor, check_database, lazy_session
 
 settings = WorkerSettings()
 celery_app = create_celery_app(
-    settings, DeliveryProcessor(lazy_sessions(settings), create_outbound_transport(settings))
+    settings,
+    DeliveryProcessor(
+        lazy_sessions(settings), create_outbound_transport(settings), settings.tenant_delivery_limit
+    ),
 )
 
 

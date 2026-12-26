@@ -26,8 +26,9 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
         "ingestion: resolves the endpoint (and tenant) from a capture token",
     ),
     ("app/modules/outbox/claims.py", "OutboxClaimer"): (
-        frozenset({"OutboxRecord"}),
-        "dispatcher (system process): claims due outbox records by lease (ADR-024)",
+        frozenset({"OutboxRecord", "WebhookEvent", "WebhookEndpoint"}),
+        "dispatcher (system process): claims due outbox records by lease (ADR-024), and counts"
+        " deliveries in progress per tenant (ADR-029)",
     ),
     ("app/modules/delivery/claims.py", "DeliveryClaimer"): (
         frozenset({"WebhookEvent", "WebhookEndpoint"}),
@@ -165,14 +166,14 @@ class OutboxClaimer:
     def claim(self):
         select(OutboxRecord.id, OutboxRecord.available_at)
         update(OutboxRecord)
-        select(WebhookEvent.body)
-        update(WebhookEndpoint)
+        select(DeliveryAttempt.status)
+        update(ApiKey)
 """
     allowed_here = _scan(source, "app/modules/outbox/claims.py")
     elsewhere = _scan(source, "app/modules/other/claims.py")
 
     assert [v.split(": ", 1)[1] for v in allowed_here] == [
-        "unscoped select(WebhookEvent)",
-        "unscoped update(WebhookEndpoint)",
+        "unscoped select(DeliveryAttempt)",
+        "unscoped update(ApiKey)",
     ]
     assert len(elsewhere) == 4

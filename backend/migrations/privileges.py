@@ -4,7 +4,8 @@ The init script's default privileges give the app role DML on every table the ow
 creates, including ``alembic_version``. The app must never rewrite migration state.
 
 The dispatcher role gets no default privileges: only the outbox columns its claims read and
-write (ADR-024), so the process cannot read event bodies or any other tenant data. The worker
+write (ADR-024), and the state it needs to count deliveries in progress (ADR-029), so the
+process cannot read event bodies, destinations or accounts' details. The worker
 role works the same way: it gets the event state and endpoint settings its claims use (ADR-025).
 So does the sweeper role, which can only read state and add outbox records (ADR-027).
 """
@@ -23,9 +24,10 @@ ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 
 # Outbox columns the dispatcher reads (claim filter, ordering, RETURNING, greatest(...)) and
-# writes (claim, mark, failure, release). Not user_id or last_publish_error (write-only).
+# writes (claim, mark, failure, release). Not last_publish_error (write-only).
 DISPATCHER_OUTBOX_SELECT = (
     "id",
+    "user_id",
     "event_id",
     "created_at",
     "available_at",
@@ -40,6 +42,19 @@ DISPATCHER_OUTBOX_UPDATE = (
     "publish_attempts",
     "last_publish_error",
 )
+# Read-only: what is in progress per tenant, and what is held (ADR-029).
+DISPATCHER_STATE_SELECT = {
+    "webhook_events": (
+        "id",
+        "user_id",
+        "endpoint_id",
+        "status",
+        "next_attempt_at",
+        "lease_expires_at",
+    ),
+    "webhook_endpoints": ("id", "user_id", "paused_at"),
+    "users": ("id", "is_active"),
+}
 # What DeliveryClaimer reads and writes, including what it sends (ADR-028). No token hashes,
 # names or dedupe keys. Attempts can be added and completed, never deleted.
 WORKER_EVENT_UPDATE = (
@@ -163,13 +178,18 @@ def _revoke_all(connection: Connection, role: str, tables: Iterable[str]) -> Non
 
 
 def grant_dispatcher_role(connection: Connection, role: str) -> None:
-    """Column-level outbox access for the dispatcher. Idempotent; a no-op before 0008."""
+    """Column-level access for the dispatcher. Replaces earlier grants; none before 0008, and
+    no event state before 0009."""
     quoted = _quoted_role(connection, role, "MIGRATION_DISPATCHER_ROLE")
+    _revoke_all(connection, quoted, ("outbox", *DISPATCHER_STATE_SELECT))
     if not _has_column(connection, "outbox", "claim_token"):
         return
-    # SELECT ... FOR UPDATE needs UPDATE on at least one column.
     _grant(connection, quoted, "SELECT", "outbox", DISPATCHER_OUTBOX_SELECT)
     _grant(connection, quoted, "UPDATE", "outbox", DISPATCHER_OUTBOX_UPDATE)
+    if not _has_column(connection, "webhook_events", "lease_expires_at"):
+        return
+    for table, columns in DISPATCHER_STATE_SELECT.items():
+        _grant(connection, quoted, "SELECT", table, columns)
 
 
 def grant_worker_role(connection: Connection, role: str) -> None:

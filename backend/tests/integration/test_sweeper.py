@@ -392,10 +392,12 @@ def test_crashed_attempt_recovers_through_the_normal_claim(
     def deliver(target: uuid.UUID) -> None:
         with sessions() as session:
             claimer = DeliveryClaimer(session)
-            results.append(claimer.claim(target, uuid.uuid4(), timedelta(seconds=60)))
+            results.append(claimer.claim(target, uuid.uuid4(), timedelta(seconds=60), 1))
             session.commit()
 
-    dispatcher = OutboxDispatcher(sessions, deliver, heartbeat_path=tmp_path / "dispatcher")
+    dispatcher = OutboxDispatcher(
+        sessions, deliver, heartbeat_path=tmp_path / "dispatcher", tenant_limit=1
+    )
     sweeper = Sweeper(sessions, heartbeat_path=tmp_path / "sweeper")
 
     dispatcher.dispatch_once()  # the worker claims, then dies
@@ -420,10 +422,12 @@ def test_event_that_keeps_crashing_ends_dead_and_is_left_alone(
 
     def crash(target: uuid.UUID) -> None:
         with sessions() as session:
-            DeliveryClaimer(session).claim(target, uuid.uuid4(), timedelta(seconds=-1))
+            DeliveryClaimer(session).claim(target, uuid.uuid4(), timedelta(seconds=-1), 1)
             session.commit()
 
-    dispatcher = OutboxDispatcher(sessions, crash, heartbeat_path=tmp_path / "dispatcher")
+    dispatcher = OutboxDispatcher(
+        sessions, crash, heartbeat_path=tmp_path / "dispatcher", tenant_limit=1
+    )
     sweeper = Sweeper(sessions, heartbeat_path=tmp_path / "sweeper")
     dispatcher.dispatch_once()
 

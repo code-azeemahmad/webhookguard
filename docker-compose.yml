@@ -170,6 +170,7 @@ services:
       DATABASE_URL: postgresql://${WG_WORKER_DB_USER:?}:${WG_WORKER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
       EGRESS_PROXY_URL: http://egress-proxy:4750
+      TENANT_DELIVERY_LIMIT: ${TENANT_DELIVERY_LIMIT:-1}
     healthcheck:
       test: ["CMD", "python", "-m", "app.workers.heartbeat", "--max-age", "30"]
       interval: 10s
@@ -196,7 +197,8 @@ services:
     command: ["python", "-m", "app.workers.dispatcher"]
     environment:
       <<: *backend-env
-      # Its own database role: outbox columns only, no tenant data (ADR-024).
+      TENANT_DELIVERY_LIMIT: ${TENANT_DELIVERY_LIMIT:-1}
+      # Its own database role: outbox columns and event state, no payloads (ADR-024, ADR-029).
       DATABASE_URL: postgresql://${WG_DISPATCHER_DB_USER:?}:${WG_DISPATCHER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       REDIS_URL: redis://wg_dispatcher:${WG_REDIS_DISPATCHER_PASSWORD:?}@redis:6379/0
     healthcheck:

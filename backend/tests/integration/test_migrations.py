@@ -249,13 +249,19 @@ def test_dispatcher_role_can_dispatch_but_not_read_tenant_data(
 
         published: list[uuid.UUID] = []
         sessions = sessionmaker(dispatcher_engine, expire_on_commit=False)
-        assert OutboxDispatcher(sessions, published.append).dispatch_once().published == 1
+        dispatcher = OutboxDispatcher(sessions, published.append, tenant_limit=1)
+        assert dispatcher.dispatch_once().published == 1
         assert published == [event_id]
+        assert not dispatcher.dispatch_once().held_back
 
         denied = [
             "SELECT body FROM webhook_events",
-            "SELECT id FROM webhook_endpoints",
-            "SELECT user_id FROM outbox",
+            "SELECT headers FROM webhook_events",
+            "SELECT destination_url FROM webhook_endpoints",
+            "SELECT email FROM users",
+            "SELECT last_publish_error FROM outbox",
+            "UPDATE webhook_events SET status = 'dead'",
+            "UPDATE webhook_endpoints SET paused_at = now()",
             "INSERT INTO outbox (id, user_id, event_id, created_at, available_at)"
             " VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), now(), now())",
             "DELETE FROM outbox",
@@ -401,7 +407,7 @@ def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
             claimer = DeliveryClaimer(session)
 
             def claim(lease: int = 60) -> DeliveryClaim | ClaimRefusal:
-                return claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=lease))
+                return claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=lease), 1)
 
             claimed = claim()
             assert isinstance(claimed, DeliveryClaim)

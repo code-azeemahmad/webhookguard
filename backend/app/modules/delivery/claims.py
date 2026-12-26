@@ -18,7 +18,8 @@ from datetime import timedelta
 from enum import StrEnum
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Row, and_, func, select, update
+from sqlalchemy import CursorResult, Row, Text, and_, func, select, update
+from sqlalchemy import cast as cast_type
 from sqlalchemy.orm import Session
 
 from app.db.tenancy import TenantContext
@@ -32,11 +33,13 @@ from app.modules.delivery.forwarding import (
     is_own_delivery,
 )
 from app.modules.endpoints.models import WebhookEndpoint
-from app.modules.events.models import EventStatus, WebhookEvent
+from app.modules.events.models import EventStatus, WebhookEvent, has_status
 from app.modules.events.states import TERMINAL_STATUSES, ensure_transition
 
 _NOW = func.statement_timestamp()
 _NO_EVENT = uuid.UUID(int=0)
+# First key of the advisory lock per tenant; the second is a hash of the tenant's ID.
+TENANT_LOCK_CLASS = 7_044
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class ClaimRefusal(StrEnum):
     NOT_DUE = "not_due"
     PAUSED = "paused"
     ACCOUNT_INACTIVE = "account_inactive"  # held until the account is reactivated
+    TENANT_BUSY = "tenant_busy"  # the tenant has its limit of deliveries in progress (ADR-029)
     CANCELLED = "cancelled"  # this call cancelled it: the endpoint is deleted
     EXHAUSTED = "exhausted"  # this call marked it dead: every attempt is used up
 
@@ -72,7 +76,7 @@ class DeliveryClaimer:
         self._attempts = AttemptRecorder(session)
 
     def claim(
-        self, event_id: uuid.UUID, token: uuid.UUID, lease: timedelta
+        self, event_id: uuid.UUID, token: uuid.UUID, lease: timedelta, tenant_limit: int
     ) -> DeliveryClaim | ClaimRefusal:
         """Start the next attempt, or say why not. Commit in every case: a refusal may have
         cancelled the event or marked it dead."""
@@ -97,6 +101,10 @@ class DeliveryClaimer:
         if row.attempt_count >= row.max_attempts:
             self._move(event_id, status, EventStatus.DEAD, **self._abandon(event_id, row))
             return ClaimRefusal.EXHAUSTED
+        # Normally the dispatcher has seen to this (ADR-029). It cannot when messages wait in the
+        # queue for long, or an endpoint is resumed while many of its messages are there.
+        if self._in_progress(row.user_id) >= tenant_limit:
+            return ClaimRefusal.TENANT_BUSY
 
         attempt_number = row.attempt_count + 1
         self._move(
@@ -175,6 +183,7 @@ class DeliveryClaimer:
         """Run the claim's own statements against no row, raising if the login, the schema or
         a column grant is wrong (PostgreSQL checks privileges even when nothing matches)."""
         self._lock(_NO_EVENT)
+        self._in_progress(_NO_EVENT)
         self._payload(_NO_EVENT, _NO_EVENT)
         self._move(
             _NO_EVENT,
@@ -219,6 +228,20 @@ class DeliveryClaimer:
             .with_for_update(of=WebhookEvent, key_share=True, skip_locked=True)
         )
         return cast(Row[Any] | None, self._session.execute(statement).one_or_none())
+
+    def _in_progress(self, tenant_id: uuid.UUID) -> int:
+        """Deliveries the tenant has running. Claims for one tenant take turns from here until
+        the transaction ends, or two could take its last place together."""
+        lock = func.pg_advisory_xact_lock(
+            TENANT_LOCK_CLASS, func.hashtext(cast_type(tenant_id, Text))
+        )
+        self._session.execute(select(lock))  # its own statement: the count must see new claims
+        running = select(func.count(WebhookEvent.id)).where(
+            has_status(EventStatus.PROCESSING),
+            WebhookEvent.lease_expires_at > _NOW,
+            WebhookEvent.user_id == tenant_id,
+        )
+        return self._session.execute(running).scalar_one()
 
     def _payload(self, event_id: uuid.UUID, tenant_id: uuid.UUID) -> Row[Any] | None:
         statement = (

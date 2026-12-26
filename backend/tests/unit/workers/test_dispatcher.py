@@ -11,12 +11,15 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from app.common.config import AppEnv, DispatcherSettings
+from app.modules.outbox.claims import QUEUED_FOR
 from app.workers.dispatcher import (
     BATCH_SIZE,
     HEARTBEAT_MAX_AGE,
     HEARTBEAT_PATH,
     LEASE,
     LEASE_USABLE_FRACTION,
+    LIMITED_POLL_INTERVAL_SECONDS,
     MAX_BACKOFF,
     POLL_INTERVAL_SECONDS,
     SLOWEST_PUBLISH,
@@ -25,6 +28,7 @@ from app.workers.dispatcher import (
     publish_backoff,
 )
 from app.workers.process import MAX_DB_ERROR_WAIT_SECONDS
+from app.workers.sweeper import RESEND_AFTER
 
 
 @pytest.mark.parametrize(
@@ -50,7 +54,7 @@ class ScriptedDispatcher(OutboxDispatcher):
     """Replaces dispatch_once with scripted results/exceptions; stops when the script ends."""
 
     def __init__(self, script: list[Any], stop: threading.Event, **kwargs: Any) -> None:
-        super().__init__(lambda: None, lambda _: None, stop=stop, **kwargs)  # type: ignore[arg-type]
+        super().__init__(lambda: None, lambda _: None, tenant_limit=1, stop=stop, **kwargs)  # type: ignore[arg-type]
         self.script = script
         self.waits: list[float] = []
 
@@ -82,6 +86,23 @@ def test_idle_pass_waits_poll_interval_and_full_batch_does_not(tmp_path: Path) -
 
     assert dispatcher.waits == [POLL_INTERVAL_SECONDS]
     assert (tmp_path / "hb").exists()
+
+
+def test_records_over_a_tenants_limit_are_polled_for_quickly(tmp_path: Path) -> None:
+    # They become claimable when a delivery ends, which the dispatcher only sees by looking.
+    dispatcher = ScriptedDispatcher(
+        [BatchResult(0, 0, False, held_back=True), BatchResult(1, 1, False)],
+        threading.Event(),
+        heartbeat_path=tmp_path / "hb",
+    )
+
+    dispatcher.run()
+
+    assert dispatcher.waits == [LIMITED_POLL_INTERVAL_SECONDS, POLL_INTERVAL_SECONDS]
+
+
+def test_a_lost_message_gives_up_its_place_before_it_is_sent_again() -> None:
+    assert QUEUED_FOR < RESEND_AFTER
 
 
 def test_failed_passes_back_off_the_whole_process(tmp_path: Path) -> None:
@@ -171,6 +192,7 @@ def test_main_wires_settings_signals_and_shuts_down(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://wg.example.com")
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db/wg")
     monkeypatch.setenv("REDIS_URL", "redis://wg_dispatcher:pw@redis:6379/0")
+    monkeypatch.setenv("TENANT_DELIVERY_LIMIT", "3")
     monkeypatch.setattr(module, "install_worker_logging", lambda _settings: None)
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
     seen: dict[str, Any] = {}
@@ -188,6 +210,7 @@ def test_main_wires_settings_signals_and_shuts_down(monkeypatch: pytest.MonkeyPa
         for sig, handler in saved.items():
             signal.signal(sig, handler)
 
+    assert seen["dispatcher"]._tenant_limit == 3
     assert seen["dispatcher"].stop.wait(5)  # SIGTERM requests a graceful stop
 
 
@@ -230,6 +253,19 @@ def test_lease_leaves_room_for_the_slowest_publish() -> None:
 
 def test_heartbeat_max_age_covers_backoff_and_slowest_publish() -> None:
     assert HEARTBEAT_MAX_AGE >= MAX_BACKOFF + SLOWEST_PUBLISH
+
+
+def test_default_limit_leaves_a_worker_for_other_tenants(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TENANT_DELIVERY_LIMIT", raising=False)
+    root = Path(__file__).parents[4]
+    compose = (root / "docker-compose.yml").read_text()
+    limit = DispatcherSettings(app_env=AppEnv.TEST).tenant_delivery_limit
+    workers = re.search(r"WORKER_CONCURRENCY:-(\d+)", compose)
+
+    assert workers and limit < int(workers.group(1))
+    # The worker and the dispatcher must agree.
+    assert compose.count(f"TENANT_DELIVERY_LIMIT: ${{TENANT_DELIVERY_LIMIT:-{limit}}}") == 2
+    assert f"\nTENANT_DELIVERY_LIMIT={limit}\n" in (root / ".env.example").read_text()
 
 
 def test_compose_health_check_matches_dispatcher_heartbeat() -> None:

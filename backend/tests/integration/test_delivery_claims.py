@@ -53,7 +53,7 @@ Claim = Callable[..., DeliveryClaim | ClaimRefusal]
 def claim(sessions: sessionmaker[Session], event_id: uuid.UUID) -> Claim:
     def run(lease: timedelta = LEASE, target: uuid.UUID = event_id) -> DeliveryClaim | ClaimRefusal:
         with sessions() as session:
-            result = DeliveryClaimer(session).claim(target, uuid.uuid4(), lease)
+            result = DeliveryClaimer(session).claim(target, uuid.uuid4(), lease, 1)
             session.commit()
         return result
 
@@ -141,11 +141,11 @@ def test_event_locked_by_another_transaction_is_skipped_without_waiting(
     engine: Engine, sessions: sessionmaker[Session], claim: Claim, event_id: uuid.UUID
 ) -> None:
     with sessions() as holder:
-        DeliveryClaimer(holder).claim(event_id, uuid.uuid4(), LEASE)  # not committed
+        DeliveryClaimer(holder).claim(event_id, uuid.uuid4(), LEASE, 1)  # not committed
         with sessions() as session:
             # Waiting would hit this timeout and raise instead of returning.
             session.execute(text("SET LOCAL lock_timeout = '500ms'"))
-            result = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), LEASE)
+            result = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), LEASE, 1)
         assert result is ClaimRefusal.UNAVAILABLE
         holder.rollback()  # the worker died before committing: nothing was consumed
 

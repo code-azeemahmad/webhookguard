@@ -2,7 +2,8 @@
 
 Relays committed outbox records to the broker. One pass:
 
-1. claim up to ``BATCH_SIZE`` due records under a lease, and commit;
+1. claim up to ``BATCH_SIZE`` due records under a lease, and commit. Tenants take turns, and
+   one that already has its limit of deliveries in progress gets none (ADR-029);
 2. publish each event ID outside any transaction (ADR-023: a broker stall must not hold
    row locks), then mark that record published under the same claim token.
 
@@ -53,6 +54,9 @@ LEASE_USABLE_FRACTION = 0.5
 PUBLISH_ROUND_TRIPS_BOUND = 10
 SLOWEST_PUBLISH = timedelta(seconds=PUBLISH_ROUND_TRIPS_BOUND * BROKER_SOCKET_TIMEOUT_SECONDS)
 POLL_INTERVAL_SECONDS = 1.0
+# While records wait for their tenant's deliveries to finish. Adds to every such delivery, so it
+# bounds the throughput of a tenant with a backlog.
+LIMITED_POLL_INTERVAL_SECONDS = 0.05
 FIRST_BACKOFF = timedelta(seconds=1)
 MAX_BACKOFF = timedelta(seconds=60)
 BACKOFF_JITTER = 0.2  # +/- 20 %
@@ -81,6 +85,7 @@ class BatchResult:
     claimed: int
     published: int
     failed: bool
+    held_back: bool = False  # due records remain, over their tenant's limit
 
 
 class OutboxDispatcher:
@@ -89,6 +94,7 @@ class OutboxDispatcher:
         sessions: sessionmaker[Session],
         publish: Publish,
         *,
+        tenant_limit: int,
         batch_size: int = BATCH_SIZE,
         lease: timedelta = LEASE,
         stop: threading.Event | None = None,
@@ -98,6 +104,7 @@ class OutboxDispatcher:
     ) -> None:
         self._sessions = sessions
         self._publish = publish
+        self._tenant_limit = tenant_limit
         self.batch_size = batch_size
         self._lease = lease
         self.stop = stop or threading.Event()
@@ -113,7 +120,9 @@ class OutboxDispatcher:
         token = self.new_claim_token()
         started = self._monotonic()
         with self._sessions() as session:
-            claimed = OutboxClaimer(session).claim(token, self.batch_size, self._lease)
+            claimer = OutboxClaimer(session)
+            claimed = claimer.claim(token, self.batch_size, self._lease, self._tenant_limit)
+            held_back = len(claimed) < self.batch_size and claimer.has_due()
             session.commit()
         deadline = started + self._lease.total_seconds() * LEASE_USABLE_FRACTION
 
@@ -133,7 +142,7 @@ class OutboxDispatcher:
 
         if published:
             logger.info("outbox_published", extra={"count": published})
-        return BatchResult(len(claimed), published, failed=False)
+        return BatchResult(len(claimed), published, failed=False, held_back=held_back)
 
     def run(self) -> None:
         """Dispatch until ``stop`` is set. Survives database outages; other errors propagate."""
@@ -160,6 +169,8 @@ class OutboxDispatcher:
                 # meanwhile are due at once and would otherwise probe the broker every pass.
                 failed_passes += 1
                 self.wait(publish_backoff(failed_passes, self._rng).total_seconds())
+            elif result.held_back:
+                self.wait(LIMITED_POLL_INTERVAL_SECONDS)
             elif result.claimed < self.batch_size:
                 self.wait(POLL_INTERVAL_SECONDS)
 
@@ -234,6 +245,7 @@ def main() -> None:
     dispatcher = OutboxDispatcher(
         sessionmaker(engine, expire_on_commit=False),
         partial(enqueue_delivery, celery_app),
+        tenant_limit=settings.tenant_delivery_limit,
         stop=stop_on_signals(),
     )
     logger.info("outbox_dispatcher_started")

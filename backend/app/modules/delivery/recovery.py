@@ -19,7 +19,6 @@ from sqlalchemy import (
     Interval,
     Select,
     and_,
-    bindparam,
     false,
     func,
     insert,
@@ -35,19 +34,13 @@ from sqlalchemy.sql.dml import ReturningInsert
 
 from app.modules.auth.models import User
 from app.modules.endpoints.models import WebhookEndpoint
-from app.modules.events.models import EventStatus, WebhookEvent
+from app.modules.events.models import EventStatus, WebhookEvent, has_status
 from app.modules.outbox.models import OutboxRecord
 
 _NOW = func.statement_timestamp()
 # Arbitrary, but unique among this application's advisory locks (see migrations/locking.py).
 SWEEP_LOCK_ID = 7_035_001
 _MAX_DOUBLINGS = 20  # keeps the resend interval from overflowing
-
-
-def _has_status(status: EventStatus) -> Any:
-    # A constant in the SQL text, not a parameter: PostgreSQL uses a partial index only if
-    # the query visibly repeats its condition.
-    return WebhookEvent.status == bindparam(None, status.value, literal_execute=True)
 
 
 def _claimable() -> ColumnElement[bool]:
@@ -122,7 +115,7 @@ class StalledEventRequeuer:
             )
             .join(User, User.id == WebhookEvent.user_id)
             .where(
-                _has_status(status),
+                has_status(status),
                 due_at <= _NOW,
                 _claimable(),
                 ~self._on_its_way(resend_after, resend_max, OutboxRecord.published_at >= due_at),
@@ -134,7 +127,7 @@ class StalledEventRequeuer:
         events = (
             select(WebhookEvent.id.label("event_id"))
             .where(
-                _has_status(EventStatus.PENDING),
+                has_status(EventStatus.PENDING),
                 WebhookEvent.endpoint_id == WebhookEndpoint.id,
                 WebhookEvent.user_id == WebhookEndpoint.user_id,
                 ~self._on_its_way(resend_after, resend_max, true()),

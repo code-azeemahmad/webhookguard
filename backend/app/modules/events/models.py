@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
+    ColumnElement,
     DateTime,
     ForeignKeyConstraint,
     Index,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    bindparam,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -140,3 +142,9 @@ class WebhookEvent(TenantOwned, Base):
     last_error: Mapped[str | None] = mapped_column(String(LAST_ERROR_MAX_LENGTH), default=None)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+def has_status(status: EventStatus) -> ColumnElement[bool]:
+    """``status`` as a constant in the SQL text, not a parameter: PostgreSQL uses a partial
+    index only if the query visibly repeats its condition."""
+    return WebhookEvent.status == bindparam(None, status.value, literal_execute=True)
