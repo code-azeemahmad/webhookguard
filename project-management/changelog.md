@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Endpoint pages (T052)
+### Added
+- Dashboard: list, create, change, pause, resume and delete endpoints, replace the capture address, sign deliveries, and check providers' signatures.
+
 ## 2026-12-26 — Dashboard shell (T050)
 ### Added
 - The dashboard: creating an account, signing in and out, and the frame for the pages to come. `http://localhost:8080` now shows it. ADR-041.
