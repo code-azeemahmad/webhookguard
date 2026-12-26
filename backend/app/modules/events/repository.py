@@ -1,14 +1,46 @@
 """Tenant-scoped access to captured events (ADR-017)."""
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
-from sqlalchemy import inspect, select
+from sqlalchemy import Row, Select, func, inspect, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.tenancy import TenantMismatchError, TenantScopedRepository
-from app.modules.events.models import EventStatus, WebhookEvent
+from app.modules.events.cursors import EventCursor
+from app.modules.events.models import EventStatus, WebhookEvent, has_status
+from app.modules.events.payloads import BODY_PREVIEW_BYTES
 from app.modules.events.states import REPLAYABLE_STATUSES
+
+# Never whole rows: a body can be 1 MiB.
+_SUMMARY: tuple[Any, ...] = (
+    WebhookEvent.id,
+    WebhookEvent.endpoint_id,
+    WebhookEvent.status,
+    WebhookEvent.current_generation.label("generation"),
+    WebhookEvent.attempt_count,
+    WebhookEvent.next_attempt_at,
+    WebhookEvent.last_error,
+    WebhookEvent.received_at,
+    WebhookEvent.delivered_at,
+)
+_PAYLOAD: tuple[Any, ...] = (
+    WebhookEvent.query_string,
+    WebhookEvent.headers,
+    func.substring(WebhookEvent.body, 1, BODY_PREVIEW_BYTES).label("body_preview"),
+    func.octet_length(WebhookEvent.body).label("body_size"),
+)
+
+
+@dataclass(frozen=True)
+class EventFilters:
+    status: EventStatus | None = None
+    endpoint_id: uuid.UUID | None = None
+    received_from: datetime | None = None  # included
+    received_to: datetime | None = None  # not included
 
 
 @dataclass(frozen=True)
@@ -59,6 +91,46 @@ class EventRepository(TenantScopedRepository[WebhookEvent]):
             )
         )
         return result.scalar_one_or_none()
+
+    async def list_page(
+        self, filters: EventFilters, after: EventCursor | None, limit: int
+    ) -> Sequence[Row[Any]]:
+        """Newest first, after the cursor's event. Equal times are ordered by ID."""
+        statement = self.page_statement(filters, after, limit)
+        rows: Sequence[Row[Any]] = (await self._session.execute(statement)).all()
+        return rows
+
+    def page_statement(
+        self, filters: EventFilters, after: EventCursor | None, limit: int
+    ) -> Select[Any]:
+        position = (WebhookEvent.received_at, WebhookEvent.id)
+        statement = select(*_SUMMARY).where(self._owned())
+        if filters.status is not None:
+            statement = statement.where(has_status(filters.status))
+        if filters.endpoint_id is not None:
+            statement = statement.where(WebhookEvent.endpoint_id == filters.endpoint_id)
+        if filters.received_from is not None:
+            statement = statement.where(WebhookEvent.received_at >= filters.received_from)
+        if filters.received_to is not None:
+            statement = statement.where(WebhookEvent.received_at < filters.received_to)
+        if after is not None:
+            statement = statement.where(tuple_(*position) < (after.received_at, after.id))
+        return statement.order_by(*(column.desc() for column in position)).limit(limit)
+
+    async def get_detail(self, event_id: uuid.UUID, *, with_payload: bool) -> Row[Any] | None:
+        columns = (*_SUMMARY, WebhookEvent.method, WebhookEvent.content_type)
+        if with_payload:
+            columns += _PAYLOAD
+        result = await self._session.execute(
+            select(*columns).where(self._owned(), WebhookEvent.id == event_id)
+        )
+        return result.one_or_none()
+
+    async def exists(self, event_id: uuid.UUID) -> bool:
+        result = await self._session.execute(
+            select(WebhookEvent.id).where(self._owned(), WebhookEvent.id == event_id)
+        )
+        return result.first() is not None
 
     async def lock_state(self, event_id: uuid.UUID) -> DeliveryState | None:
         """Lock the event until the transaction ends, as a worker's claim does."""

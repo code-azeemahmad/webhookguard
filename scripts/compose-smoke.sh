@@ -508,6 +508,20 @@ done
   || fail "replay must keep the attempts of the first generation"
 pass "replay: a dead event was queued and attempted again; earlier attempts kept"
 
+# --- Events API (ADR-032): an API key sees the state and attempts, never payloads -----------
+event_view="$(curl -s -K - "$BASE/api/v1/events/$captured_event" \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"
+attempts_view="$(curl -s -K - "$BASE/api/v1/events/$captured_event/attempts" \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"
+python3 -c 'import json, sys
+event = json.loads(sys.argv[1])["data"]
+attempts = json.loads(sys.argv[2])["data"]
+assert event["generation"] == 2 and event["request"] is None
+assert {a["generation"] for a in attempts} == {1, 2}
+assert all(a["response"] is None for a in attempts)' "$event_view" "$attempts_view" \
+  || fail "events API must show state and attempts without payloads to an API key"
+pass "events API: state and attempts of both generations shown; no payloads for an API key"
+
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"
 http_status -X POST "$BASE/webhooks/in/$token?sig=query-secret" -d '{}' >/dev/null

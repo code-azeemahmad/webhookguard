@@ -51,6 +51,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
 | `SESSION_REQUIRED` | 403 | API key used for a session-only operation (key management) |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
+| `INVALID_CURSOR` | 422 | The `cursor` is not one this list returned |
 | `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |
 | `EVENT_IN_PROGRESS` | 409 | Replay of an event that is still being delivered or waiting for a retry |
 | `ENDPOINT_DELETED` | 409 | Replay of an event whose endpoint was deleted |
@@ -79,14 +80,36 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 ## Events and attempts
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/events` | Filtered, cursor-paginated event list |
-| GET | `/events/{id}` | Event detail with redacted request data |
+| GET | `/events` | Filtered, cursor-paginated event list (implemented, ADR-032) |
+| GET | `/events/{id}` | Event detail with redacted request data (implemented, ADR-032) |
 | POST | `/events/{id}/replay` | Deliver a finished event again (implemented, ADR-031) |
 | POST | `/events/{id}/cancel` | Cancel only work that has not entered an unsafe/in-flight state |
-| GET | `/events/{id}/attempts` | Attempt history |
-| GET | `/attempts/{attempt_id}` | Attempt detail |
+| GET | `/events/{id}/attempts` | Attempt history (implemented, ADR-032) |
 
-Only replay is implemented so far. `POST /events/{id}/replay` takes no body and accepts a session or an API key:
+Cancel is not implemented.
+
+**`GET /events`** returns the newest events first: `id`, `endpoint_id`, `status`, `generation`, `attempt_count`, `next_attempt_at`, `last_error`, `received_at`, `delivered_at`. All parameters are optional; unknown ones get `422`.
+
+| Parameter | Meaning |
+|---|---|
+| `status` | `pending`, `processing`, `retry_scheduled`, `delivered`, `dead` or `cancelled` |
+| `endpoint_id` | Only this endpoint's events, also after it was deleted |
+| `received_from`, `received_to` | ISO 8601 with a time zone; from is included, to is not |
+| `limit` | 1 to 100, 50 by default |
+| `cursor` | `pagination.next_cursor` of the previous page. Keep the filters the same |
+
+**`GET /events/{id}`** adds `method`, `content_type` and `request`:
+```json
+{"query_string": "", "headers": [["content-type", "application/json"], ["stripe-signature", "[redacted]"]],
+ "body": {"encoding": "utf-8", "content": "{}", "size": 2, "truncated": false}}
+```
+`content` is the first 64 KiB, as text (`utf-8`) or, if it is not valid UTF-8, as `base64`. `size` is the size of the whole body in bytes.
+
+**`GET /events/{id}/attempts`** returns the attempts of all generations, oldest first, with the same `limit` and `cursor`: `id`, `generation`, `attempt_number`, `status` (`started`, `succeeded`, `failed`, `lost`, `not_sent`), `http_status_code`, `duration_ms`, `error_type`, `started_at`, `completed_at`, and `response` (`headers` and `body_excerpt`, the first 4 KiB).
+
+With an API key, `request` and `response` are always `null`: only a dashboard session sees payloads. Everything in them is untrusted text; escape it when showing it.
+
+**`POST /events/{id}/replay`** takes no body and accepts a session or an API key:
 - `202` `{"success": true, "data": {"id": "…", "status": "pending", "generation": 2}}`: queued. Delivery happens later, to the endpoint's current URL; a paused endpoint holds it until it is resumed.
 - Works for `delivered` and `dead` events. Earlier attempts are kept.
 - Errors: `404 EVENT_NOT_FOUND`, `409 EVENT_IN_PROGRESS`, `409 ENDPOINT_DELETED`.
@@ -126,8 +149,12 @@ Success example:
 ```json
 {"success": true, "data": {"id": "uuid", "status": "pending"}}
 ```
+Lists with pages (events, attempts) add the cursor of the next page, `null` on the last one:
+```json
+{"success": true, "data": [], "pagination": {"next_cursor": null}}
+```
 Error example:
 ```json
 {"success": false, "error": {"code": "ENDPOINT_NOT_FOUND", "message": "The requested endpoint does not exist."}}
 ```
-Use appropriate HTTP status codes. Do not expose stack traces or internal infrastructure details. Define pagination envelope, validation error shape, idempotency behavior, and OpenAPI examples during implementation.
+Use appropriate HTTP status codes. Do not expose stack traces or internal infrastructure details. Define validation error shape, idempotency behavior, and OpenAPI examples during implementation.

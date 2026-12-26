@@ -2,6 +2,14 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Events API (FR-15)
+### Added
+- `GET /api/v1/events` with filters and cursor pages, `GET /api/v1/events/{id}` and `GET /api/v1/events/{id}/attempts`. ADR-032.
+
+### Security
+- Only dashboard sessions see captured requests and destination responses; API keys get `null`. Values of signature, token and key headers are hidden.
+- Logs now also hide fields whose names contain `hmac` (such as `X-Shopify-Hmac-Sha256`), `x-auth`, `access-key`, `apikey`, `credential`, `jwt` or `passwd`.
+
 ## 2026-12-26 — Replay (T034)
 ### Added
 - `POST /api/v1/events/{id}/replay` delivers a `delivered` or `dead` event again, with all its attempts available anew. Earlier attempts are kept, and the replay is audited. ADR-031.

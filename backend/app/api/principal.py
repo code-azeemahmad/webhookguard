@@ -143,6 +143,15 @@ async def require_session_tenant(user: SessionUser) -> TenantContext:
 SessionTenant = Annotated[TenantContext, Depends(require_session_tenant)]
 
 
+async def may_view_payloads(principal: CurrentPrincipal) -> bool:
+    """Captured requests and destination answers are shown to a session only, not to an API key,
+    which leaks more easily. This covers reading them here; ADR-032 names a way round it."""
+    return principal.credential is Credential.SESSION
+
+
+MayViewPayloads = Annotated[bool, Depends(may_view_payloads)]
+
+
 async def get_actor(principal: CurrentPrincipal) -> Actor:
     """Who to name in audit records (ADR-019)."""
     if principal.api_key is not None:
