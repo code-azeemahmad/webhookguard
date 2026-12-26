@@ -2,6 +2,21 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Limit on each customer's deliveries in progress (part of T044)
+### Added
+- `TENANT_DELIVERY_LIMIT` (default 1): how many deliveries one customer may have in progress. Set it for the dispatcher and the worker. ADR-029.
+- Two indexes on `outbox` (migration `0012`).
+
+### Changed
+- The dispatcher serves customers in turn instead of first come, first served. Events over the limit wait in PostgreSQL and go out when a delivery ends.
+- The dispatcher's database role can also read `outbox.user_id` and event, endpoint and account state; no payloads, destinations or emails.
+
+### Security
+- One customer's slow destinations can no longer occupy every worker (open since T032).
+
+### Operations
+- Keep the limit below the total number of worker processes. Migration `0012` blocks outbox writes, and so captures, while it builds the indexes.
+
 ## 2026-12-26 — Real delivery and attempt history (T032)
 ### Added
 - The worker sends captured events to their destinations. ADR-028.

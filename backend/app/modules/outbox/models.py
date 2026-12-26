@@ -40,12 +40,26 @@ class OutboxRecord(TenantOwned, Base):
             "published_at IS NULL OR claim_token IS NULL", name="published_not_claimed"
         ),
         Index("ix_outbox_event_id", "event_id"),
-        # The dispatcher claims due, unpublished records in available_at order.
+        # Whether any record is due.
         Index(
             "ix_outbox_unpublished_available_at",
             "available_at",
             "id",
             postgresql_where="published_at IS NULL",
+        ),
+        # Per tenant: its waiting records, and those sent recently (ADR-029).
+        Index(
+            "ix_outbox_waiting_by_tenant",
+            "user_id",
+            "available_at",
+            "id",
+            postgresql_where="published_at IS NULL",
+        ),
+        Index(
+            "ix_outbox_published_by_tenant",
+            "user_id",
+            "published_at",
+            postgresql_where="published_at IS NOT NULL",
         ),
     )
 

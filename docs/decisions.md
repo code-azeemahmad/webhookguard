@@ -424,7 +424,7 @@
     - give the worker its own database role the same way.
   - **T031:** an environment for the dispatcher without `SECRET_KEY`, which it never uses but `Settings` requires in deployed environments.
   - **T035:** re-enqueue events that were published but never claimed.
-  - **T044:** per-tenant fairness. Claims are global FIFO, so a burst from one tenant delays the others.
+  - **T044:** per-tenant fairness. Done: tenants take turns, with a limit each (ADR-029). This changes the claim, the indexes and the role's grants described above.
   - **T061:** metrics for pending outbox, oldest unpublished `available_at`, publish failures and lost claims.
   - **T065:** outbox retention.
 
@@ -540,7 +540,7 @@
 - **Migration `0011`:** the downgrade refuses to run once attempts exist.
 
 **Accepted limits:**
-- **Slow destinations can delay everyone.** Workers are shared (2 by default) and a request may take 30 s, so a few events to a destination that never answers hold up all other deliveries. A limit per customer is part of T044, and must exist before the service is open to untrusted users.
+- **Slow destinations can delay everyone.** Workers are shared (2 by default) and a request may take 30 s, so a few events to a destination that never answers hold up all other deliveries. Closed by the limit per customer (ADR-029).
 - If the outcome cannot be saved (a database outage of several seconds just after sending), the event is sent again once the lease expires, or becomes `dead` after its last attempt, even if the destination had accepted it.
 - A proxy that accepts connections but never answers looks like a slow destination, so it uses attempts. A proxy `5xx` other than 502 and 504 uses none, without limit; it is logged at ERROR each time.
 - Destinations given as IPv6 addresses are always `blocked`: the HTTP library sends them to the proxy malformed. Names with IPv6 addresses work.
@@ -551,6 +551,38 @@
 - Retention of attempts is part of T065.
 
 **Reason:** FR-11, FR-12, FR-14, NFR-02, ADR-005, ADR-017, ADR-020, ADR-025, ADR-026, ADR-027, and the T032 security and code reviews.
+
+### ADR-029: Limit on each customer's deliveries in progress
+**Decision (product owner asked for the limit before T033, and approved two outbox indexes, more read access for the dispatcher and a default of 1, 2026-12-26):**
+- **Rule:** a customer (tenant) may have at most `TENANT_DELIVERY_LIMIT` deliveries in progress, 1 by default. There are 2 workers by default, so one customer's slow destinations cannot occupy both. This closes the open risk in ADR-028.
+- **Where:** in the dispatcher's claim (`OutboxClaimer`, ADR-024), and checked again when a worker claims (`DeliveryClaimer`, ADR-025). Events over the limit stay unpublished in PostgreSQL and are sent as soon as a delivery ends. Customers take turns, each with its oldest record first, so the claim is no longer global FIFO (the T044 follow-up in ADR-024).
+- **In progress** means, counting each event once:
+  - `processing` with a live lease;
+  - its outbox record is claimed by a dispatcher and not yet published;
+  - its message was sent in the last minute and no attempt has used it. Events of paused endpoints and deactivated accounts do not count: workers turn them away without a trace.
+- **Lost messages:** after 1 minute (`QUEUED_FOR`) a message no longer holds the customer's place. The sweeper sends the event again after 5 minutes (`RESEND_AFTER`, ADR-027).
+- **The worker's check** is what guarantees the limit: it counts the customer's live leases under an advisory lock per customer, and refuses with `tenant_busy`. The dispatcher alone cannot guarantee it: messages may wait in the queue longer than a minute, or a customer may pause an endpoint, let its messages pile up while all workers are busy, and resume it (found in the security review). The worker and the dispatcher must have the same setting.
+- **Several dispatchers:** a transaction-level advisory lock makes claims take turns. Two that counted at the same time could exceed the limit together. The lock is released before anything is published.
+- **Polling:** while due records are held back, the dispatcher looks again after 50 ms (`LIMITED_POLL_INTERVAL_SECONDS`) instead of 1 s, because it only learns by looking that a delivery has ended.
+- **Indexes** (migration `0012`): `ix_outbox_waiting_by_tenant (user_id, available_at, id) WHERE published_at IS NULL` and `ix_outbox_published_by_tenant (user_id, published_at) WHERE published_at IS NOT NULL`.
+  - Measured with 600,000 records, 200 customers and one backlog of 100,000: a draft of the lookup took 7.7 s without them and 3 ms with them. The final claim takes about 46 ms, or 29 ms when every customer is at the limit, after a minute of about 200 deliveries a second. The cost grows with the deliveries of the last minute, far beyond what 2 workers can do.
+  - The query is written so that PostgreSQL does not choose the older indexes on `available_at` or `user_id` alone, which would read other customers' backlogs or the history. A test checks the plan on small tables; two of the wrong choices appeared only at full size, so measure again after changing the query.
+  - `ix_outbox_unpublished_available_at` stays: it answers whether any record is due.
+- **Database role:** the dispatcher can now also read `outbox.user_id`, event IDs and delivery state, endpoint `paused_at` and account `is_active`. It still cannot read payloads, headers, destinations or emails, and still writes only to `outbox`.
+
+**Limits:**
+- With the default, a customer's events are delivered one at a time, even when other workers are idle. Raise the limit together with the number of workers.
+- A lost message (a Redis restart, or a database error while a worker claims), or one that was turned away just before its endpoint was resumed, can hold a customer's place for up to 1 minute.
+- An event the worker refuses waits for the sweeper, 5 minutes or more. This happens only when messages wait in Redis for more than a minute, after a pause and resume, or when Redis took a message but its reply was lost.
+- Any database login can take the advisory locks and so stop the dispatcher or the workers. Customers cannot reach them.
+- Events of a paused endpoint that were already waiting are sent one per pass, ahead of the customer's newer events.
+- Several accounts can still occupy all workers together. That needs quotas and a limit per destination host (T044).
+
+**Rejected:**
+- refusing only in the worker: a normal burst would wait 5 minutes or more for the sweeper;
+- one queue or worker pool per customer: Redis would hold the backlog, and PostgreSQL owns scheduling (ADR-005).
+
+**Reason:** ADR-005, ADR-024, ADR-028, and fair use of shared workers before the service is open to untrusted users.
 
 ## Decisions requiring confirmation
 - Replay data model and cancellation semantics.

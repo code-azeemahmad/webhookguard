@@ -187,7 +187,15 @@ def _plain(value: SecretStr | str | None) -> str:
     return value.get_secret_value() if isinstance(value, SecretStr) else value or ""
 
 
-class DispatcherSettings(Settings):
+class DeliverySettings(Settings):
+    """Shared by the dispatcher and the worker, which must agree on the limit."""
+
+    # Deliveries in progress per tenant (ADR-029). Below the total number of worker processes,
+    # or one tenant's slow destinations can still occupy them all.
+    tenant_delivery_limit: int = Field(default=1, ge=1, le=1000)
+
+
+class DispatcherSettings(DeliverySettings):
     """The outbox dispatcher never uses SECRET_KEY, so it is not given one (ADR-026)."""
 
     required_when_deployed = ("database_url", "redis_url")
@@ -199,7 +207,7 @@ class SweeperSettings(Settings):
     required_when_deployed = ("database_url",)
 
 
-class WorkerSettings(Settings):
+class WorkerSettings(DeliverySettings):
     """The delivery worker: no SECRET_KEY, but it needs the egress proxy (ADR-026)."""
 
     required_when_deployed = ("database_url", "redis_url", "egress_proxy_url")

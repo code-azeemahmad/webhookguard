@@ -423,7 +423,7 @@ contains "$(dc exec -T worker printenv DATABASE_URL)" "postgresql://$(env_value 
   || fail "worker must connect as its own database role"
 pass "worker role: what a delivery needs; no tokens, accounts, stored responses, deletes or DDL"
 
-# The dispatcher's database role sees outbox claim columns only (ADR-024).
+# The dispatcher's database role sees outbox columns and event state only (ADR-024, ADR-029).
 dispatcher_psql() {
   # A subshell: PGPASSWORD changes only for this call and is passed by name, never on argv.
   (PGPASSWORD="$(env_value WG_DISPATCHER_DB_PASSWORD)"
@@ -432,14 +432,14 @@ dispatcher_psql() {
 }
 [ "$(dispatcher_psql 'SELECT count(*) FROM outbox WHERE published_at IS NOT NULL')" = "2" ] \
   || fail "dispatcher role must read outbox claim columns"
-for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM webhook_endpoints' \
-              'SELECT user_id FROM outbox' 'SELECT count(*) FROM users' 'DELETE FROM outbox' \
+for denied in 'SELECT body FROM webhook_events' 'SELECT destination_url FROM webhook_endpoints' \
+              'SELECT email FROM users' "UPDATE webhook_events SET status = 'dead'" 'DELETE FROM outbox' \
               'UPDATE outbox SET event_id = id' 'CREATE TABLE smoke_should_fail (i int)'; do
   if dispatcher_psql "$denied" >/dev/null 2>&1; then fail "dispatcher role must not be able to: $denied"; fi
 done
 contains "$(dc exec -T dispatcher printenv DATABASE_URL)" "postgresql://$(env_value WG_DISPATCHER_DB_USER):" \
   || fail "dispatcher must connect as its own database role"
-pass "dispatcher role: outbox claim columns only; no tenant data, no deletes, no DDL"
+pass "dispatcher role: outbox columns and event state only; no payloads, destinations, emails, deletes or DDL"
 
 # --- Sweeper (T035, ADR-027): a due retry reaches a worker again ----------------------------
 receipts() {

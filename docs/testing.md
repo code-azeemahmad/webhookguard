@@ -38,6 +38,8 @@ Scenario 4 (broker outage, then recovery) and scenario 12 (publish, then crash b
 
 Real sending (T032) is covered by `tests/integration/test_delivery.py`: real PostgreSQL, and a TLS receiver behind a small CONNECT proxy (`tests/tls_receiver.py`). It checks the exact request, each outcome, the attempt limit, proxy outages, lost workers (scenario 5) and stale workers.
 
+The limit on each tenant's deliveries in progress (ADR-029) is covered by `tests/integration/test_tenant_delivery_limit.py`: racing dispatchers, crashes, lost messages, held events, fairness, and a check that the query reads neither backlogs nor history.
+
 Scenario 10 (expired lease) is covered by `tests/integration/test_sweeper.py`: a worker crashes after its claim, Celery redelivers at once and is refused, and after the lease expires the sweeper and dispatcher bring the event back as attempt 2. It also covers lost messages, held and deleted endpoints, resend intervals, fairness between tenants, and parallel sweepers. The smoke test makes a retry due in the running stack and waits for the sweeper to bring it back to a worker.
 
 ## Load scenarios
