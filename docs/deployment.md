@@ -12,7 +12,7 @@
 - `prometheus`, `grafana`: operational monitoring.
 
 ## Local development stack (implemented, T004)
-`docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `worker` (Celery, T024), `dispatcher` (outbox, T025), `sweeper` (recovery, T035), `egress-proxy` (Smokescreen, T031), `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013, ADR-023 and ADR-024, including that a capture through Nginx reaches the worker via the dispatcher.
+`docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `worker` (Celery, T024), `dispatcher` (outbox, T025), `sweeper` (recovery, T035), `egress-proxy` (Smokescreen, T031), `frontend` (dashboard, T050), `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013, ADR-023 and ADR-024, including that a capture through Nginx reaches the worker via the dispatcher.
 
 - Passwords are interpolated into connection URLs and must be URL-safe (`secrets.token_urlsafe`).
 - Database roles are created by `infrastructure/postgres/init/01-roles.sh` only when the data volume is first initialized. Changing role passwords in `.env` later requires `ALTER ROLE` or recreating the volume (`docker compose down -v`, which deletes data).
@@ -32,6 +32,8 @@
 
 - **Upgrading to T041 (ADR-036):** run the migration (`0015`), then update every API process before anyone turns signature checks on. An older API accepts every capture unchecked, also after a rollback. The migration's downgrade refuses to run while secrets exist.
 - `verification_unavailable` at ERROR in the API's log means that it has no key for an endpoint's secret. Captures of that endpoint get `503` and are not stored. Put the missing key back (see Encryption keys).
+
+- **Dashboard (ADR-041):** `frontend`, on the internal `web` network with Nginx only. It needs no configuration or secrets. After upgrading, recreate Nginx too, so that it loads the new routes.
 
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
@@ -66,7 +68,7 @@ Use a managed secret store or secure environment injection in production. Rotate
 ## CI/CD
 GitHub Actions: install dependencies → Ruff → Mypy → unit tests → integration tests → Docker build → staging deploy → smoke tests → production deploy with approval. Use backward-compatible migrations for overlapping app versions.
 
-Implemented (T005, ADR-014): lint/types, unit + integration tests with an 80% coverage gate, dependency audit and workflow lint, image build with Compose smoke test. Not yet implemented: image publish/scan/attestation and migration compatibility checks (T063), staging/production deploy with GitHub Environments (T064), branch protection (T067).
+Implemented (T005, ADR-014): lint/types, the same plus tests and a build for the dashboard (T050), unit + integration tests with an 80% coverage gate, dependency audit and workflow lint, image build with Compose smoke test. Not yet implemented: image publish/scan/attestation and migration compatibility checks (T063), staging/production deploy with GitHub Environments (T064), branch protection (T067).
 
 ## Operations
 - Structured JSON logs with correlation IDs; redact secrets and payloads.

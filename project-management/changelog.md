@@ -2,6 +2,16 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Dashboard shell (T050)
+### Added
+- The dashboard: creating an account, signing in and out, and the frame for the pages to come. `http://localhost:8080` now shows it. ADR-041.
+
+### Security
+- The dashboard's server holds no secrets, cannot reach the API and never sees cookies. Pages have a strict content security policy.
+
+### Operations
+- New service `frontend` and network `web`. Recreate Nginx when upgrading. CI has a job for the dashboard, which the smoke test waits for.
+
 ## 2026-12-26 — Recording logins (T046)
 ### Security
 - Logins and logouts are in the audit log. Failed logins are in the server log, without the email address typed. ADR-040.

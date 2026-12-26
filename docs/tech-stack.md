@@ -14,7 +14,7 @@
 | HTTP client | HTTPX | Outbound webhook requests |
 | Backend tests | Pytest | Unit/integration/security tests |
 | Quality | Ruff, Mypy | Lint/format and type checking |
-| Frontend | Next.js, React, TypeScript | Dashboard |
+| Frontend | Next.js, React, TypeScript, npm | Dashboard (ADR-041) |
 | Styling/components | Tailwind CSS, shadcn/ui | Design system |
 | Data fetching | TanStack Query | Server state |
 | Forms | React Hook Form + Zod | Form state and validation |
@@ -30,4 +30,4 @@
 - Pin dependencies with a lockfile and update deliberately.
 - Avoid adding libraries when the selected stack already covers the need.
 - Select production-grade password hashing, cryptographic primitives, and SSRF-safe transport implementations after security review.
-- Exact versions, hosting provider, secrets manager, email provider, and frontend package manager are not specified yet.
+- Hosting provider, secrets manager and email provider are not specified yet.

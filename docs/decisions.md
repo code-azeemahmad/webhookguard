@@ -842,6 +842,24 @@
 
 **Reason:** FR-23, ADR-015, ADR-019.
 
+### ADR-041: The dashboard
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):**
+- **Next.js serves pages only.** Its server holds no secrets, reads no session and calls nothing. The browser calls the API on the same origin, so the session cookie, `Origin` check and tenant rules of ADR-015 stay the only access control. Nginx removes `Cookie` and `Authorization` before a request reaches the dashboard, and the container is on a network of its own. It reaches neither the database nor the internet, and the API only as any visitor does, through Nginx.
+- **Routing:** `/api/`, `/webhooks/`, `/health` and, outside production, `/docs` and `/openapi.json` go to the API. Everything else goes to the dashboard.
+- **Signed-out visitors** are sent to `/login` by the page itself, after `GET /auth/me` answers `401`. That is convenience, not protection: the pages contain no customer data. After signing in, only addresses of the dashboard's own pages are followed. When the account changes, in another tab too, everything the browser held of the earlier one is dropped.
+- **Content security policy** with a new nonce per request and no `unsafe-inline` or `unsafe-eval`. Pages are therefore rendered per request and cannot be cached.
+- **npm** with a lockfile. Install scripts do not run (`frontend/.npmrc`).
+- **Pages are only read:** Nginx refuses other methods, so a form sent before its script has loaded never delivers a password to the dashboard. Mistyped capture addresses are refused by Nginx as well, and their tokens are not logged.
+- **Captures do not depend on the dashboard:** Nginx looks it up while running, and starts without it.
+- **Components** follow shadcn/ui's approach (own source, Tailwind) but are written by hand. A component library is added when a part needs one.
+- **Look:** neutral placeholders and system fonts, no brand (docs/design.md). Colour is reserved for delivery states, which always have text too.
+
+**Rejected:** reading the session in Next.js (a second place that handles credentials, and a new path to the API); a static export (no nonce per request, so a weaker policy); tokens in browser storage (ADR-015).
+
+**Limits:** outside production, `/docs` loads its scripts from a public CDN, on the same origin as the dashboard. Before staging holds real accounts, serve them ourselves or turn the page off (T064).
+
+**Reason:** FR-01, ADR-013, ADR-015, docs/design.md, docs/security.md.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption and retention defaults.

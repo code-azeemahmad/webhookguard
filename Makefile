@@ -1,5 +1,5 @@
 # Local equivalents of the CI jobs (.github/workflows/ci.yml).
-.PHONY: help sync lint format typecheck test test-unit smoke check
+.PHONY: help sync lint format typecheck test test-unit frontend smoke check
 
 BACKEND := backend
 UV := cd $(BACKEND) && uv run --locked
@@ -27,7 +27,10 @@ test-unit: ## Tests that need no Docker
 test: ## All tests with coverage (Docker or TEST_DATABASE_URL/TEST_REDIS_URL)
 	$(UV) pytest -q --cov --cov-report=term-missing
 
+frontend: ## Dashboard: lint, types, tests, build
+	cd frontend && npm ci --ignore-scripts && npm run lint && npm run typecheck && npm test && npm run build
+
 smoke: ## Build image, start isolated Compose stack, run security checks
 	scripts/compose-smoke.sh
 
-check: lint typecheck test ## Everything CI runs before the smoke job
+check: lint typecheck test frontend ## Everything CI runs before the smoke job

@@ -125,9 +125,31 @@ jobs:
         working-directory: .
         run: uvx "zizmor==${ZIZMOR_VERSION}" --offline .github/workflows
 
+  frontend:
+    name: Dashboard (lint, types, tests, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0 # as in frontend/Dockerfile
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm audit --audit-level=high
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
   smoke:
     name: Docker image + Compose smoke test
-    needs: [lint, test, security]
+    needs: [lint, test, security, frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

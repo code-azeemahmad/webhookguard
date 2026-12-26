@@ -27,7 +27,11 @@ uv run pytest -m "not integration"     # no Docker required
 # Full stack: PostgreSQL, Redis, migrations, API, Nginx on http://localhost:8080
 cp .env.example .env                   # then replace every change-me value
 docker compose up --build --wait
-curl http://localhost:8080/health
+curl http://localhost:8080/health       # dashboard: http://localhost:8080
+
+# Dashboard with live reload on http://localhost:3000. Needs Node 24 and the stack above, started
+# with PUBLIC_BASE_URL=http://localhost:3000 in .env: the API refuses other origins.
+cd frontend && npm ci --ignore-scripts && npm run dev
 
 # End-to-end smoke test (isolated project, random secrets, torn down afterwards)
 scripts/compose-smoke.sh
@@ -35,6 +39,6 @@ scripts/compose-smoke.sh
 
 ## Repository status
 
-The backend captures webhooks durably and queues them, with accounts, API keys and endpoint management. It delivers them with retries, and finished events can be replayed. Events and their delivery attempts can be listed through the API. The dashboard is not built yet. See `project-management/progress.md` for the current state.
+The backend captures webhooks durably and queues them, with accounts, API keys and endpoint management. It delivers them with retries, and finished events can be replayed. Events and their delivery attempts can be listed through the API. The dashboard has sign-up, sign-in and its shell; its pages are being built. See `project-management/progress.md` for the current state.
 
 See `docs/assumptions-and-open-questions.md` for unresolved choices.
