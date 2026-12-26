@@ -11,12 +11,13 @@ from app.modules.events.models import EventStatus
 _S = EventStatus
 
 ALLOWED_TRANSITIONS: Mapping[EventStatus, frozenset[EventStatus]] = {
-    _S.PENDING: frozenset({_S.PROCESSING, _S.DEAD, _S.CANCELLED}),
+    # To retry_scheduled without an attempt: the destination host is busy (ADR-033).
+    _S.PENDING: frozenset({_S.PROCESSING, _S.RETRY_SCHEDULED, _S.DEAD, _S.CANCELLED}),
     # To itself: an expired lease is re-claimed. To pending: released before work started.
     _S.PROCESSING: frozenset(
         {_S.PROCESSING, _S.PENDING, _S.DELIVERED, _S.RETRY_SCHEDULED, _S.DEAD, _S.CANCELLED}
     ),
-    _S.RETRY_SCHEDULED: frozenset({_S.PROCESSING, _S.DEAD, _S.CANCELLED}),
+    _S.RETRY_SCHEDULED: frozenset({_S.PROCESSING, _S.RETRY_SCHEDULED, _S.DEAD, _S.CANCELLED}),
     _S.DELIVERED: frozenset(),
     _S.DEAD: frozenset(),
     _S.CANCELLED: frozenset(),

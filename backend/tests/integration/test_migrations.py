@@ -407,7 +407,7 @@ def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
             claimer = DeliveryClaimer(session)
 
             def claim(lease: int = 60) -> DeliveryClaim | ClaimRefusal:
-                return claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=lease), 1)
+                return claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=lease), 1, 1)
 
             claimed = claim()
             assert isinstance(claimed, DeliveryClaim)

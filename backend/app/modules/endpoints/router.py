@@ -11,7 +11,9 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from app.api.principal import CurrentActor, CurrentTenant
+from app.api.rate_limits import limited
 from app.common.envelope import success
+from app.common.rate_limits import CHANGES
 from app.modules.auth.dependencies import no_store
 from app.modules.endpoints.dependencies import EndpointServiceDep
 from app.modules.endpoints.models import WebhookEndpoint
@@ -24,6 +26,7 @@ from app.modules.endpoints.schemas import (
 from app.modules.endpoints.service import EndpointUpdate, IssuedEndpoint
 
 router = APIRouter(prefix="/endpoints", tags=["endpoints"], dependencies=[Depends(no_store)])
+CHANGE_LIMIT = [Depends(limited(CHANGES))]
 
 
 def _out(endpoint: WebhookEndpoint) -> dict[str, Any]:
@@ -41,7 +44,7 @@ def _issued_out(issued: IssuedEndpoint) -> dict[str, Any]:
 
 
 # Principal parameters come first: credentials are checked before the service is built.
-@router.post("", status_code=HTTPStatus.CREATED)
+@router.post("", status_code=HTTPStatus.CREATED, dependencies=CHANGE_LIMIT)
 async def create_endpoint(
     body: CreateEndpointRequest,
     tenant: CurrentTenant,
@@ -72,7 +75,7 @@ async def get_endpoint(
     return success(_out(await service.get(tenant, endpoint_id)))
 
 
-@router.patch("/{endpoint_id}")
+@router.patch("/{endpoint_id}", dependencies=CHANGE_LIMIT)
 async def update_endpoint(
     endpoint_id: uuid.UUID,
     body: UpdateEndpointRequest,
@@ -85,7 +88,7 @@ async def update_endpoint(
     return success(_out(await service.update(tenant, actor, endpoint_id, update)))
 
 
-@router.delete("/{endpoint_id}")
+@router.delete("/{endpoint_id}", dependencies=CHANGE_LIMIT)
 async def delete_endpoint(
     endpoint_id: uuid.UUID,
     tenant: CurrentTenant,
@@ -96,7 +99,7 @@ async def delete_endpoint(
     return success(None)
 
 
-@router.post("/{endpoint_id}/pause")
+@router.post("/{endpoint_id}/pause", dependencies=CHANGE_LIMIT)
 async def pause_endpoint(
     endpoint_id: uuid.UUID,
     tenant: CurrentTenant,
@@ -106,7 +109,7 @@ async def pause_endpoint(
     return success(_out(await service.pause(tenant, actor, endpoint_id)))
 
 
-@router.post("/{endpoint_id}/resume")
+@router.post("/{endpoint_id}/resume", dependencies=CHANGE_LIMIT)
 async def resume_endpoint(
     endpoint_id: uuid.UUID,
     tenant: CurrentTenant,
@@ -116,7 +119,7 @@ async def resume_endpoint(
     return success(_out(await service.resume(tenant, actor, endpoint_id)))
 
 
-@router.post("/{endpoint_id}/rotate-token")
+@router.post("/{endpoint_id}/rotate-token", dependencies=CHANGE_LIMIT)
 async def rotate_capture_token(
     endpoint_id: uuid.UUID,
     tenant: CurrentTenant,

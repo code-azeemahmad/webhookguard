@@ -26,7 +26,39 @@ server {
         deny all;
     }
 
+    # The API's router ignores a newline at the end of a path, so "/login%0A" would reach the
+    # login without matching its location, and its limit, here.
+    if ($uri ~ "[\x01-\x1f\x7f]") {
+        return 400;
+    }
+
+    # Our own refusals in the API's format. The API's 429s pass through unchanged.
+    error_page 429 @rate_limited;
+    location @rate_limited {
+        default_type application/json;
+        add_header Retry-After $wg_retry_after always;
+        add_header Cache-Control no-store always;
+        return 429 '{"success":false,"error":{"code":"RATE_LIMITED","message":"Too many requests; retry later."}}';
+    }
+
+    # Password hashing is expensive and needs no account.
+    location = /api/v1/auth/login {
+        limit_req zone=wg_login burst=10 nodelay;
+        proxy_pass http://wg_api;
+        include /etc/nginx/wg_proxy_headers.conf;
+    }
+    location = /api/v1/auth/register {
+        limit_req zone=wg_register burst=5 nodelay;
+        proxy_pass http://wg_api;
+        include /etc/nginx/wg_proxy_headers.conf;
+    }
+
     location ^~ /webhooks/in/ {
+        # Generous: GitHub does not send a refused event again.
+        limit_req  zone=wg_capture_url burst=200 nodelay;
+        limit_req  zone=wg_capture_ip burst=500 nodelay;
+        limit_conn wg_capture_url_conn 20;
+        limit_conn wg_capture_ip_conn 50;
         # 413s, upstream failures, etc. would otherwise log the token-bearing request line.
         error_log /dev/stderr crit;
         proxy_pass http://wg_api;
@@ -34,6 +66,7 @@ server {
     }
 
     location / {
+        limit_req zone=wg_general burst=100 nodelay;
         proxy_pass http://wg_api;
         include /etc/nginx/wg_proxy_headers.conf;
     }

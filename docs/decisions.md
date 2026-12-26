@@ -201,7 +201,7 @@
 ### ADR-019: Audit records
 **Decision (product owner confirmed the first three bullets, 2026-12-09):**
 - **Lifetime:** `audit_logs` is an ordinary tenant-owned table: rows cascade when their user is deleted. Revisit with account deletion and retention periods (NFR-10).
-- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins come with rate limiting (T044). Replay: `event.replayed` (ADR-031).
+- **Scope (T014):** endpoint `created`, `updated`, `deleted`, `paused`, `resumed`, `token_rotated`; API key `created`, `revoked`. Login, logout and failed logins: T046. Replay: `event.replayed` (ADR-031).
 - **Content:**
   - actor: `session` or `api_key`, with the key's ID and display prefix (never the key);
   - action, resource type and resource ID;
@@ -330,7 +330,7 @@
 - **Logging:** a `setup_logging` receiver installs the app's JSON formatter (`worker_hijack_root_logger=False`, `worker_redirect_stdouts=False`, `--quiet` for the banner). Celery logs task `argsrepr`/`kwargsrepr` (which a broker writer controls), return values, exception text and, on decode errors, whole message bodies, both as format arguments and in an `extra={"data": ...}` dict. `CeleryLogSanitizer` (a handler filter for `celery.*`/`kombu.*`) drops `data`, keeps only `id`, `name`, `runtime`, `hostname`, `description` and `internal` from task contexts, and withholds the arguments of `WARNING`+ templates. Tested with a forged `argsrepr` through a real worker.
 - **Redis ACL users** (`infrastructure/redis/acl.rules`, the single source used by Compose and by the integration tests via `ACL SETUSER`):
   - `default` is `off`.
-  - `wg_api`: `+ping` only (readiness). T044 widens it for rate-limit keys.
+  - `wg_api`: `+ping` (readiness), and counting under `wg:ratelimit:*` since ADR-033.
   - `wg_worker`: `~wg:celery:* +@all -@dangerous -@scripting +evalsha +script|load -scan -randomkey -dbsize -select -pubsub`. No channels. Key patterns do not limit enumeration commands, so those are denied explicitly. Kombu needs none of them with db 0 (tested).
   - The entrypoint (`infrastructure/redis/entrypoint.sh`) renders `user <name> reset on #<sha256> <rules>` into tmpfs (mode 0600):
     - passwords come from `WG_REDIS_<NAME>_PASSWORD`, are stored only as hashes, and never appear on argv;
@@ -575,7 +575,7 @@
 - An event the worker refuses waits for the sweeper, 5 minutes or more. This happens only when messages wait in Redis for more than a minute, after a pause and resume, or when Redis took a message but its reply was lost.
 - Any database login can take the advisory locks and so stop the dispatcher or the workers. Customers cannot reach them.
 - Events of a paused endpoint that were already waiting are sent one per pass, ahead of the customer's newer events.
-- Several accounts can still occupy all workers together. That needs quotas and a limit per destination host (T044).
+- Several accounts can still occupy all workers together. The limit per destination host (ADR-033) stops this only when they share a host.
 
 **Rejected:**
 - refusing only in the worker: a normal burst would wait 5 minutes or more for the sweeper;
@@ -613,8 +613,8 @@
 - **No schema change** and no new database rights.
 
 **Limits:**
-- Replays are not rate limited (T044). One customer can send the same event again and again without sending us its body, but only one delivery at a time (ADR-029). Every replay adds an audit record and at least one attempt. T044 must cover this before untrusted users get access.
-- Someone with a stolen API key who knows an event's ID can change the endpoint's destination and replay the event to receive its payload. Both steps are audited. API keys can list event IDs since ADR-032, which leaves the question open.
+- Replays are rate limited since ADR-033. Before that, one customer could send the same event again and again without sending us its body, but only one delivery at a time (ADR-029). Every replay adds an audit record and at least one attempt.
+- Someone with a stolen API key who knows an event's ID can change the endpoint's destination and replay the event to receive its payload. Closed by ADR-033: changing a destination needs a session.
 - Cancelling an event (`POST /events/{id}/cancel`) is still undefined.
 
 **Rejected:**
@@ -636,7 +636,7 @@
 - **Index** (migration `0013`, approved by the product owner on 2026-12-26): `ix_webhook_events_user_id_status_received_at (user_id, status, received_at)`. Without it, listing a status that few events have (`dead`, `cancelled`) read the whole table: about 70 ms with 200,000 events, growing with the table. With it, every list took 0.3 ms or less. It takes about 6 MB per 100,000 events. The dispatcher's claim now uses it too and is no slower (median 134 ms with it, 173 ms without, 600,000 records).
 
 **Limits:**
-- **An API key can still reach payloads in two steps:** list the event IDs, then point the endpoint at another server and replay (ADR-031). Both steps are audited. Whether changing a destination or replaying should need a session is open.
+- An API key could still reach payloads in two steps: list the event IDs, then point the endpoint at another server and replay (ADR-031). Closed by ADR-033: changing a destination needs a session.
 - Hiding headers by name can never be complete: a customer's own `x-partner-id: <secret>` is shown.
 - Values in the query string and the body are not redacted, even if they are secrets (T043).
 
@@ -644,9 +644,61 @@
 
 **Reason:** FR-15, FR-21, ADR-016, ADR-017, ADR-020.
 
+### ADR-033: Rate limits, limit per destination host, and changing destinations
+**Decision (product owner approved the design and its values, and later the host limit of 2 instead of 1, 2026-12-26):**
+- **Limits at the edge** (Nginx), per client address or capture URL:
+
+  | Route | Limit |
+  |---|---|
+  | `POST /auth/login` | 10 a minute per address, burst 10 |
+  | `POST /auth/register` | 1 a minute per address, burst 5 |
+  | Captures, per URL | 20 a second, burst 200, 20 connections |
+  | Captures, per address | 100 a second, burst 500, 50 connections |
+  | Everything else | 50 a second per address, burst 100 |
+
+  - Nginx keeps these counters in a fixed amount of memory. In Redis, made-up addresses and tokens could fill the 64 MB that the delivery queue shares.
+  - Capture limits are generous because GitHub does not send a refused event again; Stripe and Shopify do.
+- **Limits per customer** (`app/common/rate_limits.py`, Redis), for sessions and API keys together:
+
+  | Requests | Limit |
+  |---|---|
+  | Replays | 60 a minute and 2,000 a day |
+  | Event list, details and attempts | 300 a minute |
+  | Changes to endpoints and API keys | 30 a minute and 300 a day |
+
+  - Fixed windows: a burst across the end of one can reach twice the limit. Days end at 00:00 UTC. A request refused for the minute does not count for the day. A Redis restart resets the counters.
+  - Revoking an API key has no limit. Otherwise a stolen key could use up the changes and so keep its owner from revoking it (found in the reviews).
+  - **If Redis fails or takes longer than 250 ms, requests are allowed** and `rate_limit_unavailable` is logged at ERROR. Nothing is counted for the next 5 s, so that waiting requests do not use up the database connections that captures need. Our outage must not lock customers out, and the delivery limits do not need Redis. Captures never use it.
+  - The API's Redis user may only count (`INCRBY`, `EXPIRE` in a transaction) under `wg:ratelimit:*`.
+- **Paths with control characters** get `400` from Nginx. FastAPI's router ignores a newline at the end of a path, so `/auth/login%0A` would have avoided the login limit.
+- **When a limit is reached:** `429 RATE_LIMITED` with `Retry-After`, in the usual format, also from Nginx. Nothing is stored or changed.
+- **Destination hosts:** at most `DESTINATION_HOST_LIMIT` (default 2) deliveries in progress per host name, over all customers and ports. This protects destinations from many accounts at once.
+  - The worker checks it when it claims, under an advisory lock per host, taken after the customer's (ADR-029).
+  - If the host is busy, the event becomes `retry_scheduled`, due in 5 to 15 s, and the sweeper queues it again. No attempt is used, and the customer's other events go on. The state machine therefore allows `pending` and `retry_scheduled` to `retry_scheduled`.
+- **Changing a destination needs a session:** a `PATCH` with an API key that would really change `destination_url` gets `403 SESSION_REQUIRED`, and nothing in it is saved. Repeating the current URL is allowed, so clients may send the whole object. API keys may still replay and create endpoints; a new endpoint has no old events. This closes the way to payloads named in ADR-031 and ADR-032.
+- **No schema change** and no new dependency.
+
+**Limits:**
+- Accounts with slow destinations on different hosts can still occupy all workers together. More workers help; a limit per host cannot.
+- There is no quota for events or storage per day (T047).
+- **Customers whose destinations share a host are not served in turn** (found in both reviews). When a delivery ends, the same customer's next event starts within a second, while other customers' events come back only after 5 to 20 s. With a limit of 1, one customer with a backlog for a slow path on a shared host could therefore hold up the others there for as long as the backlog lasts. So the default is 2, above `TENANT_DELIVERY_LIMIT`: one customer alone cannot fill a host, but two accounts together can. With the default 2 workers the limit has no effect; it matters once there are more. Serving customers in turn needs a design of its own (T048).
+- While a host is busy, a long backlog for it costs a short transaction and an `outbox` row per event, again and again (at most 40 a second, the sweeper's rate) until T065 purges them.
+- A stolen API key can still use up the changes of the day, so that its owner cannot pause or delete endpoints until the key is revoked and the day ends.
+- A destination changed during a delivery counts under its new host for the rest of it. One changed in the instant of the claim is used at once, without a check of the new host.
+- Host names are compared, not addresses: several names for one server count apart.
+- Guessing passwords from many addresses is only slowed down.
+- Behind a load balancer Nginx must learn the real client address (`real_ip`, T064); until then all visitors would share one limit.
+- Counters are per Nginx instance.
+
+**Rejected:**
+- holding events for busy hosts back in the dispatcher: it needs a host column, more rights and a new claim query, too much for the present size;
+- `uvicorn --limit-concurrency`: it would refuse health checks too;
+- audit records for logins in this task: a failed login for an unknown email has no customer to belong to (T046).
+
+**Reason:** FR-06, FR-21, ADR-016, ADR-023, ADR-029, ADR-031, ADR-032, docs/security.md.
+
 ## Decisions requiring confirmation
-- Whether API keys may change destinations and replay events, now that they can list events (ADR-031, ADR-032).
 - Cancellation semantics.
 - Payload encryption and retention defaults.
-- Numeric SLOs, quotas, rate limits, and pricing.
+- Numeric SLOs, daily event and storage quotas, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.

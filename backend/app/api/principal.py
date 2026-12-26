@@ -19,7 +19,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 
 from app.api.dependencies import AppSettings
-from app.common.errors import AppError
+from app.common.errors import AppError, session_required
 from app.db.tenancy import TenantContext
 from app.modules.api_keys.dependencies import ApiKeyServiceDep
 from app.modules.api_keys.keys import parse_bearer
@@ -62,12 +62,6 @@ def ambiguous_credentials() -> AppError:
         "AMBIGUOUS_CREDENTIALS",
         "Send exactly one credential: a session cookie or one Authorization header.",
         HTTPStatus.BAD_REQUEST,
-    )
-
-
-def session_required() -> AppError:
-    return AppError(
-        "SESSION_REQUIRED", "This operation requires a dashboard session.", HTTPStatus.FORBIDDEN
     )
 
 

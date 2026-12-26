@@ -19,6 +19,7 @@ from tests.integration.seeding import seed_captures
 
 pytestmark = pytest.mark.integration
 
+NO_HOST_LIMIT = 1000
 LEASE = timedelta(seconds=60)
 EXPIRED = timedelta(seconds=-1)  # a lease that has already run out: no sleeping
 RACERS = 8
@@ -53,7 +54,7 @@ Claim = Callable[..., DeliveryClaim | ClaimRefusal]
 def claim(sessions: sessionmaker[Session], event_id: uuid.UUID) -> Claim:
     def run(lease: timedelta = LEASE, target: uuid.UUID = event_id) -> DeliveryClaim | ClaimRefusal:
         with sessions() as session:
-            result = DeliveryClaimer(session).claim(target, uuid.uuid4(), lease, 1)
+            result = DeliveryClaimer(session).claim(target, uuid.uuid4(), lease, 1, NO_HOST_LIMIT)
             session.commit()
         return result
 
@@ -141,11 +142,13 @@ def test_event_locked_by_another_transaction_is_skipped_without_waiting(
     engine: Engine, sessions: sessionmaker[Session], claim: Claim, event_id: uuid.UUID
 ) -> None:
     with sessions() as holder:
-        DeliveryClaimer(holder).claim(event_id, uuid.uuid4(), LEASE, 1)  # not committed
+        DeliveryClaimer(holder).claim(
+            event_id, uuid.uuid4(), LEASE, 1, NO_HOST_LIMIT
+        )  # not committed
         with sessions() as session:
             # Waiting would hit this timeout and raise instead of returning.
             session.execute(text("SET LOCAL lock_timeout = '500ms'"))
-            result = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), LEASE, 1)
+            result = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), LEASE, 1, NO_HOST_LIMIT)
         assert result is ClaimRefusal.UNAVAILABLE
         holder.rollback()  # the worker died before committing: nothing was consumed
 

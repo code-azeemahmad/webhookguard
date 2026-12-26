@@ -98,7 +98,7 @@ def receiver(certificate: tuple[Path, Path]) -> Iterator[TlsReceiver]:
 def _processor(sessions: sessionmaker[Session], proxy_url: str, ca_file: Path) -> DeliveryProcessor:
     context = ssl.create_default_context(cafile=str(ca_file))
     transport = OutboundTransport(proxy_url, ssl_context=context)
-    return DeliveryProcessor(sessions, transport, tenant_limit=NO_LIMIT)
+    return DeliveryProcessor(sessions, transport, tenant_limit=NO_LIMIT, host_limit=NO_LIMIT)
 
 
 @pytest.fixture
@@ -436,7 +436,9 @@ def test_every_event_is_delivered_despite_random_failures(
 
     destination = _FlakyDestination(rng)
     limit = 3
-    process = DeliveryProcessor(sessions, cast(OutboundTransport, destination), tenant_limit=limit)
+    process = DeliveryProcessor(
+        sessions, cast(OutboundTransport, destination), tenant_limit=limit, host_limit=NO_LIMIT
+    )
     dispatcher = OutboxDispatcher(
         sessions,
         publish,

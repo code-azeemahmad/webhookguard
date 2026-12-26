@@ -16,11 +16,11 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
 
 ### Endpoint contract (implemented, T014, ADR-018)
-- Accepts a dashboard session or an API key (no `SESSION_REQUIRED`: only key management is session-only). All `/endpoints` responses send `Cache-Control: no-store`.
+- Accepts a dashboard session or an API key, except that only a session may change a destination. All `/endpoints` responses send `Cache-Control: no-store`.
 - Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at"}`. It never contains the capture token or its hash.
 - `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30, "dedupe_strategy"?: "none"|"stripe"|"github"|"shopify"|"header", "dedupe_header"?: "<header name>"}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The destination must be `https` on port 443 or 8443 (otherwise `422`; ADR-026). It is stored normalised (lowercase scheme and host, no final dot).
 - `GET /endpoints` → `200` list, newest first. `GET /endpoints/{id}` → `200` endpoint object.
-- `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`, `dedupe_strategy` (+ `dedupe_header`, only together with `dedupe_strategy`; switching away from `header` clears it); empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused.
+- `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`, `dedupe_strategy` (+ `dedupe_header`, only together with `dedupe_strategy`; switching away from `header` clears it); empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused. With an API key, a request that would change `destination_url` gets `403 SESSION_REQUIRED` and changes nothing; repeating the current URL is allowed (ADR-033).
 - `POST /endpoints/{id}/pause`, `/resume` → `200` endpoint object; idempotent.
 - `POST /endpoints/{id}/rotate-token` → `200` endpoint object plus a new `capture_token` and `capture_url`; the old token stops working immediately. Not idempotent: each call issues a new token.
 - `DELETE /endpoints/{id}` → `200` `data: null`. Soft delete: the capture token stops working, the endpoint disappears from all reads, and its history is kept. A second delete returns `404`.
@@ -49,7 +49,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
 | `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
-| `SESSION_REQUIRED` | 403 | API key used for a session-only operation (key management) |
+| `SESSION_REQUIRED` | 403 | API key used for key management or to change an endpoint's destination |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
 | `INVALID_CURSOR` | 422 | The `cursor` is not one this list returned |
 | `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |
@@ -63,7 +63,23 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
 | `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
 | `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
+| `RATE_LIMITED` | 429 | Too many requests; wait for `Retry-After` seconds (see Rate limits) |
 | `SERVICE_BUSY` | 503 | Password-hashing capacity exhausted; retry shortly |
+
+## Rate limits
+Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` with `Retry-After` in seconds, and nothing is changed.
+
+| Requests | Limit |
+|---|---|
+| Replays | 60 a minute and 2,000 a day per account |
+| `GET /events`, `/events/{id}`, `/events/{id}/attempts` | 300 a minute per account |
+| Creating, changing, pausing, resuming, rotating and deleting endpoints; creating API keys (revoking them is not limited) | 30 a minute and 300 a day per account |
+| Login | 10 a minute per client address, with short bursts of 10 |
+| Registration | 1 a minute per client address, with short bursts of 5 |
+| Captures | 20 a second per URL, bursts of 200; 100 a second per client address, bursts of 500 |
+| Everything else | 50 a second per client address, bursts of 100 |
+
+Sessions and API keys of one account count together.
 
 ## Endpoints
 | Method | Path | Purpose |
@@ -92,7 +108,7 @@ Cancel is not implemented.
 
 | Parameter | Meaning |
 |---|---|
-| `status` | `pending`, `processing`, `retry_scheduled`, `delivered`, `dead` or `cancelled` |
+| `status` | `pending`, `processing`, `retry_scheduled` (also while the destination host is busy with another delivery; no attempt is used), `delivered`, `dead` or `cancelled` |
 | `endpoint_id` | Only this endpoint's events, also after it was deleted |
 | `received_from`, `received_to` | ISO 8601 with a time zone; from is included, to is not |
 | `limit` | 1 to 100, 50 by default |
@@ -132,7 +148,7 @@ Use database aggregation and bounded date ranges.
 - `413 PAYLOAD_TOO_LARGE` (body > `MAX_REQUEST_SIZE`), `431 HEADERS_TOO_LARGE` (> `MAX_REQUEST_HEADER_COUNT` headers or > `MAX_REQUEST_HEADER_BYTES` in total), `414 QUERY_STRING_TOO_LONG` (> 8 KiB), `400` for a malformed query string, header or body length.
 - Stored: method, raw query string, filtered headers, content type, exact body bytes, receipt time. Credentials, hop-by-hop and proxy headers, and the path are not stored.
 - Behind Nginx, bodies over `MAX_REQUEST_SIZE` and over-long header lines are rejected at the edge with Nginx's own (non-JSON) responses.
-- Rate limits: T044.
+- `429 RATE_LIMITED` with `Retry-After`: too many requests (see Rate limits). The event is **not** stored. Some providers, such as GitHub, do not send it again.
 
 ## Delivery requests (what destinations receive)
 Implemented in T032 (ADR-028).

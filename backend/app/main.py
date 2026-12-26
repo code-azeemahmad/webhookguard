@@ -9,6 +9,7 @@ from app.api import health
 from app.api.v1.router import router as api_v1_router
 from app.common.config import Settings, get_settings
 from app.common.errors import register_exception_handlers
+from app.common.rate_limits import RateLimiter
 from app.common.redis_client import create_redis_client
 from app.db.engine import create_async_db_engine, create_async_session_factory
 from app.modules.ingestion.router import router as ingestion_router
@@ -26,6 +27,7 @@ def _build_lifespan(settings: Settings) -> Lifespan:
         app.state.db_session_factory = create_async_session_factory(engine) if engine else None
         redis = create_redis_client(settings) if settings.redis_url else None
         app.state.redis = redis
+        app.state.rate_limiter = RateLimiter(redis)
         try:
             yield
         finally:
@@ -56,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db_engine = None
     app.state.db_session_factory = None
     app.state.redis = None
+    app.state.rate_limiter = RateLimiter(None)
 
     register_exception_handlers(app)
     app.include_router(health.router)

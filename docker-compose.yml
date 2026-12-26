@@ -171,6 +171,7 @@ services:
       REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
       EGRESS_PROXY_URL: http://egress-proxy:4750
       TENANT_DELIVERY_LIMIT: ${TENANT_DELIVERY_LIMIT:-1}
+      DESTINATION_HOST_LIMIT: ${DESTINATION_HOST_LIMIT:-2}
     healthcheck:
       test: ["CMD", "python", "-m", "app.workers.heartbeat", "--max-age", "30"]
       interval: 10s

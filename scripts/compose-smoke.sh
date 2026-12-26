@@ -319,7 +319,8 @@ rcli() {
 }
 [ "$(rcli wg_api "$REDIS_API_PASSWORD" ping)" = "PONG" ] || fail "wg_api must be able to PING"
 set -f  # the commands below are word-split on purpose; "KEYS *" must not glob host files
-for cmd in "GET wg:celery:deliveries" "LPUSH wg:celery:deliveries x" "KEYS *" "INFO"; do
+for cmd in "GET wg:celery:deliveries" "LPUSH wg:celery:deliveries x" "INCRBY wg:celery:x 1" \
+           "GET wg:ratelimit:x" "DEL wg:ratelimit:x" "KEYS *" "INFO"; do
   # shellcheck disable=SC2086  # word splitting intended
   contains "$(rcli wg_api "$REDIS_API_PASSWORD" $cmd)" "NOPERM" || fail "wg_api allowed: $cmd"
 done
@@ -521,6 +522,44 @@ assert {a["generation"] for a in attempts} == {1, 2}
 assert all(a["response"] is None for a in attempts)' "$event_view" "$attempts_view" \
   || fail "events API must show state and attempts without payloads to an API key"
 pass "events API: state and attempts of both generations shown; no payloads for an API key"
+
+# --- Rate limits (T044, ADR-033) ----------------------------------------------------------
+# Every request forges another client address: the limit must follow the real one.
+statuses_of() {  # <count> <curl arguments...>
+  local count="$1" n
+  shift
+  for n in $(seq 1 "$count"); do http_status -H "X-Forwarded-For: 198.51.100.$n" "$@"; echo; done
+}
+# Cross-site, so the API refuses them (403) without hashing a password.
+register_statuses="$(statuses_of 12 -X POST "$BASE/api/v1/auth/register" -H 'Origin: https://evil.example')"
+contains "$register_statuses" 403 || fail "registration limit is too strict: $register_statuses"
+contains "$register_statuses" 429 || fail "registration must be limited per real client address"
+login_statuses="$(statuses_of 25 -X POST "$BASE/api/v1/auth/login" -H 'Origin: https://evil.example')"
+contains "$login_statuses" 403 || fail "login limit is too strict: $login_statuses"
+contains "$login_statuses" 429 || fail "login must be limited per real client address"
+refused="$(curl -s -D - -X POST "$BASE/api/v1/auth/register" -H 'Origin: https://evil.example' || true)"
+contains "$refused" '"code":"RATE_LIMITED"' || fail "nginx must answer 429 in the API's format: $refused"
+grep -qi '^retry-after: 60' <<<"$refused" || fail "429 must carry Retry-After"
+
+# The API's router ignores a newline at the end of a path; nginx's exact locations do not.
+for path in /api/v1/auth/login%0A /api/v1/auth/register%0A /health/ready%0A; do
+  [ "$(http_status -X POST "$BASE$path")" = "400" ] || fail "nginx must refuse $path"
+done
+
+# Well-formed but unknown tokens: 404 until the limit of that URL is reached.
+flooded_token="wgc_$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")"
+other_token="wgc_$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")"
+flood="$(curl -s -Z --parallel-max 10 -o /dev/null -w '%{http_code}\n' -X POST -d '{}' \
+  "$BASE/webhooks/in/$flooded_token?n=[1-400]" 2>/dev/null | sort | uniq -c || true)"
+contains "$flood" 404 || fail "capture limit is too strict: $flood"
+contains "$flood" 429 || fail "captures must be limited per URL: $flood"
+[ "$(http_status -X POST "$BASE/webhooks/in/$other_token" -d '{}')" = "404" ] \
+  || fail "a flood on one capture URL must not block another"
+contains "$(dc logs --no-color --no-log-prefix nginx)" "$flooded_token" && fail "capture token leaked by the limit"
+# If Redis refused the API's counters, requests would still be allowed: only the log tells.
+contains "$(dc logs --no-color --no-log-prefix api)" "rate_limit_unavailable" \
+  && fail "the API cannot count requests in Redis"
+pass "rate limits: login, registration and captures limited per real address or URL; JSON 429"
 
 # --- Request limits and log redaction --------------------------------------------------
 token="smoke-capture-token-$(rand)"

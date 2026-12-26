@@ -225,12 +225,16 @@ def test_worker_user_may_use_prefixed_keys(acl_urls: dict[str, str]) -> None:
     [
         ("GET", f"{KEY_PREFIX}{DELIVERY_QUEUE}"),
         ("LPUSH", f"{KEY_PREFIX}{DELIVERY_QUEUE}", "x"),
+        ("INCR", f"{KEY_PREFIX}{DELIVERY_QUEUE}"),
+        ("EXPIRE", f"{KEY_PREFIX}{DELIVERY_QUEUE}", "1"),
+        ("GET", "wg:ratelimit:x"),
+        ("DEL", "wg:ratelimit:x"),
         ("KEYS", "*"),
         ("INFO",),
         ("SUBSCRIBE", "chan"),
     ],
 )
-def test_api_user_is_denied_everything_but_ping(
+def test_api_user_is_denied_everything_but_counting_requests(
     acl_urls: dict[str, str], command: tuple[str, ...]
 ) -> None:
     client = Redis.from_url(acl_urls["wg_api"])

@@ -18,7 +18,7 @@ from datetime import timedelta
 from enum import StrEnum
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Row, Text, and_, func, select, update
+from sqlalchemy import ColumnElement, CursorResult, Row, Text, and_, func, literal, select, update
 from sqlalchemy import cast as cast_type
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,7 @@ from app.modules.delivery.forwarding import (
     forwarded_headers,
     is_own_delivery,
 )
+from app.modules.delivery.retries import host_busy_delay
 from app.modules.endpoints.models import WebhookEndpoint
 from app.modules.events.models import EventStatus, WebhookEvent, has_status
 from app.modules.events.states import TERMINAL_STATUSES, ensure_transition
@@ -40,6 +41,14 @@ _NOW = func.statement_timestamp()
 _NO_EVENT = uuid.UUID(int=0)
 # First key of the advisory lock per tenant; the second is a hash of the tenant's ID.
 TENANT_LOCK_CLASS = 7_044
+# The same per destination host. Always taken after the tenant's, so claims cannot deadlock.
+HOST_LOCK_CLASS = 7_045
+# The host of a stored URL, without the port: normalised on save (destinations.py).
+_HOST_PATTERN = r"^https://(\[[^]]*\]|[^/:?]+)"
+
+
+def _destination_host() -> ColumnElement[str]:
+    return func.substring(WebhookEndpoint.destination_url, literal(_HOST_PATTERN, Text), type_=Text)
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,7 @@ class ClaimRefusal(StrEnum):
     PAUSED = "paused"
     ACCOUNT_INACTIVE = "account_inactive"  # held until the account is reactivated
     TENANT_BUSY = "tenant_busy"  # the tenant has its limit of deliveries in progress (ADR-029)
+    HOST_BUSY = "host_busy"  # this call put it off: the host has its limit (ADR-033)
     CANCELLED = "cancelled"  # this call cancelled it: the endpoint is deleted
     EXHAUSTED = "exhausted"  # this call marked it dead: every attempt is used up
 
@@ -76,10 +86,15 @@ class DeliveryClaimer:
         self._attempts = AttemptRecorder(session)
 
     def claim(
-        self, event_id: uuid.UUID, token: uuid.UUID, lease: timedelta, tenant_limit: int
+        self,
+        event_id: uuid.UUID,
+        token: uuid.UUID,
+        lease: timedelta,
+        tenant_limit: int,
+        host_limit: int,
     ) -> DeliveryClaim | ClaimRefusal:
         """Start the next attempt, or say why not. Commit in every case: a refusal may have
-        cancelled the event or marked it dead."""
+        cancelled the event, put it off or marked it dead."""
         row = self._lock(event_id)
         if row is None:
             return ClaimRefusal.UNAVAILABLE
@@ -105,6 +120,17 @@ class DeliveryClaimer:
         # queue for long, or an endpoint is resumed while many of its messages are there.
         if self._in_progress(row.user_id) >= tenant_limit:
             return ClaimRefusal.TENANT_BUSY
+        if self._in_progress_to(row.destination_host) >= host_limit:
+            # Put off, not only refused: the message is used up, and the sweeper would wait
+            # minutes before it took it for lost.
+            self._move(
+                event_id,
+                status,
+                EventStatus.RETRY_SCHEDULED,
+                next_attempt_at=_NOW + host_busy_delay(),
+                **self._abandon(event_id, row),
+            )
+            return ClaimRefusal.HOST_BUSY
 
         attempt_number = row.attempt_count + 1
         self._move(
@@ -187,6 +213,7 @@ class DeliveryClaimer:
         a column grant is wrong (PostgreSQL checks privileges even when nothing matches)."""
         self._lock(_NO_EVENT)
         self._in_progress(_NO_EVENT)
+        self._in_progress_to("")
         self._payload(_NO_EVENT, _NO_EVENT)
         self._move(
             _NO_EVENT,
@@ -214,6 +241,7 @@ class DeliveryClaimer:
                 WebhookEvent.attempt_count,
                 func.coalesce(WebhookEvent.lease_expires_at > _NOW, False).label("lease_live"),
                 func.coalesce(WebhookEvent.next_attempt_at > _NOW, False).label("scheduled_later"),
+                _destination_host().label("destination_host"),
                 WebhookEndpoint.max_attempts,
                 WebhookEndpoint.paused_at,
                 WebhookEndpoint.deleted_at,
@@ -243,6 +271,28 @@ class DeliveryClaimer:
             has_status(EventStatus.PROCESSING),
             WebhookEvent.lease_expires_at > _NOW,
             WebhookEvent.user_id == tenant_id,
+        )
+        return self._session.execute(running).scalar_one()
+
+    def _in_progress_to(self, host: str) -> int:
+        """Deliveries running to ``host``, for all tenants. Claims for one host take turns. A
+        destination changed during a delivery counts under its new host."""
+        lock = func.pg_advisory_xact_lock(HOST_LOCK_CLASS, func.hashtext(host))
+        self._session.execute(select(lock))  # its own statement: the count must see new claims
+        running = (
+            select(func.count(WebhookEvent.id))
+            .join(
+                WebhookEndpoint,
+                and_(
+                    WebhookEndpoint.id == WebhookEvent.endpoint_id,
+                    WebhookEndpoint.user_id == WebhookEvent.user_id,
+                ),
+            )
+            .where(
+                has_status(EventStatus.PROCESSING),
+                WebhookEvent.lease_expires_at > _NOW,
+                _destination_host() == host,
+            )
         )
         return self._session.execute(running).scalar_one()
 

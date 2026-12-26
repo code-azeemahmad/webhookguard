@@ -4,8 +4,9 @@
 # (infrastructure/redis/entrypoint.sh) and from random values in tests (tests/redis_acl.py).
 # Every user is created with "reset on" first, so nothing is inherited, and "default" is off.
 #
-# wg_api: readiness PING only. T044 widens this for rate-limit keys.
-wg_api +ping
+# wg_api: readiness PING, and counting requests for the rate limits (T044, ADR-033). It cannot
+# read or delete counters, or touch the queue.
+wg_api ~wg:ratelimit:* +ping +multi +exec +incrby +expire
 # wg_worker: Celery broker keys only (global_keyprefix "wg:celery:"); no pub/sub channels,
 # because remote control and events are disabled; no admin or debug commands. Scripting is
 # denied except EVALSHA and SCRIPT LOAD: kombu's visibility-timeout restore releases a

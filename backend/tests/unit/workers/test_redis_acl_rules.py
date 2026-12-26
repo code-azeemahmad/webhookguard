@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.common.rate_limits import KEY_PREFIX as RATE_LIMIT_PREFIX
 from app.workers.celery_app import KEY_PREFIX
 from tests.redis_acl import ACL_RULES_PATH, load_acl_rules
 
@@ -15,8 +16,9 @@ def test_expected_users_only() -> None:
     assert set(load_acl_rules()) == {"wg_api", "wg_worker", "wg_dispatcher"}
 
 
-def test_api_user_may_only_ping() -> None:
-    assert load_acl_rules()["wg_api"] == ["+ping"]
+def test_api_user_may_only_count_requests() -> None:
+    commands = ["+ping", "+multi", "+exec", "+incrby", "+expire"]
+    assert load_acl_rules()["wg_api"] == [f"~{RATE_LIMIT_PREFIX}*", *commands]
 
 
 def test_worker_user_is_limited_to_the_celery_prefix() -> None:

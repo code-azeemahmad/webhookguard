@@ -2,6 +2,20 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Rate limits (T044)
+### Added
+- Limits on logins, registrations, captures, replays, event reads, and changes to endpoints and API keys. Requests over a limit get `429 RATE_LIMITED` with `Retry-After`. Values: `docs/api.md`. ADR-033.
+- `DESTINATION_HOST_LIMIT` (default 2): deliveries in progress to one destination host, for all customers together. It has an effect only with more than 2 worker processes. Events for a busy host wait a few seconds and use no attempt.
+
+### Changed
+- **API keys can no longer change an endpoint's destination** (`403 SESSION_REQUIRED`). This needs a dashboard login. Everything else in `PATCH /endpoints/{id}` still works with a key.
+
+### Security
+- A stolen API key can no longer send past events to another server.
+
+### Operations
+- The API's Redis user has new rights: restart Redis when deploying. If Redis is down, limits per customer are not applied and the API logs `rate_limit_unavailable`.
+
 ## 2026-12-26 — Failure-injection tests (T036)
 ### Added
 - Tests that kill a worker process, cut database connections at commit, send one message to many workers, and run everything together under random failures. No product code changed.

@@ -74,7 +74,7 @@ def process(
 ) -> DeliveryProcessor:
     context = ssl.create_default_context(cafile=str(certificate[0]))
     transport = OutboundTransport(receiver.proxy_url, ssl_context=context)
-    return DeliveryProcessor(sessions, transport, tenant_limit=1)
+    return DeliveryProcessor(sessions, transport, tenant_limit=1, host_limit=1)
 
 
 def _execute(engine: Engine, sql: str) -> None:
@@ -308,7 +308,7 @@ def _claim(
     sessions: sessionmaker[Session], event_id: uuid.UUID, lease: timedelta = LEASE
 ) -> DeliveryClaim | ClaimRefusal:
     with sessions() as session:
-        claimed = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), lease, 1)
+        claimed = DeliveryClaimer(session).claim(event_id, uuid.uuid4(), lease, 1, 1)
         session.commit()
     return claimed
 
@@ -384,7 +384,7 @@ def test_stale_worker_racing_a_new_claim_waits_and_changes_nothing(
         return status
 
     with ThreadPoolExecutor(1) as pool, sessions() as newer:
-        DeliveryClaimer(newer).claim(event_id, uuid.uuid4(), LEASE, 1)  # holds the row lock
+        DeliveryClaimer(newer).claim(event_id, uuid.uuid4(), LEASE, 1, 1)  # holds the row lock
         racing = pool.submit(settle_stale)
         with pytest.raises(TimeoutError):
             racing.result(timeout=0.5)
