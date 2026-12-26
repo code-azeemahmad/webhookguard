@@ -4,7 +4,7 @@ import { QueryCache, MutationCache, QueryClient, QueryClientProvider } from "@ta
 import { type ReactNode, useState } from "react";
 
 import { ApiError, isNotAuthenticated } from "@/lib/api";
-import { SESSION_KEY } from "@/lib/session";
+import { setSession } from "@/lib/session";
 
 const CLIENT_ERROR = 400;
 const SERVER_ERROR = 500;
@@ -13,7 +13,7 @@ const MAX_RETRIES = 2;
 export function createQueryClient(): QueryClient {
   // A session can end during any request. Forgetting the user makes the shell show the sign-in.
   const onError = (error: unknown) => {
-    if (isNotAuthenticated(error)) client.setQueryData(SESSION_KEY, null);
+    if (isNotAuthenticated(error)) setSession(client, null);
   };
   const client = new QueryClient({
     queryCache: new QueryCache({ onError }),

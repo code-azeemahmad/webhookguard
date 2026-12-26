@@ -8,8 +8,13 @@ export const metadata: Metadata = { title: "Sign in" };
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string | string[] }>;
+  searchParams: Promise<{ next?: string | string[]; created?: string | string[] }>;
 }) {
-  const { next } = await searchParams;
-  return <SignIn next={safeNext(typeof next === "string" ? next : null)} />;
+  const { next, created } = await searchParams;
+  return (
+    <SignIn
+      next={safeNext(typeof next === "string" ? next : null)}
+      created={created !== undefined}
+    />
+  );
 }

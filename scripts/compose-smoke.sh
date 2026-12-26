@@ -102,7 +102,16 @@ if dc exec -T frontend sh -c 'touch /smoke-write-test' >/dev/null 2>&1; then
 fi
 dc exec -T frontend node -e "fetch('http://api:8000/health').then(() => process.exit(0), () => process.exit(1))" \
   >/dev/null 2>&1 && fail "frontend must not reach the API"
-pass "dashboard: served with a strict policy, non-root, read-only, no route to the API"
+dc exec -T frontend node -e "require('net').connect({host: '1.1.1.1', port: 443, timeout: 3000}).on('connect', () => process.exit(0)).on('error', () => process.exit(1)).on('timeout', () => process.exit(1))" \
+  >/dev/null 2>&1 && fail "frontend must not have internet egress"
+[ "$(http_status -X POST "$BASE/login" -d 'password=typed-too-early')" = "403" ] || fail "pages must not accept POST"
+rendered="$(dc exec -T nginx cat /tmp/webhookguard.conf)"
+for header in Cookie Authorization; do
+  contains "$rendered" "proxy_set_header $header \"\";" || fail "nginx must not send $header to the dashboard"
+done
+[ "$(http_status -X POST "$BASE/Webhooks/in/wgc_mistyped-token" -d '{}')" = "404" ] || fail "a mistyped capture address must be refused"
+contains "$(dc logs --no-color nginx frontend 2>&1)" "mistyped-token" && fail "a mistyped capture address was logged"
+pass "dashboard: strict policy, read-only pages, non-root, no internet and no direct route to the API"
 
 # --- Auth round trip (app role can write new tables; cookie + CSRF behave via nginx) -------
 ORIGIN="http://localhost:${PORT}"
@@ -208,6 +217,7 @@ pass "api, worker, dispatcher and sweeper have no internet egress"
 networks_of() {
   docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(dc ps -q "$1")"
 }
+[ "$(networks_of frontend)" = "${PROJECT}_web " ] || fail "frontend networks: '$(networks_of frontend)'"
 [ "$(networks_of worker)" = "${PROJECT}_backend ${PROJECT}_delivery " ] \
   || fail "worker networks: '$(networks_of worker)'"
 [ "$(networks_of dispatcher)" = "${PROJECT}_backend " ] \
@@ -673,6 +683,18 @@ for n, line in enumerate(sys.stdin, 1):
 ' <<<"$svc_logs" || fail "$svc logs contain non-JSON lines"
 done
 pass "worker, dispatcher and sweeper logs are all JSON and contain no passwords or payload"
+
+# Captures must not depend on the dashboard, not even when Nginx starts (ADR-041).
+dc stop frontend >/dev/null
+dc restart nginx >/dev/null
+for _ in $(seq 20); do
+  [ "$(http_status "$BASE/health")" = "200" ] && break
+  sleep 1
+done
+no_dashboard="$(http_status -X POST "$BASE/webhooks/in/$capture_token" -H 'X-GitHub-Delivery: smoke-no-dashboard' -d '{}')"
+[ "$no_dashboard" = "202" ] || fail "capture without the dashboard returned $no_dashboard"
+case "$(http_status "$BASE/login")" in 502|504) ;; *) fail "expected 502/504 without the dashboard" ;; esac
+pass "captures work while the dashboard is down and Nginx restarts"
 
 # Force an upstream failure (502) on the capture path, then inspect all nginx output.
 dc stop api >/dev/null

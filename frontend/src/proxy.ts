@@ -3,7 +3,7 @@ import { type NextRequest, NextResponse } from "next/server";
 /**
  * A strict content security policy, with a new nonce for every page (ADR-041). The dashboard
  * shows text that strangers sent: if it ever reached the page as markup, no script in it would
- * run, and it could send nothing elsewhere.
+ * run.
  */
 export function contentSecurityPolicy(nonce: string, development: boolean): string {
   return [
@@ -33,4 +33,4 @@ export function proxy(request: NextRequest): NextResponse {
   return response;
 }
 
-export const config = { matcher: "/((?!_next/static|_next/image|favicon.ico).*)" };
+export const config = { matcher: "/((?!_next/static/).*)" };

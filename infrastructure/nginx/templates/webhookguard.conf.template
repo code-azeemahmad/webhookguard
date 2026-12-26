@@ -5,8 +5,12 @@ upstream wg_api {
     server api:8000;
     keepalive 16;
 }
+# Looked up while running, not at start: Nginx must start, and captures must work, without the
+# dashboard (ADR-041).
+resolver 127.0.0.11 valid=10s ipv6=off;
 upstream wg_frontend {
-    server frontend:3000;
+    zone wg_frontend 64k;
+    server frontend:3000 resolve;
     keepalive 16;
 }
 
@@ -76,9 +80,23 @@ server {
         include /etc/nginx/wg_proxy_headers.conf;
     }
 
+    # A capture address with a mistake in it. The dashboard must not see its token and payload.
+    location ~* ^/webhooks?(/|$) {
+        limit_req zone=wg_general burst=100 nodelay;
+        default_type application/json;
+        return 404 '{"success":false,"error":{"code":"NOT_FOUND","message":"There is nothing at this address."}}';
+    }
+
     # The dashboard's pages. Its server never needs to know who is asking, so it is not told.
     location / {
         limit_req zone=wg_general burst=100 nodelay;
+        limit_conn wg_pages_conn 50;
+        # Pages are only read. A form sent before its script has loaded stops here, password and all.
+        limit_except GET {
+            deny all;
+        }
+        # Error lines would hold the raw path and query string.
+        error_log /dev/stderr crit;
         proxy_pass http://wg_frontend;
         include /etc/nginx/wg_proxy_headers.conf;
         proxy_set_header Cookie "";

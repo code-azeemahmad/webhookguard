@@ -82,6 +82,26 @@ export function errorMessage(error: unknown): string {
   return error.message;
 }
 
+const PYDANTIC_PREFIX = /^Value error, /;
+
+/**
+ * What the API found wrong, by field name. Remarks on the request as a whole, or on a field that
+ * `known` lacks, are under "".
+ */
+export function validationMessages(error: unknown, known: readonly string[]): Map<string, string> {
+  const messages = new Map<string, string>();
+  if (!(error instanceof ApiError) || error.code !== "VALIDATION_ERROR") return messages;
+  for (const { loc = [], msg } of error.details) {
+    if (!msg) continue;
+    const name = loc[0] === "body" ? String(loc[1] ?? "") : "";
+    const field = known.includes(name) ? name : "";
+    const text = msg.replace(PYDANTIC_PREFIX, "");
+    const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+    messages.set(field, [messages.get(field), sentence].filter(Boolean).join(" "));
+  }
+  return messages;
+}
+
 export function isNotAuthenticated(error: unknown): boolean {
   return error instanceof ApiError && error.code === "NOT_AUTHENTICATED";
 }

@@ -14,7 +14,18 @@ test.each([
   "/\\evil.example",
   "/\t/evil.example",
   "javascript:alert(1)",
-  "events",
+  "evil.example",
+  // Resolving the dots leaves "//evil.example", which is another site.
+  "/.//evil.example",
+  "/..//evil.example",
+  "/%2e//evil.example",
+  "/a/..//evil.example",
+  "/.\\/evil.example",
+  "/endpoints/..//evil.example",
+  // Not pages of the dashboard.
+  "/api/v1/auth/me",
+  "/login",
+  "/endpointsx",
 ])("refuses %j", (next) => {
   expect(safeNext(next)).toBe("/endpoints");
 });

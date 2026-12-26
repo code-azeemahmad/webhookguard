@@ -1,9 +1,8 @@
-# syntax=docker/dockerfile:1
 # WebhookGuard dashboard image (ADR-041). Base image pinned by digest; Dependabot updates it.
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 # No install scripts: a compromised package must not run code during the build's install.
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
 COPY . .

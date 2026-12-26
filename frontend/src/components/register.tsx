@@ -18,7 +18,7 @@ export function Register() {
       <CredentialsForm
         purpose="register"
         mutation={register}
-        onDone={() => router.replace("/endpoints")}
+        onDone={(user) => router.replace(user ? "/endpoints" : "/login?created=1")}
       />
       <p className="mt-6 text-sm">
         Already have an account?{" "}

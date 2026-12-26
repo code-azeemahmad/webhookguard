@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type ReactNode, useEffect } from "react";
+import { Fragment, type ReactNode, useEffect } from "react";
 
 import { ErrorAlert } from "@/components/ui/alert";
 import { useSession, useSignOut } from "@/lib/session";
@@ -18,13 +18,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const session = useSession();
   const signOut = useSignOut();
-  const signedOut = session.data === null;
+  // While it is being asked for again, "nobody" may be out of date.
+  const signedOut = session.data === null && !session.isFetching;
+  const leaving = signOut.isPending || signOut.isSuccess;
 
   useEffect(() => {
     if (!signedOut) return;
+    // After signing out, the next person may be someone else: do not lead them to this page.
     const here = window.location.pathname + window.location.search;
-    router.replace(`/login?next=${encodeURIComponent(here)}`);
-  }, [signedOut, router]);
+    router.replace(leaving ? "/login" : `/login?next=${encodeURIComponent(here)}`);
+  }, [signedOut, leaving, router]);
 
   if (session.error && !session.data) {
     return (
@@ -78,7 +81,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       </header>
       <main id="content" className="mx-auto max-w-6xl px-4 py-8">
         {signOut.error && <ErrorAlert error={signOut.error} />}
-        {children}
+        {/* A new account starts with new pages, so none can show what it held before. */}
+        <Fragment key={session.data.id}>{children}</Fragment>
       </main>
     </>
   );
