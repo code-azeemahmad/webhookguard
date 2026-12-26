@@ -105,9 +105,8 @@ function Table({ events, nameOf }: { events: Event[]; nameOf: ResultsProps["name
               <th scope="row" className={`${CELL} font-normal`}>
                 <Link href={`/events/${event.id}`} className="font-mono text-action underline">
                   <span className="sr-only">{event.id}</span>
-                  {/* The end: IDs made at about the same time begin alike. */}
                   <span aria-hidden title={event.id}>
-                    …{event.id.slice(-8)}
+                    {event.id.slice(0, 8)}…
                   </span>
                 </Link>
               </th>

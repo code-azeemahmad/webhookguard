@@ -52,9 +52,9 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T050 Build auth pages and authenticated dashboard shell. `done` (ADR-041).
 - [ ] T051 Build overview metrics and recent activity.
 - [x] T052 Build endpoint list/create/edit/detail/pause/resume. `done`, with the capture address, signing secrets and signature checks.
-- [ ] T053 Build event list, filters, and cursor pagination.
-- [ ] T054 Build event details and attempt timeline.
-- [ ] T055 Build replay/cancel UX and API key management.
+- [x] T053 Build event list, filters, and cursor pagination. `done`
+- [x] T054 Build event details and attempt timeline. `done`
+- [x] T055 Build replay UX and API key management. `done`. Not included: cancelling an event, whose meaning is still undecided (`docs/decisions.md`, "Decisions requiring confirmation").
 - [ ] T056 Build analytics pages.
 
 ## Operations and release

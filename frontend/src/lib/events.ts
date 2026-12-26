@@ -112,8 +112,10 @@ export function useAttempts(event: Event) {
 export function useReplay(id: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: () => request<Pick<Event, "id" | "status" | "generation">>("POST", path(id, "/replay")),
+    mutationFn: () => request<Pick<Event, "id" | "status">>("POST", path(id, "/replay")),
     // Also after a refusal: "still in progress" means that this page is out of date.
-    onSettled: () => client.invalidateQueries({ queryKey: ALL }),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ALL });
+    },
   });
 }

@@ -10,6 +10,7 @@ import { useSession, useSignOut } from "@/lib/session";
 const SECTIONS = [
   { href: "/endpoints", label: "Endpoints" },
   { href: "/events", label: "Events" },
+  { href: "/api-keys", label: "API keys" },
 ] as const;
 
 /**

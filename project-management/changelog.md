@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Events, replay and API keys in the dashboard (T053, T054, T055)
+### Added
+- Dashboard: a list of events with filters, a page for each event with its attempts and the request, replay, and management of API keys.
+
 ## 2026-12-26 — Endpoint pages (T052)
 ### Added
 - Dashboard: list, create, change, pause, resume and delete endpoints, replace the capture address, sign deliveries, and check providers' signatures.

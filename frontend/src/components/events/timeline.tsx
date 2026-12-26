@@ -41,7 +41,7 @@ export function Timeline({ event }: { event: Event }) {
                 {generation === 1 ? "First delivery" : `Replay ${generation - 1}`}
               </h3>
             )}
-            {own.length === 0 && !next && !attempts.error && <p>No attempt was made.</p>}
+            {own.length === 0 && !next && !attempts.error && !attempts.hasNextPage && <p>No attempt was made.</p>}
             <ol className="ml-1.5 border-l-2 border-line">
               {own.map((attempt, index) => (
                 <AttemptItem key={attempt.id} attempt={attempt} previous={own[index - 1]} />
