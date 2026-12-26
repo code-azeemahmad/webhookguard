@@ -48,7 +48,7 @@ class EventStatus(StrEnum):
     PROCESSING = "processing"  # claimed by a worker until lease_expires_at
     RETRY_SCHEDULED = "retry_scheduled"  # due at next_attempt_at
     DELIVERED = "delivered"
-    DEAD = "dead"  # every attempt used up
+    DEAD = "dead"  # given up: every attempt used up, or a permanent failure (ADR-030)
     CANCELLED = "cancelled"  # its endpoint was deleted before delivery
 
 

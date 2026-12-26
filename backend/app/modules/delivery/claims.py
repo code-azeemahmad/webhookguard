@@ -142,15 +142,16 @@ class DeliveryClaimer:
         )
 
     def settle(
-        self, claim: DeliveryClaim, result: AttemptResult, retry_delay: timedelta
+        self, claim: DeliveryClaim, result: AttemptResult, retry_delay: timedelta | None
     ) -> EventStatus | None:
         """Record the outcome and move the event on: ``delivered``, ``retry_scheduled``, or
-        ``dead`` after the last attempt. None, and no change, if the claim is lost."""
+        ``dead`` after the last attempt, or at once if ``retry_delay`` is None. None, and no
+        change, if the claim is lost."""
         values: dict[str, Any] = {"last_error": result.last_error}
         if result.error_type is None:
             new = EventStatus.DELIVERED
             values["delivered_at"] = _NOW
-        elif claim.attempt_number >= claim.max_attempts:
+        elif retry_delay is None or claim.attempt_number >= claim.max_attempts:
             new = EventStatus.DEAD
         else:
             new = EventStatus.RETRY_SCHEDULED

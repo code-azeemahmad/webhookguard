@@ -506,7 +506,7 @@
 - **No lease renewal.** The lease (180 s) is longer than the task's hard time limit (120 s), so a live worker cannot outlast its lease. Reconsider if the limit ever has to grow.
 
 **Accepted limits:**
-- At most 40 events a second are queued again, over all tenants. T033 must check that this is enough for its retries.
+- At most 40 events a second are queued again, over all tenants. Enough for retries with the default workers (ADR-030).
 - After a pause or deactivation ends, an event waits out the rest of its current interval, at most 1 hour and usually 5 minutes or less.
 - Purging outbox records (T065) shortens the interval again. That is harmless.
 - `outbox` rows accumulate until T065.
@@ -526,11 +526,11 @@
 - **No loops:** an event that WebhookGuard itself sent (it carries `X-WebhookGuard-Event-Id`) is captured but never forwarded; its attempts fail with `loop_detected`. Otherwise a destination that is a capture URL would create events for ever. This also means that two WebhookGuard endpoints cannot be chained.
 - **Header names** are compared with `_` and `-` treated alike, on capture and on sending, because CGI-style receivers cannot tell them apart.
 - **Interruptions:** the worker gets 130 s to stop, and a lost Redis connection no longer cancels running tasks (this changes ADR-023; the claim refuses the redelivered message). A known outcome is saved with up to three tries.
-- **After a failure** the event is retried 5 minutes later, whatever the cause, until the endpoint's `max_attempts`; then it is `dead`. T033 replaces the fixed delay and adds classification, backoff, jitter and `Retry-After`.
+- **After a failure** the event is retried until the endpoint's `max_attempts`; then it is `dead`. The first version waited a fixed 5 minutes; ADR-030 replaced that.
 - **`delivery_attempts`:** one row per attempt, unique on `(event_id, generation, attempt_number)`, written when the claim is made, so a crash leaves a trace.
   - `started`, then `succeeded` or `failed`; an outcome is final.
   - `lost`: the worker stopped first. The destination may have received the request.
-  - `not_sent`: our own egress proxy was unavailable, so nothing was sent. The customer keeps the attempt: it is refunded, retried after the same delay, and the next claim uses the number and the row again. Logged at ERROR.
+  - `not_sent`: our own egress proxy was unavailable, so nothing was sent. The customer keeps the attempt: it is refunded, retried 5 minutes later, and the next claim uses the number and the row again. Logged at ERROR.
 - **What is kept of an answer:** status, duration, the first 4 KiB of the body as text, and up to 50 headers or 8 KiB of them. Never cookies or credentials. It is untrusted text and must be escaped when shown.
 - **On the event:** `delivered_at` (set if and only if `delivered`) and `last_error` (`http_503`, `timeout`, `worker_lost`, …; cleared by a success).
 - **No `error_message` column,** which database.md had planned: the transport deliberately gives no details (ADR-026), so it would always be empty.
@@ -547,7 +547,6 @@
 - A sender can repeat a parameter of the destination URL in the captured query. Destinations should not trust query parameters set there.
 - A destination may echo what it was sent, so stored answers can contain forwarded secrets. Treat both response columns as sensitive (T043, T065).
 - The worker's role could rewrite outcomes; only the code makes them final.
-- Every failure is retried alike until T033, a permanent `404` or a blocked destination included.
 - Retention of attempts is part of T065.
 
 **Reason:** FR-11, FR-12, FR-14, NFR-02, ADR-005, ADR-017, ADR-020, ADR-025, ADR-026, ADR-027, and the T032 security and code reviews.
@@ -583,6 +582,25 @@
 - one queue or worker pool per customer: Redis would hold the backlog, and PostgreSQL owns scheduling (ADR-005).
 
 **Reason:** ADR-005, ADR-024, ADR-028, and fair use of shared workers before the service is open to untrusted users.
+
+### ADR-030: Retry schedule
+**Decision (product owner: only `410 Gone` and blocked destinations stop at once, everything else, `404` included, keeps retrying with growing delays, 2026-12-26). The product owner did not set the numbers below; they are defaults to confirm.**
+- **Permanent failures:** `410 Gone`, and `blocked` (our URL check or the egress proxy's `407` refuses the destination). The event becomes `dead` after that attempt, whatever `max_attempts` allows, and this is logged at WARNING. Any other `4xx` from the proxy but 429 now counts as `connection` and is retried: a wrong `EGRESS_PROXY_URL` could answer that way to every event (found in the code review; this changes ADR-026).
+- **Everything else is retried** until `max_attempts`, then the event is `dead`. A wrong path, an expired credential or a receiver bug can still be corrected.
+- **Backoff with full jitter** (FR-13): a random wait of up to 1 minute after the first attempt, and never less than 5 seconds. Without that minimum, the dispatcher could mark the last message sent after the event was due again, and the retry would wait 5 minutes. The longest wait doubles with each attempt, up to 6 hours. With the default 8 attempts, the 7 waits add up to about 1 hour on average and 2 hours 7 minutes at most.
+- **`Retry-After`** on any failed answer, as seconds or a date (RFC 9110): the event waits at least that long, but at most 6 hours. It never shortens the backoff. Invalid values are ignored.
+- **When our own egress proxy is unavailable,** the attempt is refunded and the event waits a fixed 5 minutes, as before.
+- **Where:** `app/modules/delivery/retries.py`, pure functions. The due time is stored in PostgreSQL (`next_attempt_at`, from the database clock) and the sweeper queues the event when it comes (ADR-027).
+- **The sweeper's 40 events a second are enough:** a worker process that needs 100 ms per delivery completes at most 10 a second, so the 2 default workers cannot keep up with 40. Raise its `BATCH_SIZE` when more than about 4 such processes run. A retry starts up to 5 s after it is due (the sweeper's poll interval).
+
+**Limits:**
+- Replay does not exist yet (T034), so a `dead` event cannot be sent again. An event blocked by a mistake in the egress policy is lost to delivery until then.
+- An event that WebhookGuard sent itself (`loop_detected`, ADR-028) also uses all its attempts before it is `dead`. Nothing is sent, so this only delays the result.
+- All events of an endpoint that is down are retried separately. There is no circuit breaker.
+
+**Rejected:** treating every 4xx as permanent (product owner).
+
+**Reason:** FR-13, ADR-005, ADR-027, ADR-028.
 
 ## Decisions requiring confirmation
 - Replay data model and cancellation semantics.

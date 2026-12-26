@@ -31,7 +31,7 @@ from app.workers import delivery
 from app.workers.celery_app import TASK_SOFT_TIME_LIMIT_SECONDS, TASK_TIME_LIMIT_SECONDS
 from app.workers.delivery import (
     DELIVERY_LEASE,
-    RETRY_DELAY,
+    NOT_SENT_RETRY_DELAY,
     SETTLE_RETRY_SECONDS,
     DeliveryProcessor,
     check_database,
@@ -69,6 +69,7 @@ class FakeTransport:
         return cast(OutboundResponse, self.outcome)
 
 
+delays: list[timedelta | None] = []  # given to the fake ``settle``
 WEBHOOK = OutboundWebhook(f"https://r.example.com/{SECRET}", "", (), b"", 10)
 OK = OutboundResponse(200, SECRET.encode(), truncated=False)
 
@@ -81,6 +82,7 @@ def _install(
 ) -> list[AttemptResult]:
     """Fake database steps; returns the outcomes they are given."""
     outcomes: list[AttemptResult] = []
+    delays.clear()
 
     class FakeClaimer:
         def __init__(self, _: object) -> None: ...
@@ -98,9 +100,9 @@ def _install(
             calls.append("load")
             return WEBHOOK
 
-        def settle(self, claim: DeliveryClaim, outcome: AttemptResult, delay: timedelta) -> Any:
+        def settle(self, claim: DeliveryClaim, outcome: AttemptResult, delay: Any) -> Any:
             calls.append("settle")
-            assert delay == RETRY_DELAY
+            delays.append(delay)
             outcomes.append(outcome)
             now = settled.pop(0) if isinstance(settled, list) else settled
             if isinstance(now, Exception):
@@ -109,6 +111,7 @@ def _install(
 
         def release(self, claim: DeliveryClaim, error_type: str, delay: timedelta) -> Any:
             calls.append("release")
+            assert delay == NOT_SENT_RETRY_DELAY
             if isinstance(settled, Exception):
                 raise settled
             return settled
@@ -221,6 +224,41 @@ def test_failed_request_uses_the_attempt(
     assert [o.error_type for o in outcomes] == [kind.value]
     assert "release" not in calls
     assert vars(records[-1])["error"] == kind.value
+
+
+def test_wait_follows_the_destination_and_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _install(monkeypatch, [], _claim(), EventStatus.RETRY_SCHEDULED)
+    busy = OutboundResponse(503, b"", truncated=False, headers=(("retry-after", "3600"),))
+
+    records = _run([], caplog, busy)
+
+    assert delays == [timedelta(hours=1)]
+    assert vars(records[-1])["retry_in_seconds"] == 3600
+
+
+def test_every_try_to_save_uses_the_same_delay(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    down = OperationalError(SECRET, {}, Exception(SECRET))
+    _install(monkeypatch, [], _claim(), [down, EventStatus.RETRY_SCHEDULED])
+
+    _run([], caplog, OutboundError(FailureKind.TIMEOUT))
+
+    assert len(delays) == 2 and delays[0] is not None and delays[0] == delays[1]
+
+
+def test_permanent_failure_is_not_scheduled(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _install(monkeypatch, [], _claim(), EventStatus.DEAD)
+
+    records = _run([], caplog, OutboundError(FailureKind.BLOCKED))
+
+    assert delays == [None]
+    assert "retry_in_seconds" not in vars(records[-1])
+    assert records[-1].levelname == "WARNING"
 
 
 def test_unavailable_proxy_releases_the_claim_and_is_an_error(

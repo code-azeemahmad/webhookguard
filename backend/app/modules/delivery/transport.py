@@ -54,8 +54,9 @@ class OutboundResponse:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-# Smokescreen's answers to a refused CONNECT. Any other 4xx but 429 is about the destination
-# too; the rest is the proxy's own trouble.
+# Smokescreen's answers to a refused CONNECT. Only its denial means ``BLOCKED``, which gives the
+# event up (ADR-030): a wrong EGRESS_PROXY_URL can also answer 4xx, to every event. Any other 4xx
+# but 429 may be about the destination, so it costs an attempt; the rest is the proxy's trouble.
 _PROXY_STATUS_KINDS = {
     "407": FailureKind.BLOCKED,
     "502": FailureKind.CONNECTION,
@@ -200,7 +201,7 @@ def _classify(exc: Exception, progress: _Progress) -> FailureKind:
     if isinstance(exc, httpx.ProxyError):  # a refused CONNECT, never a destination's own 407
         status = str(exc)[:3]
         refused = status.startswith("4") and status != "429"
-        default = FailureKind.BLOCKED if refused else FailureKind.PROXY_UNAVAILABLE
+        default = FailureKind.CONNECTION if refused else FailureKind.PROXY_UNAVAILABLE
         return _PROXY_STATUS_KINDS.get(status, default)
     if not progress.tunnel_open:
         return FailureKind.PROXY_UNAVAILABLE

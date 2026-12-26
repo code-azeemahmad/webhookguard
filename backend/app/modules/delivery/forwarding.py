@@ -3,8 +3,11 @@
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 
+from app.common.clock import utc_now
 from app.modules.delivery.models import RESPONSE_EXCERPT_BYTES
+from app.modules.delivery.retries import retry_after
 from app.modules.delivery.transport import FailureKind, OutboundResponse
 from app.modules.ingestion.request_capture import CREDENTIAL_HEADERS, header_key
 
@@ -44,6 +47,7 @@ class AttemptResult:
     http_status_code: int | None = None
     response_headers: Headers | None = None
     response_body_excerpt: str | None = None
+    retry_after: timedelta | None = None  # the wait the destination asked for; not stored
 
     @property
     def last_error(self) -> str | None:
@@ -83,6 +87,7 @@ def response_result(response: OutboundResponse, duration_ms: int) -> AttemptResu
         response_body_excerpt=_text(
             response.body[:RESPONSE_EXCERPT_BYTES].decode(errors="replace")
         ),
+        retry_after=None if delivered else retry_after(response.headers, utc_now()),
     )
 
 

@@ -2,6 +2,14 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Retry schedule (T033)
+### Added
+- Failed deliveries wait longer after each attempt: a random time up to 1 minute at first, doubling to at most 6 hours. ADR-030.
+- `Retry-After` from the destination is respected, up to 6 hours.
+
+### Changed
+- `410 Gone` and blocked destinations are not retried: the event is `dead` at once. Everything else, `404` included, is still retried up to `max_attempts`.
+
 ## 2026-12-26 — Limit on each customer's deliveries in progress (part of T044)
 ### Added
 - `TENANT_DELIVERY_LIMIT` (default 1): how many deliveries one customer may have in progress. Set it for the dispatcher and the worker. ADR-029.
