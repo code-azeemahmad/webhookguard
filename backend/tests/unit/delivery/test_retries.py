@@ -1,12 +1,13 @@
 """Retry classification, backoff and Retry-After (T033, ADR-030)."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from app.common.config import DEFAULT_RETRY_LIMIT
 from app.modules.delivery.forwarding import HTTP_STATUS_ERROR, LOOP_ERROR, response_result
 from app.modules.delivery.retries import (
-    FIRST_RETRY_DELAY,
     MAX_RETRY_DELAY,
     MIN_RETRY_DELAY,
     backoff,
@@ -102,9 +103,19 @@ def test_response_carries_what_the_destination_asked_for() -> None:
     assert (failed.retry_after, delivered.retry_after) == (MINUTE, None)
 
 
-def test_default_schedule_outlasts_a_short_outage() -> None:
-    # 8 attempts by default: 7 waits, about an hour on average and two at most.
-    longest = sum((backoff(n, rng=lambda: 1.0) for n in range(1, 8)), timedelta(0))
+def test_default_schedule_outlasts_a_long_outage() -> None:
+    def total(jitter: float) -> timedelta:
+        waits = (backoff(n, rng=lambda: jitter) for n in range(1, DEFAULT_RETRY_LIMIT))
+        return sum(waits, timedelta(0))
 
-    assert FIRST_RETRY_DELAY == MINUTE
-    assert longest == 127 * MINUTE
+    assert DEFAULT_RETRY_LIMIT == 12
+    assert total(0.5) == timedelta(hours=10, minutes=15, seconds=30)  # on average
+    assert total(1.0) == timedelta(hours=20, minutes=31)
+
+
+def test_example_and_compose_use_the_default_limit() -> None:
+    root = Path(__file__).parents[4]
+
+    assert f"\nDEFAULT_RETRY_LIMIT={DEFAULT_RETRY_LIMIT}\n" in (root / ".env.example").read_text()
+    compose = (root / "docker-compose.yml").read_text()
+    assert f"${{DEFAULT_RETRY_LIMIT:-{DEFAULT_RETRY_LIMIT}}}" in compose

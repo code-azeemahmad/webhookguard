@@ -38,7 +38,7 @@ Open outside the milestone order:
 
 ### T002 notes
 - Security: secrets (`DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`) are `SecretStr`; staging/production fail fast if missing or `SECRET_KEY` < 32 chars; validation errors never echo input; 500s return a generic message; OpenAPI/docs disabled in production; log formatter redacts Authorization/Cookie/Set-Cookie/X-API-Key/Proxy-Authorization.
-- Provisional default: `DEFAULT_RETRY_LIMIT=8` (no value specified in docs; revisit in T013/T033).
+- `DEFAULT_RETRY_LIMIT=12` (product owner, 2026-12-26; was a provisional 8).
 - Run locally: `cd backend && APP_ENV=dev uv run uvicorn app.asgi:app --no-access-log`.
 - Next: T004 (Compose with PostgreSQL/Redis, Nginx, `.env.example`). Done — see T004 rows.
 
