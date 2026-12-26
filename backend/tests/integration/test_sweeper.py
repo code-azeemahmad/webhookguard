@@ -132,7 +132,7 @@ def test_new_record_belongs_to_the_event_owner_and_is_due_now(
         (DUE_RETRY, 1),
         (LIVE_CLAIM, 0),
         (LATER_RETRY, 0),
-        ("status = 'delivered'", 0),
+        ("status = 'delivered', delivered_at = now()", 0),
         ("status = 'dead'", 0),
         ("status = 'cancelled'", 0),
     ],
@@ -264,15 +264,16 @@ def _add_events(engine: Engine, like: uuid.UUID, state: str, count: int) -> None
     _execute(
         engine,
         "INSERT INTO webhook_events (id, user_id, endpoint_id, method, query_string, headers,"  # noqa: S608
-        " body, dedupe_outcome, status, next_attempt_at, received_at, created_at)"
+        " body, dedupe_outcome, status, next_attempt_at, delivered_at, received_at, created_at)"
         " SELECT gen_random_uuid(), user_id, endpoint_id, method, query_string, headers, body,"
         f" dedupe_outcome, {state}, received_at, created_at"
         f" FROM webhook_events, generate_series(1, {count}) WHERE id = '{like}'",
     )
 
 
-PENDING_ROW = "'pending', NULL"
-DUE_RETRY_ROW = "'retry_scheduled', now() - interval '1 day'"
+PENDING_ROW = "'pending', NULL, NULL"
+DELIVERED_ROW = "'delivered', NULL, now()"
+DUE_RETRY_ROW = "'retry_scheduled', now() - interval '1 day', NULL"
 
 
 @pytest.mark.parametrize("backlog", [PENDING_ROW, DUE_RETRY_ROW])
@@ -358,7 +359,7 @@ def test_sweep_does_not_read_held_or_finished_events(engine: Engine, clean_datab
     _add_events(engine, held, PENDING_ROW, 5000)
     _execute(engine, "UPDATE webhook_endpoints SET paused_at = now()")
     active = seed_captures(clean_database, 1)[0]
-    _add_events(engine, active, "'delivered', NULL", 5000)
+    _add_events(engine, active, DELIVERED_ROW, 5000)
     _add_events(engine, active, PENDING_ROW, 5)
     _add_events(engine, active, DUE_RETRY_ROW, 5)
     _execute(engine, "ANALYZE")

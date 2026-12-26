@@ -1,20 +1,42 @@
-"""Worker-side claim handling: outcomes, release, and database failures (T030, ADR-025)."""
+"""Worker-side delivery steps, with the database and network faked (T030, T032)."""
 
 import logging
+import re
+import sys
 import uuid
+from dataclasses import replace
 from datetime import timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.orm import Session
 
 from app.common.config import AppEnv, Settings
 from app.db.engine import create_sync_db_engine
 from app.db.tenancy import TenantContext
 from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim
+from app.modules.delivery.forwarding import AttemptResult, OutboundWebhook
+from app.modules.delivery.transport import (
+    FailureKind,
+    OutboundError,
+    OutboundResponse,
+    OutboundTransport,
+)
+from app.modules.endpoints.models import MAX_TIMEOUT_SECONDS
+from app.modules.events.models import EventStatus
 from app.workers import delivery
-from app.workers.celery_app import TASK_TIME_LIMIT_SECONDS
-from app.workers.delivery import DELIVERY_LEASE, DeliveryProcessor, check_database, lazy_sessions
+from app.workers.celery_app import TASK_SOFT_TIME_LIMIT_SECONDS, TASK_TIME_LIMIT_SECONDS
+from app.workers.delivery import (
+    DELIVERY_LEASE,
+    RETRY_DELAY,
+    SETTLE_RETRY_SECONDS,
+    DeliveryProcessor,
+    check_database,
+    lazy_sessions,
+)
 
 EVENT_ID = uuid.UUID("0b5f4a5e-8f43-4c1b-9f0e-2d7a1c3b4e5f")
 SECRET = "db-secret-zz9"  # noqa: S105 - fake
@@ -34,12 +56,31 @@ class FakeSession:
         self.calls.append("commit")
 
 
+class FakeTransport:
+    def __init__(self, calls: list[str], outcome: Any) -> None:
+        self.calls = calls
+        self.outcome = outcome
+
+    def send(self, *_: object) -> OutboundResponse:
+        self.calls.append("send")
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return cast(OutboundResponse, self.outcome)
+
+
+WEBHOOK = OutboundWebhook(f"https://r.example.com/{SECRET}", "", (), b"", 10)
+OK = OutboundResponse(200, SECRET.encode(), truncated=False)
+
+
 def _install(
     monkeypatch: pytest.MonkeyPatch,
     calls: list[str],
     result: Any,
-    released: bool | Exception = True,
-) -> None:
+    settled: Any = EventStatus.DELIVERED,
+) -> list[AttemptResult]:
+    """Fake database steps; returns the outcomes they are given."""
+    outcomes: list[AttemptResult] = []
+
     class FakeClaimer:
         def __init__(self, _: object) -> None: ...
 
@@ -49,22 +90,42 @@ def _install(
                 raise result
             return result
 
-        def release(self, claim: DeliveryClaim) -> bool:
+        def load_request(self, claim: DeliveryClaim) -> OutboundWebhook:
+            calls.append("load")
+            return WEBHOOK
+
+        def settle(self, claim: DeliveryClaim, outcome: AttemptResult, delay: timedelta) -> Any:
+            calls.append("settle")
+            assert delay == RETRY_DELAY
+            outcomes.append(outcome)
+            now = settled.pop(0) if isinstance(settled, list) else settled
+            if isinstance(now, Exception):
+                raise now
+            return now
+
+        def release(self, claim: DeliveryClaim, error_type: str, delay: timedelta) -> Any:
             calls.append("release")
-            if isinstance(released, Exception):
-                raise released
-            return released
+            if isinstance(settled, Exception):
+                raise settled
+            return settled
 
     monkeypatch.setattr(delivery, "DeliveryClaimer", FakeClaimer)
+    monkeypatch.setattr("app.workers.delivery.time.sleep", lambda _: calls.append("wait"))
+    return outcomes
 
 
 def _claim() -> DeliveryClaim:
-    return DeliveryClaim(EVENT_ID, TenantContext(uuid.uuid4()), 1, 3, uuid.uuid4())
+    return DeliveryClaim(EVENT_ID, TenantContext(uuid.uuid4()), 1, 3, uuid.uuid4(), 8)
 
 
-def _run(calls: list[str], caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+def _run(
+    calls: list[str], caplog: pytest.LogCaptureFixture, outcome: Any = OK
+) -> list[logging.LogRecord]:
+    transport = cast(OutboundTransport, FakeTransport(calls, outcome))
     with caplog.at_level(logging.INFO, logger="app.workers.delivery"):
-        DeliveryProcessor(lambda: FakeSession(calls))(EVENT_ID)  # type: ignore[arg-type, return-value]
+        DeliveryProcessor(lambda: cast(Session, FakeSession(calls)), transport)(EVENT_ID)
+    for record in caplog.records:
+        assert SECRET not in repr(vars(record))
     return caplog.records
 
 
@@ -73,7 +134,56 @@ def test_lease_outlives_the_task_hard_limit() -> None:
     assert DELIVERY_LEASE >= timedelta(seconds=TASK_TIME_LIMIT_SECONDS + 30)
 
 
-def test_claim_commits_before_the_release_transaction(
+def test_longest_request_ends_well_before_the_task_soft_limit() -> None:
+    # The rest is for the database: normally milliseconds, but tries and waits add up.
+    assert MAX_TIMEOUT_SECONDS + sum(SETTLE_RETRY_SECONDS) <= TASK_SOFT_TIME_LIMIT_SECONDS / 2
+
+
+def test_deploy_waits_for_a_running_task() -> None:
+    compose = (Path(__file__).parents[4] / "docker-compose.yml").read_text()
+    [grace] = re.findall(r"stop_grace_period: (\d+)s", compose)
+    assert int(grace) > TASK_TIME_LIMIT_SECONDS
+
+
+def test_event_that_we_sent_ourselves_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(sys.modules[__name__], "WEBHOOK", replace(WEBHOOK, loops=True))
+    outcomes = _install(monkeypatch, calls, _claim(), EventStatus.RETRY_SCHEDULED)
+
+    _run(calls, caplog)
+
+    assert "send" not in calls
+    assert [o.error_type for o in outcomes] == ["loop_detected"]
+
+
+def test_outcome_is_saved_after_a_short_database_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[str] = []
+    down = OperationalError(SECRET, {}, Exception(SECRET))
+    _install(monkeypatch, calls, _claim(), [down, EventStatus.DELIVERED])
+
+    records = _run(calls, caplog)
+
+    assert calls.count("send") == 1
+    assert [r.msg for r in records] == [
+        "delivery_claimed",
+        "delivery_settle_failed",
+        "delivery_attempt_finished",
+    ]
+
+
+def test_soft_time_limit_while_saving_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _install(monkeypatch, [], _claim(), SoftTimeLimitExceeded())
+
+    assert _run([], caplog)[-1].msg == "delivery_settle_interrupted"
+
+
+def test_no_transaction_is_open_while_sending(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     calls: list[str] = []
@@ -81,19 +191,68 @@ def test_claim_commits_before_the_release_transaction(
 
     records = _run(calls, caplog)
 
-    assert calls == ["claim", "commit", "close", "release", "commit", "close"]
-    assert [r.msg for r in records] == ["delivery_claimed", "delivery_released"]
+    assert calls == [
+        *("claim", "load", "commit", "close"),
+        "send",
+        *("settle", "commit", "close"),
+    ]
+    assert [r.msg for r in records] == ["delivery_claimed", "delivery_attempt_finished"]
     assert vars(records[0])["event_id"] == str(EVENT_ID)
     assert vars(records[0])["generation"] == 1
     assert vars(records[0])["attempt_number"] == 3
+    assert (vars(records[1])["status"], vars(records[1])["error"]) == ("delivered", "none")
 
 
-def test_lost_claim_is_logged(
+@pytest.mark.parametrize("kind", [k for k in FailureKind if k is not FailureKind.PROXY_UNAVAILABLE])
+def test_failed_request_uses_the_attempt(
+    kind: FailureKind, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[str] = []
+    outcomes = _install(monkeypatch, calls, _claim(), EventStatus.RETRY_SCHEDULED)
+
+    records = _run(calls, caplog, OutboundError(kind))
+
+    assert [o.error_type for o in outcomes] == [kind.value]
+    assert "release" not in calls
+    assert vars(records[-1])["error"] == kind.value
+
+
+def test_unavailable_proxy_releases_the_claim_and_is_an_error(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _install(monkeypatch, [], _claim(), released=False)
+    calls: list[str] = []
+    _install(monkeypatch, calls, _claim(), True)
 
-    assert [r.msg for r in _run([], caplog)] == ["delivery_claimed", "delivery_claim_lost"]
+    records = _run(calls, caplog, OutboundError(FailureKind.PROXY_UNAVAILABLE))
+
+    assert "release" in calls and "settle" not in calls
+    assert (records[-1].msg, records[-1].levelname) == ("delivery_not_sent", "ERROR")
+
+
+def test_soft_time_limit_while_sending_is_recorded_as_a_timeout(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    outcomes = _install(monkeypatch, [], _claim(), EventStatus.RETRY_SCHEDULED)
+
+    _run([], caplog, SoftTimeLimitExceeded())
+
+    assert [o.error_type for o in outcomes] == ["timeout"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "lost"), [(OK, None), (OutboundError(FailureKind.PROXY_UNAVAILABLE), False)]
+)
+def test_lost_claim_is_logged(
+    outcome: Any,
+    lost: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _install(monkeypatch, [], _claim(), lost)
+
+    records = _run([], caplog, outcome)
+
+    assert [r.msg for r in records] == ["delivery_claimed", "delivery_claim_lost"]
 
 
 @pytest.mark.parametrize("refusal", list(ClaimRefusal))
@@ -136,16 +295,25 @@ def test_missing_grant_is_logged_as_an_error(
     assert SECRET not in repr(vars(record))
 
 
-def test_failed_release_is_not_reported_as_a_failed_claim(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("outcome", "messages"),
+    [
+        (OK, ["delivery_settle_failed"] * 3),
+        (OutboundError(FailureKind.PROXY_UNAVAILABLE), ["delivery_release_failed"]),
+    ],
+)
+def test_failed_write_is_not_reported_as_a_failed_claim(
+    outcome: Any,
+    messages: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _install(monkeypatch, [], _claim(), released=OperationalError(SECRET, {}, Exception(SECRET)))
+    _install(monkeypatch, [], _claim(), OperationalError(SECRET, {}, Exception(SECRET)))
 
-    records = _run([], caplog)
+    records = _run([], caplog, outcome)
 
-    assert [r.msg for r in records] == ["delivery_claimed", "delivery_release_failed"]
+    assert [r.msg for r in records] == ["delivery_claimed", *messages]
     assert vars(records[1])["attempt_number"] == 3
-    assert SECRET not in repr(vars(records[1]))
 
 
 def test_worker_refuses_to_start_when_the_database_is_unreachable(

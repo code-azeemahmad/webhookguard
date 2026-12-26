@@ -51,11 +51,15 @@ class OutboxRecord(TenantOwned, Base):
 
     # id and user_id (tenant owner) come from TenantOwned.
     event_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("statement_timestamp()")
+    )
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # When the record may next be claimed: creation, then claim time + lease, or failure
     # time + backoff (ADR-024). Always from the database clock, which claims compare it to.
-    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("statement_timestamp()")
+    )
     # The dispatcher claim currently holding the record, if any.
     claim_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     publish_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))

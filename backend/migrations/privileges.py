@@ -16,6 +16,8 @@ from sqlalchemy import Connection, text
 
 # Tables the application may insert into and read, but never change (ADR-019).
 APPEND_ONLY_TABLES = ("audit_logs",)
+# Tables only the worker writes (ADR-028).
+READ_ONLY_TABLES = ("delivery_attempts",)
 # PostgreSQL unquoted-identifier shape; rejects anything that could break out of quoting.
 ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
@@ -38,17 +40,61 @@ DISPATCHER_OUTBOX_UPDATE = (
     "publish_attempts",
     "last_publish_error",
 )
-# What DeliveryClaimer reads and writes. No bodies, headers, destinations or token hashes:
-# T032 adds what sending needs.
+# What DeliveryClaimer reads and writes, including what it sends (ADR-028). No token hashes,
+# names or dedupe keys. Attempts can be added and completed, never deleted.
 WORKER_EVENT_UPDATE = (
     "status",
     "attempt_count",
     "next_attempt_at",
     "claim_token",
     "lease_expires_at",
+    "delivered_at",
+    "last_error",
 )
-WORKER_EVENT_SELECT = ("id", "user_id", "endpoint_id", "current_generation", *WORKER_EVENT_UPDATE)
-WORKER_ENDPOINT_SELECT = ("id", "user_id", "max_attempts", "paused_at", "deleted_at")
+WORKER_EVENT_SELECT = (
+    "id",
+    "user_id",
+    "endpoint_id",
+    "current_generation",
+    "status",
+    "attempt_count",
+    "next_attempt_at",
+    "claim_token",
+    "lease_expires_at",
+    "query_string",
+    "headers",
+    "body",
+)
+WORKER_ENDPOINT_SELECT = (
+    "id",
+    "user_id",
+    "max_attempts",
+    "paused_at",
+    "deleted_at",
+    "destination_url",
+    "timeout_seconds",
+)
+WORKER_ATTEMPT_INSERT = (
+    "id",
+    "user_id",
+    "event_id",
+    "generation",
+    "attempt_number",
+    "status",
+    "started_at",
+)
+WORKER_ATTEMPT_UPDATE = (
+    "status",
+    "started_at",
+    "completed_at",
+    "http_status_code",
+    "duration_ms",
+    "response_headers",
+    "response_body_excerpt",
+    "error_type",
+)
+# To find an attempt and see that it has no outcome yet; not the stored responses.
+WORKER_ATTEMPT_SELECT = ("event_id", "generation", "attempt_number", "status")
 WORKER_USER_SELECT = ("id", "is_active")  # deactivated accounts' events are held (ADR-026)
 # What StalledEventRequeuer reads, and the outbox record it adds. It can change no row.
 SWEEPER_SELECT = {
@@ -64,7 +110,8 @@ SWEEPER_SELECT = {
     "users": ("id", "is_active"),
     "outbox": ("event_id", "published_at"),
 }
-SWEEPER_OUTBOX_INSERT = ("id", "user_id", "event_id", "created_at", "available_at")
+# Not the times: the database sets them, so a record cannot jump the queue or lie in the future.
+SWEEPER_OUTBOX_INSERT = ("id", "user_id", "event_id")
 
 
 def _quoted_role(connection: Connection, role: str, setting: str) -> str:
@@ -78,13 +125,15 @@ def restrict_app_role(connection: Connection, role: str) -> None:
     connection.execute(
         text(f"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON alembic_version FROM {quoted}")
     )
-    for table in APPEND_ONLY_TABLES:
+    revoked = {t: "UPDATE, DELETE, TRUNCATE" for t in APPEND_ONLY_TABLES}
+    revoked |= {t: "INSERT, UPDATE, DELETE, TRUNCATE" for t in READ_ONLY_TABLES}
+    for table, privileges in revoked.items():
         # Absent when migrated to a revision before the table existed.
         if connection.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar() is None:
             continue
         # Constant table names; FK cascades still run (they use the owner's privileges).
         connection.execute(
-            text(f"REVOKE UPDATE, DELETE, TRUNCATE ON {table} FROM {quoted}")  # noqa: S608
+            text(f"REVOKE {privileges} ON {table} FROM {quoted}")  # noqa: S608
         )
 
 
@@ -126,16 +175,21 @@ def grant_dispatcher_role(connection: Connection, role: str) -> None:
 def grant_worker_role(connection: Connection, role: str) -> None:
     """Column-level access for delivery claims, and nothing else on those tables.
 
-    Replaces earlier grants; before 0009 the role is left with none.
+    Replaces earlier grants; before 0011 the role is left with none.
     """
     quoted = _quoted_role(connection, role, "MIGRATION_WORKER_ROLE")
-    _revoke_all(connection, quoted, ("webhook_events", "webhook_endpoints", "users"))
-    if not _has_column(connection, "webhook_events", "claim_token"):
+    _revoke_all(
+        connection, quoted, ("webhook_events", "webhook_endpoints", "users", "delivery_attempts")
+    )
+    if not _has_column(connection, "delivery_attempts", "id"):
         return
     _grant(connection, quoted, "SELECT", "webhook_events", WORKER_EVENT_SELECT)
     _grant(connection, quoted, "UPDATE", "webhook_events", WORKER_EVENT_UPDATE)
     _grant(connection, quoted, "SELECT", "webhook_endpoints", WORKER_ENDPOINT_SELECT)
     _grant(connection, quoted, "SELECT", "users", WORKER_USER_SELECT)
+    _grant(connection, quoted, "SELECT", "delivery_attempts", WORKER_ATTEMPT_SELECT)
+    _grant(connection, quoted, "INSERT", "delivery_attempts", WORKER_ATTEMPT_INSERT)
+    _grant(connection, quoted, "UPDATE", "delivery_attempts", WORKER_ATTEMPT_UPDATE)
 
 
 def grant_sweeper_role(connection: Connection, role: str) -> None:

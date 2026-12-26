@@ -1,6 +1,7 @@
 """Outbound transport over real sockets and TLS (T031, ADR-026)."""
 
 import logging
+import signal
 import socket
 import ssl
 import struct
@@ -9,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 
 from app.common.config import AppEnv, WorkerSettings
 from app.modules.delivery.transport import (
@@ -72,13 +74,33 @@ def test_posts_exact_bytes_through_the_proxy(
 
     response = _send(transport, headers=(("content-type", "application/json"),), body=body)
 
-    assert response == OutboundResponse(status_code=200, body=b"ok", truncated=False)
+    assert response == OutboundResponse(
+        status_code=200, body=b"ok", truncated=False, headers=(("Content-Length", "2"),)
+    )
     # The proxy gets the name, not an address: it resolves, checks and connects in one step.
     assert receiver.connects == [f"CONNECT {RECEIVER_HOST}:443 HTTP/1.1"]
     [(head, received)] = receiver.requests
     assert received == body
     assert head.startswith(f"POST /hook?key={SECRET} HTTP/1.1\r\n".encode())
     assert b"content-type: application/json" in head.lower()
+
+
+@pytest.mark.parametrize(
+    ("url", "query", "target"),
+    [
+        (f"https://{RECEIVER_HOST}/h", "a=1&a=%20", "/h?a=1&a=%20"),
+        (f"https://{RECEIVER_HOST}/h?key=k", "a=1", "/h?key=k&a=1"),
+        (f"https://{RECEIVER_HOST}", "a=1", "/?a=1"),
+        # Longer than a destination URL may be: that limit is not for captured queries.
+        (f"https://{RECEIVER_HOST}/h", "q=" + "x" * 8000, "/h?q=" + "x" * 8000),
+    ],
+)
+def test_captured_query_follows_the_urls_own(
+    receiver: TlsReceiver, transport: OutboundTransport, url: str, query: str, target: str
+) -> None:
+    transport.send(url, (), b"", 5, query)
+
+    assert receiver.requests[0][0].split(b" ")[1] == target.encode()
 
 
 def test_headers_describing_the_connection_cannot_be_injected(
@@ -93,6 +115,8 @@ def test_headers_describing_the_connection_cannot_be_injected(
             ("Connection", "upgrade"),
             ("Proxy-Authorization", "Basic eDp5"),
             ("Accept-Encoding", "gzip"),
+            ("Transfer_Encoding", "chunked"),
+            ("proxy_authorization", "Basic eDp5"),
             ("X-Event", "first"),
             ("X-Event", "caf\xe9"),
         ),
@@ -257,28 +281,64 @@ def _drip(conn: ssl.SSLSocket, head: bytes) -> None:
         conn.sendall(b"x")
 
 
-@pytest.mark.parametrize(
-    "head",
-    [
-        b"HTTP/1.1 200 OK\r\nX-Slow: ",  # headers never finish
-        b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n",  # body never finishes
-    ],
-)
 def test_timeout_covers_the_whole_exchange(
-    receiver: TlsReceiver, transport: OutboundTransport, head: bytes
+    receiver: TlsReceiver, transport: OutboundTransport
 ) -> None:
     # Each byte arrives quickly, so a per-read timeout alone would never fire.
-    receiver.respond = lambda conn: _drip(conn, head)
+    receiver.respond = lambda conn: _drip(conn, b"HTTP/1.1 200 OK\r\nX-Slow: ")
     started = time.monotonic()
 
     assert _failure(transport, timeout=1) is FailureKind.TIMEOUT
     assert time.monotonic() - started < 3
 
 
+@pytest.mark.parametrize("stalls", [True, False])
+@pytest.mark.parametrize("status", [200, 503])
+def test_status_counts_even_if_the_body_never_finishes(
+    receiver: TlsReceiver, transport: OutboundTransport, status: int, stalls: bool
+) -> None:
+    # The destination has processed the event: sending it again would be a duplicate.
+    head = f"HTTP/1.1 {status} X\r\nContent-Length: 500\r\n\r\n".encode()
+    receiver.respond = lambda conn: _drip(conn, head) if stalls else conn.sendall(head + b"x")
+    started = time.monotonic()
+
+    response = _send(transport, timeout=1)
+
+    assert (response.status_code, response.truncated) == (status, True)
+    assert set(response.body) == {ord("x")}
+    assert time.monotonic() - started < 3
+
+
+def test_task_time_limit_interrupts_a_request(
+    receiver: TlsReceiver, transport: OutboundTransport
+) -> None:
+    # As Celery does it: a signal handler that raises, while asyncio runs.
+    def on_alarm(*_: object) -> None:
+        raise SoftTimeLimitExceeded
+
+    receiver.respond = lambda conn: _drip(conn, b"HTTP/1.1 200 OK\r\nX-Slow: ")
+    previous = signal.signal(signal.SIGALRM, on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
+    try:
+        with pytest.raises(SoftTimeLimitExceeded):
+            _send(transport, timeout=5)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_ipv6_literal_is_blocked_before_connecting(
+    receiver: TlsReceiver, transport: OutboundTransport
+) -> None:
+    assert _failure(transport, "https://[2606:4700:4700::1111]/h") is FailureKind.BLOCKED
+    assert receiver.connects == []
+
+
 @pytest.mark.parametrize(
     ("reply", "kind"),
     [
         (b"407 Request rejected by proxy", FailureKind.BLOCKED),
+        (b"400 Bad Request", FailureKind.BLOCKED),
         (b"504 Gateway timeout", FailureKind.TIMEOUT),
         (b"502 Bad gateway", FailureKind.CONNECTION),
         (b"429 Too Many Requests", FailureKind.PROXY_UNAVAILABLE),

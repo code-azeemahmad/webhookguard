@@ -2,6 +2,25 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Real delivery and attempt history (T032)
+### Added
+- The worker sends captured events to their destinations. ADR-028.
+- Table `delivery_attempts`, and `delivered_at` / `last_error` on events (migration `0011`).
+- Delivery headers `X-WebhookGuard-Event-Id` (stable, for ignoring duplicates) and `X-WebhookGuard-Attempt`.
+
+### Changed
+- Failed sends are retried after 5 minutes, up to the endpoint's `max_attempts`; then the event is `dead`.
+- An outage of our own egress proxy uses none of the customer's attempts.
+- The worker needs `EGRESS_PROXY_URL` in every environment, and gets 130 s to stop (`stop_grace_period`).
+- Captured headers that differ from an excluded name only by `_` instead of `-` are no longer stored.
+
+### Security
+- The worker's database role can now read payloads and destinations. It cannot delete attempts or read stored responses.
+- The sweeper's database role can no longer choose the times of outbox records.
+
+### Operations
+- **After upgrading, events that are still pending are sent, however old they are.** Pause endpoints first if that is not wanted.
+
 ## 2026-12-26 — Sweeper recovery (T035)
 ### Added
 - `sweeper` process and Compose service: queues events again after a lost message, a crashed worker, a due retry, or the end of a pause or deactivation. ADR-027.

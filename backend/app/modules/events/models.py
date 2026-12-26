@@ -28,6 +28,7 @@ METHOD_MAX_LENGTH = 16
 STATUS_MAX_LENGTH = 16
 DEDUPE_OUTCOME_MAX_LENGTH = 16
 DEDUPE_KEY_MAX_LENGTH = 512
+LAST_ERROR_MAX_LENGTH = 32
 
 
 class DedupeOutcome(StrEnum):
@@ -75,6 +76,10 @@ class WebhookEvent(TenantOwned, Base):
         CheckConstraint(
             "(status = 'retry_scheduled') = (next_attempt_at IS NOT NULL)",
             name="next_attempt_iff_scheduled",
+        ),
+        CheckConstraint(
+            "(status = 'delivered') = (delivered_at IS NOT NULL)",
+            name="delivered_at_iff_delivered",
         ),
         CheckConstraint("jsonb_typeof(headers) = 'array'", name="headers_array"),
         CheckConstraint(
@@ -130,5 +135,8 @@ class WebhookEvent(TenantOwned, Base):
     # The delivery claim currently holding the event, and when it may be taken over.
     claim_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Why the latest attempt failed, e.g. "http_503" or "timeout" (ADR-028). Never details.
+    last_error: Mapped[str | None] = mapped_column(String(LAST_ERROR_MAX_LENGTH), default=None)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

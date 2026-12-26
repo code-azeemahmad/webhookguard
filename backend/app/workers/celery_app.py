@@ -51,7 +51,9 @@ def celery_config(broker_url: str) -> dict[str, Any]:
         "task_acks_late": True,
         "task_reject_on_worker_lost": True,
         "worker_prefetch_multiplier": 1,
-        "worker_cancel_long_running_tasks_on_connection_loss": True,
+        # True would kill requests in progress whenever Redis drops the connection. The
+        # redelivered message is harmless: the claim refuses it (ADR-028).
+        "worker_cancel_long_running_tasks_on_connection_loss": False,
         "task_time_limit": TASK_TIME_LIMIT_SECONDS,
         "task_soft_time_limit": TASK_SOFT_TIME_LIMIT_SECONDS,
         "task_queues": (Queue(DELIVERY_QUEUE, exchange, routing_key=DELIVERY_QUEUE),),

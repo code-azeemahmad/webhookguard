@@ -20,7 +20,7 @@ import httpx
 
 from app.common.config import WorkerSettings
 from app.modules.endpoints.destinations import InvalidDestinationError, validate_destination_url
-from app.modules.ingestion.request_capture import HOP_BY_HOP_HEADERS
+from app.modules.ingestion.request_capture import HOP_BY_HOP_HEADERS, header_key
 
 MAX_RESPONSE_BYTES = 65_536
 # Set here for each request. Anything else describing the connection is dropped.
@@ -29,14 +29,15 @@ _PROXY_HEADER_PREFIX = "proxy-"
 
 
 class FailureKind(StrEnum):
-    """Why no response was obtained. Values are logged and will be stored (T032)."""
+    """Why no response was obtained. Values are logged and stored (ADR-028)."""
 
     BLOCKED = "blocked"  # the destination is not allowed (URL, port or resolved address)
     TIMEOUT = "timeout"
     CONNECTION = "connection"  # DNS failure, refused, reset
     TLS = "tls"
     PROTOCOL = "protocol"  # not valid HTTP, in either direction
-    PROXY_UNAVAILABLE = "proxy_unavailable"  # our fault, not the destination's
+    # Our fault, not the destination's. The tunnel never opened, so nothing was sent.
+    PROXY_UNAVAILABLE = "proxy_unavailable"
 
 
 class OutboundError(Exception):
@@ -50,9 +51,11 @@ class OutboundResponse:
     status_code: int
     body: bytes  # as sent (never decompressed), up to the limit
     truncated: bool
+    headers: tuple[tuple[str, str], ...] = ()
 
 
-# Smokescreen's answers to a refused CONNECT. Other statuses are the proxy's own trouble.
+# Smokescreen's answers to a refused CONNECT. Any other 4xx but 429 is about the destination
+# too; the rest is the proxy's own trouble.
 _PROXY_STATUS_KINDS = {
     "407": FailureKind.BLOCKED,
     "502": FailureKind.CONNECTION,
@@ -73,25 +76,45 @@ class OutboundTransport:
         self._ssl_context = ssl_context or httpx.create_ssl_context(trust_env=False)
 
     def send(
-        self, url: str, headers: Iterable[tuple[str, str]], body: bytes, timeout_seconds: float
+        self,
+        url: str,
+        headers: Iterable[tuple[str, str]],
+        body: bytes,
+        timeout_seconds: float,
+        query_string: str = "",
     ) -> OutboundResponse:
         """POST ``body`` unchanged and return whatever the destination answers, redirects
-        included. Raises OutboundError if there is no complete answer in time.
+        included. Raises OutboundError if no answer arrives in time. Once the status and
+        headers are here they are the answer, even if the body then stalls or breaks off.
 
-        Any error except ``BLOCKED`` may come after the destination received the request.
+        ``query_string`` (already percent-encoded) follows the URL's own query. Any error
+        except ``BLOCKED`` and ``PROXY_UNAVAILABLE`` may come after the destination received
+        the request.
         """
         progress = _Progress()
         try:
             # Checked again: the stored URL may predate the current rules.
-            request = _build_request(validate_destination_url(url), headers, body, progress)
+            checked = validate_destination_url(url)
+            if b":" in httpx.URL(checked).raw_host:
+                # HTTPCore sends IPv6 literals to the proxy without their brackets.
+                raise InvalidDestinationError("IPv6 literals are not supported")
+            target = _with_query(checked, query_string)
+            request = _build_request(target, headers, body, progress)
         except InvalidDestinationError:
             raise OutboundError(FailureKind.BLOCKED) from None
         try:
-            return asyncio.run(self._exchange(request, timeout_seconds))
+            asyncio.run(self._exchange(request, timeout_seconds, progress))
         except (TimeoutError, httpx.HTTPError, ssl.SSLError) as exc:
+            if progress.answer is not None:
+                return progress.answer
             raise OutboundError(_classify(exc, progress)) from None
+        if progress.answer is None:  # pragma: no cover - set by every completed exchange
+            raise OutboundError(FailureKind.PROTOCOL)
+        return progress.answer
 
-    async def _exchange(self, request: httpx.Request, timeout_seconds: float) -> OutboundResponse:
+    async def _exchange(
+        self, request: httpx.Request, timeout_seconds: float, progress: "_Progress"
+    ) -> None:
         # asyncio only for this deadline: HTTPX timeouts apply to each read, so a destination
         # sending one byte at a time could otherwise hold the worker indefinitely. The one step
         # it cannot cut short is a stalled lookup of the proxy's own name.
@@ -103,26 +126,33 @@ class OutboundTransport:
             ) as http:
                 response = await http.handle_async_request(request)
                 try:
-                    return await self._read(response)
+                    await self._read(response, progress)
                 finally:
                     await response.aclose()
 
-    async def _read(self, response: httpx.Response) -> OutboundResponse:
+    async def _read(self, response: httpx.Response, progress: "_Progress") -> None:
+        limit = self._max_response_bytes
+        headers = tuple(
+            (name.decode("latin-1"), value.decode("latin-1"))
+            for name, value in response.headers.raw
+        )
         body = b""
+        progress.answer = OutboundResponse(response.status_code, body, True, headers)
         async for chunk in response.aiter_raw():  # raw: never expand a compressed body
             body += chunk
-            if len(body) > self._max_response_bytes:
-                break
-        limit = self._max_response_bytes
-        return OutboundResponse(response.status_code, body[:limit], truncated=len(body) > limit)
+            progress.answer = OutboundResponse(response.status_code, body[:limit], True, headers)
+            if len(body) > limit:
+                return
+        progress.answer = OutboundResponse(response.status_code, body, False, headers)
 
 
 class _Progress:
-    """Whether the proxy has opened the tunnel, from HTTPCore's ``trace`` events. Before that,
-    a failure is the proxy's; after it, the destination's."""
+    """How far the exchange got. Until the proxy has opened the tunnel (known from HTTPCore's
+    ``trace`` events) a failure is the proxy's; after it, the destination's."""
 
     def __init__(self) -> None:
         self.tunnel_open = False
+        self.answer: OutboundResponse | None = None  # as much of it as has arrived
 
     async def trace(self, event: str, _info: dict[str, Any]) -> None:
         if event == "proxy.start_tls.started":
@@ -135,6 +165,17 @@ def create_outbound_transport(settings: WorkerSettings) -> OutboundTransport:
     return OutboundTransport(settings.egress_proxy_url)
 
 
+def _describes_connection(key: str) -> bool:
+    return key in _OWN_HEADERS or key.startswith(_PROXY_HEADER_PREFIX)
+
+
+def _with_query(url: str, query_string: str) -> str:
+    """After validation, because the URL's length limit does not apply to a captured query."""
+    if not query_string:
+        return url
+    return f"{url}{'&' if '?' in url else '?'}{query_string}"
+
+
 def _build_request(
     url: str, headers: Iterable[tuple[str, str]], body: bytes, progress: _Progress
 ) -> httpx.Request:
@@ -143,7 +184,7 @@ def _build_request(
     kept = [
         (name.encode("latin-1"), value.encode("latin-1"))
         for name, value in headers
-        if name.lower() not in _OWN_HEADERS and not name.lower().startswith(_PROXY_HEADER_PREFIX)
+        if not _describes_connection(header_key(name))
     ]
     # Host is set here because HTTPX would decode an internationalised name to build it, and
     # some names that resolve (emoji, for example) cannot be decoded.
@@ -157,7 +198,10 @@ def _classify(exc: Exception, progress: _Progress) -> FailureKind:
     if isinstance(exc, TimeoutError | httpx.TimeoutException):
         return FailureKind.TIMEOUT
     if isinstance(exc, httpx.ProxyError):  # a refused CONNECT, never a destination's own 407
-        return _PROXY_STATUS_KINDS.get(str(exc)[:3], FailureKind.PROXY_UNAVAILABLE)
+        status = str(exc)[:3]
+        refused = status.startswith("4") and status != "429"
+        default = FailureKind.BLOCKED if refused else FailureKind.PROXY_UNAVAILABLE
+        return _PROXY_STATUS_KINDS.get(status, default)
     if not progress.tunnel_open:
         return FailureKind.PROXY_UNAVAILABLE
     if isinstance(exc, httpx.ProtocolError):

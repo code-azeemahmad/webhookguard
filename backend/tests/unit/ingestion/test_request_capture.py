@@ -74,6 +74,10 @@ def test_keeps_end_to_end_headers_in_order_with_duplicates() -> None:
         "x-forwarded-host",
         "x-forwarded-anything",
         "x-wg-request-id",
+        # the same names to a CGI-style receiver
+        "proxy_authorization",
+        "transfer_encoding",
+        "x_forwarded_for",
     ],
 )
 def test_drops_credential_hop_by_hop_and_proxy_headers(name: str) -> None:

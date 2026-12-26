@@ -8,7 +8,8 @@ both use this claim, so there is one path into ``processing`` (ADR-006).
 A claim commits before any work starts and counts as an attempt even if the worker then
 crashes, so an event that kills its workers ends up ``dead`` instead of looping. Every later
 write matches the claim token and generation, so a worker whose lease was taken over changes
-nothing. Times come from the database clock. Callers own the transaction.
+nothing. Each claim and its outcome also update the attempt history (ADR-028). Times come
+from the database clock. Callers own the transaction.
 """
 
 import uuid
@@ -22,6 +23,14 @@ from sqlalchemy.orm import Session
 
 from app.db.tenancy import TenantContext
 from app.modules.auth.models import User
+from app.modules.delivery.attempts import AttemptRecorder
+from app.modules.delivery.forwarding import (
+    WORKER_LOST_ERROR,
+    AttemptResult,
+    OutboundWebhook,
+    forwarded_headers,
+    is_own_delivery,
+)
 from app.modules.endpoints.models import WebhookEndpoint
 from app.modules.events.models import EventStatus, WebhookEvent
 from app.modules.events.states import TERMINAL_STATUSES, ensure_transition
@@ -39,6 +48,7 @@ class DeliveryClaim:
     generation: int
     attempt_number: int
     token: uuid.UUID
+    max_attempts: int
 
 
 class ClaimRefusal(StrEnum):
@@ -55,10 +65,11 @@ class ClaimRefusal(StrEnum):
 
 
 class DeliveryClaimer:
-    """System process: claims one event for a delivery attempt."""
+    """System process: claims one event for a delivery attempt, and settles it."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
+        self._attempts = AttemptRecorder(session)
 
     def claim(
         self, event_id: uuid.UUID, token: uuid.UUID, lease: timedelta
@@ -75,7 +86,7 @@ class DeliveryClaimer:
             return ClaimRefusal.LEASED
         # Before paused: a deleted endpoint can never be resumed (ADR-018).
         if row.deleted_at is not None:
-            self._move(event_id, status, EventStatus.CANCELLED)
+            self._move(event_id, status, EventStatus.CANCELLED, **self._abandon(event_id, row))
             return ClaimRefusal.CANCELLED
         if not row.is_active:
             return ClaimRefusal.ACCOUNT_INACTIVE
@@ -84,7 +95,7 @@ class DeliveryClaimer:
         if row.scheduled_later:
             return ClaimRefusal.NOT_DUE
         if row.attempt_count >= row.max_attempts:
-            self._move(event_id, status, EventStatus.DEAD)
+            self._move(event_id, status, EventStatus.DEAD, **self._abandon(event_id, row))
             return ClaimRefusal.EXHAUSTED
 
         attempt_number = row.attempt_count + 1
@@ -95,43 +106,86 @@ class DeliveryClaimer:
             attempt_count=attempt_number,
             claim_token=token,
             lease_expires_at=_NOW + lease,
+            **self._abandon(event_id, row),
         )
+        if not self._attempts.start(event_id):
+            raise RuntimeError("this attempt number already has an outcome")
         return DeliveryClaim(
             event_id=event_id,
             tenant=TenantContext(tenant_id=row.user_id),
             generation=row.current_generation,
             attempt_number=attempt_number,
             token=token,
+            max_attempts=row.max_attempts,
         )
 
-    def release(self, claim: DeliveryClaim) -> bool:
-        """Undo a claim whose attempt never started, refunding it. False if the claim is lost.
+    def load_request(self, claim: DeliveryClaim) -> OutboundWebhook:
+        """What to send. Call it in the claim's own transaction."""
+        row = self._payload(claim.event_id, claim.tenant.tenant_id)
+        if row is None:  # pragma: no cover - the claim holds the row lock
+            raise RuntimeError("claimed event not found")
+        return OutboundWebhook(
+            url=row.destination_url,
+            query_string=row.query_string,
+            headers=forwarded_headers(row.headers, claim.event_id, claim.attempt_number),
+            body=row.body,
+            timeout_seconds=row.timeout_seconds,
+            loops=is_own_delivery(row.headers),
+        )
+
+    def settle(
+        self, claim: DeliveryClaim, result: AttemptResult, retry_delay: timedelta
+    ) -> EventStatus | None:
+        """Record the outcome and move the event on: ``delivered``, ``retry_scheduled``, or
+        ``dead`` after the last attempt. None, and no change, if the claim is lost."""
+        values: dict[str, Any] = {"last_error": result.last_error}
+        if result.error_type is None:
+            new = EventStatus.DELIVERED
+            values["delivered_at"] = _NOW
+        elif claim.attempt_number >= claim.max_attempts:
+            new = EventStatus.DEAD
+        else:
+            new = EventStatus.RETRY_SCHEDULED
+            values["next_attempt_at"] = _NOW + retry_delay
+        if not self._finish(claim, new, **values):
+            return None
+        self._attempts.finish(claim.event_id, claim.generation, claim.attempt_number, result)
+        return new
+
+    def release(self, claim: DeliveryClaim, error_type: str, retry_delay: timedelta) -> bool:
+        """Undo a claim whose request was not sent, refunding the attempt, and try again after
+        ``retry_delay``. False if the claim is lost.
 
         Never call this once a request may have been sent: the attempt must stay counted.
         """
-        ensure_transition(EventStatus.PROCESSING, EventStatus.PENDING)
-        statement = (
-            update(WebhookEvent)
-            .where(
-                WebhookEvent.id == claim.event_id,
-                # Only a processing event holds a token (ck_webhook_events_claim_iff_processing).
-                WebhookEvent.claim_token == claim.token,
-                WebhookEvent.current_generation == claim.generation,
-            )
-            .values(
-                status=EventStatus.PENDING,
-                attempt_count=WebhookEvent.attempt_count - 1,
-                claim_token=None,
-                lease_expires_at=None,
-            )
+        released = self._finish(
+            claim,
+            EventStatus.RETRY_SCHEDULED,
+            attempt_count=WebhookEvent.attempt_count - 1,
+            next_attempt_at=_NOW + retry_delay,
+            last_error=error_type,
         )
-        return cast(CursorResult[Any], self._session.execute(statement)).rowcount == 1
+        if released:
+            self._attempts.mark_not_sent(
+                claim.event_id, claim.generation, claim.attempt_number, error_type
+            )
+        return released
 
     def verify_access(self) -> None:
         """Run the claim's own statements against no row, raising if the login, the schema or
         a column grant is wrong (PostgreSQL checks privileges even when nothing matches)."""
         self._lock(_NO_EVENT)
-        self._move(_NO_EVENT, EventStatus.PROCESSING, EventStatus.PENDING, attempt_count=0)
+        self._payload(_NO_EVENT, _NO_EVENT)
+        self._move(
+            _NO_EVENT,
+            EventStatus.PROCESSING,
+            EventStatus.PENDING,
+            attempt_count=0,
+            delivered_at=None,
+            last_error=None,
+        )
+        self._attempts.start(_NO_EVENT)
+        self._attempts.finish(_NO_EVENT, 1, 1, AttemptResult(duration_ms=0))
 
     def _lock(self, event_id: uuid.UUID) -> Row[Any] | None:
         """Lock the event row until the transaction ends; None if missing or locked.
@@ -165,6 +219,48 @@ class DeliveryClaimer:
             .with_for_update(of=WebhookEvent, key_share=True, skip_locked=True)
         )
         return cast(Row[Any] | None, self._session.execute(statement).one_or_none())
+
+    def _payload(self, event_id: uuid.UUID, tenant_id: uuid.UUID) -> Row[Any] | None:
+        statement = (
+            select(
+                WebhookEvent.query_string,
+                WebhookEvent.headers,
+                WebhookEvent.body,
+                WebhookEndpoint.destination_url,
+                WebhookEndpoint.timeout_seconds,
+            )
+            .join(
+                WebhookEndpoint,
+                and_(
+                    WebhookEndpoint.id == WebhookEvent.endpoint_id,
+                    WebhookEndpoint.user_id == WebhookEvent.user_id,
+                ),
+            )
+            .where(WebhookEvent.id == event_id, WebhookEvent.user_id == tenant_id)
+        )
+        return self._session.execute(statement).one_or_none()
+
+    def _abandon(self, event_id: uuid.UUID, row: Row[Any]) -> dict[str, Any]:
+        """Close the attempt of a worker whose lease ran out; the event columns to set."""
+        if row.status != EventStatus.PROCESSING:
+            return {}
+        self._attempts.mark_lost(event_id, row.current_generation, row.attempt_count)
+        return {"last_error": WORKER_LOST_ERROR}
+
+    def _finish(self, claim: DeliveryClaim, new: EventStatus, **values: Any) -> bool:
+        """End a claim that this worker still holds. False, and no change, if it is lost."""
+        ensure_transition(EventStatus.PROCESSING, new)
+        statement = (
+            update(WebhookEvent)
+            .where(
+                WebhookEvent.id == claim.event_id,
+                # Only a processing event holds a token (ck_webhook_events_claim_iff_processing).
+                WebhookEvent.claim_token == claim.token,
+                WebhookEvent.current_generation == claim.generation,
+            )
+            .values(status=new, claim_token=None, lease_expires_at=None, **values)
+        )
+        return cast(CursorResult[Any], self._session.execute(statement)).rowcount == 1
 
     def _move(
         self, event_id: uuid.UUID, current: EventStatus, new: EventStatus, **values: Any

@@ -103,6 +103,15 @@ Use database aggregation and bounded date ranges.
 - Behind Nginx, bodies over `MAX_REQUEST_SIZE` and over-long header lines are rejected at the edge with Nginx's own (non-JSON) responses.
 - Rate limits: T044.
 
+## Delivery requests (what destinations receive)
+Implemented in T032 (ADR-028).
+- `POST` to the endpoint's destination URL over HTTPS, with the exact captured body. The captured query string is appended to the URL's own.
+- Headers: every captured header except credentials (`Authorization`, `Proxy-Authorization`, `Cookie`), connection and proxy headers, plus:
+  - `X-WebhookGuard-Event-Id`: the event's ID, the same on every attempt. **Use it to ignore duplicates:** delivery is at-least-once.
+  - `X-WebhookGuard-Attempt`: the attempt number, from 1.
+- An event that WebhookGuard itself delivered is not forwarded again, so endpoints cannot be chained or form loops.
+- Answer with any 2xx within the endpoint's `timeout_seconds`. Anything else, redirects included, counts as a failure and is retried up to `max_attempts` times in total.
+
 ## Response conventions
 Success example:
 ```json

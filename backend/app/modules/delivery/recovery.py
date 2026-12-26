@@ -97,12 +97,13 @@ class StalledEventRequeuer:
         due_first = stalled.c.due_at.asc().nulls_last()
         turn = func.row_number().over(partition_by=stalled.c.user_id, order_by=due_first)
         batch = (
-            select(func.gen_random_uuid(), stalled.c.user_id, stalled.c.event_id, _NOW, _NOW)
+            select(func.gen_random_uuid(), stalled.c.user_id, stalled.c.event_id)
             .order_by(turn, due_first)
             .limit(limit)
         )
-        columns = ["id", "user_id", "event_id", "created_at", "available_at"]
-        # The database fills in the rest; Python-side defaults would need more column grants.
+        columns = ["id", "user_id", "event_id"]
+        # The database fills in the rest, the times included. Python-side defaults would need
+        # more column grants.
         new_records = insert(OutboxRecord).from_select(columns, batch, include_defaults=False)
         return new_records.returning(OutboxRecord.event_id)
 
