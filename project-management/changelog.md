@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Failure-injection tests (T036)
+### Added
+- Tests that kill a worker process, cut database connections at commit, send one message to many workers, and run everything together under random failures. No product code changed.
+
 ## 2026-12-26 — Index for listing events by status
 ### Changed
 - Listing `dead` or `cancelled` events no longer reads the whole table.
