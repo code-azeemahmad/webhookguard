@@ -61,7 +61,7 @@ Apply distributed rate limits and account quotas to login, registration, ingesti
 - Use least-privilege service accounts and container permissions. Use a separate schema-owner database role for migrations (`MIGRATION_DATABASE_URL`) and a DML-only role for the application.
 - The dispatcher and the worker have their own database roles, limited to the columns their claims use (ADR-024, ADR-025). Task messages are hints: tenant and state always come from PostgreSQL.
 - Restrict `/health/ready` to internal callers at the ingress (it uses a pooled DB connection).
-- Audit endpoint changes, pause/resume, replay, and key revocation.
+- Audit endpoint changes, pause/resume, replay, and key revocation. Logins and logouts are audited too; failed logins are logged (ADR-040).
 
 ## Security test matrix
 See `testing.md`. SSRF tests must include DNS rebinding, IPv6, redirect chains, and metadata addresses. Review outbound transport implementation before production.

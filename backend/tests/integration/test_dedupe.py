@@ -267,7 +267,10 @@ async def test_dedupe_settings_are_validated_audited_and_returned(
             details = [
                 row[0]
                 for row in conn.execute(
-                    text("SELECT details FROM audit_logs ORDER BY created_at, action")
+                    text(
+                        "SELECT details FROM audit_logs WHERE action NOT LIKE 'session.%'"
+                        " ORDER BY created_at, action"
+                    )
                 )
             ]
     finally:
@@ -467,7 +470,10 @@ async def test_switching_away_from_a_custom_header_clears_and_audits_it(
             details = [
                 row[0]
                 for row in conn.execute(
-                    text("SELECT details FROM audit_logs ORDER BY created_at, action")
+                    text(
+                        "SELECT details FROM audit_logs WHERE action NOT LIKE 'session.%'"
+                        " ORDER BY created_at, action"
+                    )
                 )
             ]
     finally:

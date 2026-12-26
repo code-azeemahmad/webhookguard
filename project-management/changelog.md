@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Recording logins (T046)
+### Security
+- Logins and logouts are in the audit log. Failed logins are in the server log, without the email address typed. ADR-040.
+
 ## 2026-12-26 — Request IDs and access log (T061)
 ### Added
 - Every API answer has an `X-Request-ID`. The same ID is in the logs of Nginx and the API.

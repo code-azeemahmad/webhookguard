@@ -68,7 +68,7 @@ def _audit_rows(database_url: str) -> list[tuple[str, str, uuid.UUID | None, str
             rows = conn.execute(
                 text(
                     "SELECT action, actor_type, actor_api_key_id, actor_api_key_prefix "
-                    "FROM audit_logs "
+                    "FROM audit_logs WHERE action NOT LIKE 'session.%' "
                     "ORDER BY created_at, action"
                 )
             )

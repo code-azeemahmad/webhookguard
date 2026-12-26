@@ -1,5 +1,6 @@
 """End-to-end auth behaviour through the HTTP API against real PostgreSQL (ADR-015)."""
 
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -409,3 +410,68 @@ async def test_deployed_cookie_uses_host_prefix_and_secure_on_set_and_delete(
     assert cleared.startswith(f'{SECURE_COOKIE}=""')
     for attribute in ("Secure", "Path=/", "Max-Age=0"):
         assert attribute in cleared
+
+
+# --- audit (ADR-040) ------------------------------------------------------------------
+
+AUDIT = (
+    "SELECT a.action, a.resource_type, a.actor_type, a.details, u.email, s.revoked_at IS NULL"
+    " FROM audit_logs a JOIN users u ON u.id = a.user_id"
+    " JOIN user_sessions s ON s.id = a.resource_id AND s.user_id = a.user_id"
+    " ORDER BY a.created_at, a.action DESC"
+)
+
+
+async def test_login_and_logout_are_audited_once(
+    client: httpx.AsyncClient, clean_database: str
+) -> None:
+    await _register(client)
+    token = (await _login(client)).cookies[COOKIE]
+    for _ in range(2):  # the second one ends nothing
+        client.cookies.set(COOKIE, token)
+        assert (await client.post("/api/v1/auth/logout")).status_code == 200
+
+    assert _sql(clean_database, AUDIT) == [
+        ("session.created", "session", "session", {}, "alice@example.com", False),
+        ("session.revoked", "session", "session", {}, "alice@example.com", False),
+    ]
+
+
+async def test_a_replaced_session_is_audited_for_its_own_owner(
+    client: httpx.AsyncClient, clean_database: str
+) -> None:
+    await _register(client)
+    await _register(client, "bob@example.com")
+    await _login(client)
+
+    await _login(client, "bob@example.com")
+
+    rows = [(row[0], row[4], row[5]) for row in _sql(clean_database, AUDIT)]
+    assert sorted(rows) == [
+        ("session.created", "alice@example.com", False),
+        ("session.created", "bob@example.com", True),
+        ("session.revoked", "alice@example.com", False),
+    ]
+
+
+async def test_failed_logins_are_logged_without_what_was_typed(
+    client: httpx.AsyncClient, clean_database: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    user_id = (await _register(client)).json()["data"]["id"]
+    caplog.set_level(logging.INFO, logger="app")
+    wrong = {"email": EMAIL, "password": "wrong-password-zz9"}
+
+    await client.post("/api/v1/auth/login", json=wrong)
+    await _login(client, "typed-zz9@example.com")
+    _sql(clean_database, "UPDATE users SET is_active = false")
+    await _login(client)
+
+    failures = [vars(r) for r in caplog.records if r.message == "login_failed"]
+    assert [(f["reason"], f["user_id"]) for f in failures] == [
+        ("wrong_password", user_id),
+        ("unknown_email", None),
+        ("inactive", user_id),
+    ]
+    logged = " ".join(str(vars(record)) for record in caplog.records)
+    assert "zz9" not in logged and "example.com" not in logged
+    assert _sql(clean_database, "SELECT count(*) FROM audit_logs") == [(0,)]
