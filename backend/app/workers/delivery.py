@@ -17,11 +17,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.common.config import Settings
+from app.common.encryption import SecretCipher, UndecryptableError
 from app.db.engine import create_sync_db_engine
 from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim, DeliveryClaimer
 from app.modules.delivery.forwarding import (
     LOOP_ERROR,
+    SIGNING_ERROR,
     AttemptResult,
+    Headers,
     OutboundWebhook,
     failure_result,
     response_result,
@@ -29,6 +32,7 @@ from app.modules.delivery.forwarding import (
 from app.modules.delivery.retries import retry_delay
 from app.modules.delivery.transport import FailureKind, OutboundError, OutboundTransport
 from app.modules.events.models import EventStatus
+from app.modules.signing.signatures import signature_headers
 from app.workers.process import db_error_level, describe_db_error
 
 logger = logging.getLogger(__name__)
@@ -36,7 +40,8 @@ logger = logging.getLogger(__name__)
 # Longer than the task hard time limit (120 s), so a claim never expires under a running task.
 DELIVERY_LEASE = timedelta(seconds=180)
 
-# After an outage of our own proxy. The attempt is refunded, so there is nothing to count up.
+# After an outage of our own proxy, or while a signing secret cannot be decrypted. The attempt
+# is refunded, so there is nothing to count up.
 NOT_SENT_RETRY_DELAY = timedelta(minutes=5)
 
 # Waits before saving a known outcome again. Losing it means a duplicate delivery, or a dead
@@ -88,11 +93,13 @@ class DeliveryProcessor:
         transport: OutboundTransport,
         tenant_limit: int,
         host_limit: int,
+        cipher: SecretCipher | None = None,
     ) -> None:
         self._sessions = sessions
         self._transport = transport
         self._tenant_limit = tenant_limit
         self._host_limit = host_limit
+        self._cipher = cipher
 
     def __call__(self, event_id: uuid.UUID) -> None:
         """Never raises on database errors: the message is only a hint, and the event keeps
@@ -104,11 +111,17 @@ class DeliveryProcessor:
         if webhook.loops:
             self._settle(claim, AttemptResult(duration_ms=0, error_type=LOOP_ERROR))
             return
+        try:
+            signature = self._signature(claim, webhook)
+        except UndecryptableError:
+            # Never send it unsigned: the receiver relies on signatures.
+            self._release(claim, SIGNING_ERROR)
+            return
         begun = time.monotonic()
         try:
             response = self._transport.send(
                 webhook.url,
-                webhook.headers,
+                (*webhook.headers, *signature),
                 webhook.body,
                 webhook.timeout_seconds,
                 webhook.query_string,
@@ -116,13 +129,22 @@ class DeliveryProcessor:
             result = response_result(response, _elapsed_ms(begun))
         except OutboundError as exc:
             if exc.kind is FailureKind.PROXY_UNAVAILABLE:
-                self._release(claim, exc.kind)
+                self._release(claim, exc.kind.value)
                 return
             result = failure_result(exc.kind, _elapsed_ms(begun))
         except SoftTimeLimitExceeded:
             # The transport's own deadline comes far earlier, so something stalled.
             result = failure_result(FailureKind.TIMEOUT, _elapsed_ms(begun))
         self._settle(claim, result)
+
+    def _signature(self, claim: DeliveryClaim, webhook: OutboundWebhook) -> Headers:
+        """Signature headers for this attempt; none if the endpoint does not sign."""
+        if not webhook.signing_secrets:
+            return ()
+        if self._cipher is None:
+            raise UndecryptableError
+        keys = [self._cipher.decrypt(s.value, s.context) for s in webhook.signing_secrets]
+        return signature_headers(keys, str(claim.event_id), int(time.time()), webhook.body)
 
     def _claim(self, event_id: uuid.UUID) -> tuple[DeliveryClaim, OutboundWebhook] | None:
         try:
@@ -180,17 +202,17 @@ class DeliveryProcessor:
         level = logging.WARNING if given_up else logging.INFO
         logger.log(level, "delivery_attempt_finished", extra={**_ids(claim), **outcome})
 
-    def _release(self, claim: DeliveryClaim, kind: FailureKind) -> None:
+    def _release(self, claim: DeliveryClaim, error_type: str) -> None:
         """Nothing was sent, and it was our fault: the customer keeps the attempt."""
         try:
             with self._sessions() as session:
-                released = DeliveryClaimer(session).release(claim, kind.value, NOT_SENT_RETRY_DELAY)
+                released = DeliveryClaimer(session).release(claim, error_type, NOT_SENT_RETRY_DELAY)
                 session.commit()
         except SQLAlchemyError as exc:
             _log_failure("delivery_release_failed", exc, _ids(claim))
             return
         if released:
-            logger.error("delivery_not_sent", extra={**_ids(claim), "error": kind.value})
+            logger.error("delivery_not_sent", extra={**_ids(claim), "error": error_type})
         else:
             logger.warning("delivery_claim_lost", extra=_ids(claim))
 

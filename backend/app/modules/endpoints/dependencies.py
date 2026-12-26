@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import AppSettings
 from app.db.session import get_db_session
 from app.modules.endpoints.service import EndpointDefaults, EndpointService
+from app.modules.signing.service import SigningService
 
 
 def get_endpoint_service(
@@ -17,3 +18,12 @@ def get_endpoint_service(
 
 
 EndpointServiceDep = Annotated[EndpointService, Depends(get_endpoint_service)]
+
+
+def get_signing_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)], settings: AppSettings
+) -> SigningService:
+    return SigningService(session, settings.secret_cipher)
+
+
+SigningServiceDep = Annotated[SigningService, Depends(get_signing_service)]

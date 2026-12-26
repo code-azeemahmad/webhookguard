@@ -68,5 +68,7 @@ The limit on each tenant's deliveries in progress (ADR-029) is covered by `tests
 
 Scenario 10 (expired lease) is covered by `tests/integration/test_sweeper.py`: a worker crashes after its claim, Celery redelivers at once and is refused, and after the lease expires the sweeper and dispatcher bring the event back as attempt 2. It also covers lost messages, held and deleted endpoints, resend intervals, fairness between tenants, and parallel sweepers. The smoke test makes a retry due in the running stack and waits for the sweeper to bring it back to a worker.
 
+Signing (ADR-034) is covered by `tests/integration/test_signing.py`: the routes, simultaneous rotations, signatures checked as a receiver would over real TLS, secrets that cannot be decrypted, and changing the encryption key. `tests/unit/signing` checks a signature against a value computed with `openssl`. The smoke test shows that the deployed worker's database role and key can read a secret; its destination does not resolve, so no signed request leaves the stack.
+
 ## Load scenarios
 The source plan suggests 100, 500, and 1,000 concurrent request scenarios plus sustained traffic and failure injection. These are test scenarios, not guaranteed throughput. Establish and record numeric SLOs after a baseline.

@@ -19,6 +19,7 @@ BASE="http://127.0.0.1:${PORT}"
 rand() { python3 -c "import secrets; print(secrets.token_urlsafe(32))"; }
 
 sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
+    -e "s|^ENCRYPTION_KEYS=.*|ENCRYPTION_KEYS=smoke:$(openssl rand -base64 32)|" \
     -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(rand)|" \
     -e "s|^WG_OWNER_DB_PASSWORD=.*|WG_OWNER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_APP_DB_PASSWORD=.*|WG_APP_DB_PASSWORD=$(rand)|" \
@@ -121,6 +122,22 @@ capture_token="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["data"
 case "$capture_token" in wgc_*) ;; *) fail "unexpected capture token format" ;; esac
 pass "endpoint created with an API key via nginx; response is no-store"
 
+# --- Signing (T042, ADR-034): the endpoint signs from here on, so the deliveries below also
+# show that the worker's role and key can read the secret; otherwise nothing would be sent.
+endpoint_id="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["id"])' <<<"$endpoint_response")"
+key_status="$(curl -s -o /dev/null -w '%{http_code}' -K - -X POST "$BASE/api/v1/endpoints/$endpoint_id/signing-secret" \
+  <<<"header = \"Authorization: Bearer ${api_key}\"" || true)"
+[ "$key_status" = "403" ] || fail "an API key must not create a signing secret: $key_status"
+[ "$(http_status -c "$JAR" -X POST "$BASE/api/v1/auth/login" -H "Origin: $ORIGIN" \
+     -H 'Content-Type: application/json' -d "$creds")" = "200" ] || fail "second login"
+signing_secret="$(curl -sf -b "$JAR" -X POST "$BASE/api/v1/endpoints/$endpoint_id/signing-secret" -H "Origin: $ORIGIN" \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["signing_secret"])')" \
+  || fail "create a signing secret via nginx"
+case "$signing_secret" in whsec_*) ;; *) fail "unexpected signing secret format" ;; esac
+[ "$(http_status -b "$JAR" -X POST "$BASE/api/v1/auth/logout" -H "Origin: $ORIGIN")" = "200" ] || fail "second logout"
+dc exec -T api python -m app.modules.signing.reencrypt >/dev/null || fail "re-encryption command"
+pass "signing secret created with a session only"
+
 # --- Proxy trust (client IP spoofing) ---------------------------------------------------
 rendered="$(dc exec -T nginx cat /etc/nginx/wg_proxy_headers.conf)"
 contains "$rendered" 'proxy_set_header X-Forwarded-For $remote_addr;' \
@@ -165,7 +182,9 @@ networks_of() {
   || fail "sweeper networks: '$(networks_of sweeper)'"
 dc exec -T sweeper printenv REDIS_URL >/dev/null 2>&1 && fail "sweeper must not be given REDIS_URL"
 for svc in worker dispatcher sweeper; do
-  for unused in FORWARDED_ALLOW_IPS SECRET_KEY; do
+  unused_settings="FORWARDED_ALLOW_IPS SECRET_KEY"
+  [ "$svc" = worker ] || unused_settings="$unused_settings ENCRYPTION_KEYS"
+  for unused in $unused_settings; do
     dc exec -T "$svc" printenv "$unused" >/dev/null 2>&1 && fail "$svc must not be given $unused"
   done
 done
@@ -418,6 +437,7 @@ worker_psql() {
 for denied in 'SELECT capture_token_hash FROM webhook_endpoints' 'SELECT dedupe_key FROM webhook_events' \
               'SELECT email FROM users' 'SELECT id FROM outbox' 'DELETE FROM webhook_events' \
               'DELETE FROM delivery_attempts' 'SELECT response_body_excerpt FROM delivery_attempts' \
+              'DELETE FROM endpoint_signing_secrets' \
               'UPDATE webhook_endpoints SET paused_at = NULL' 'CREATE TABLE smoke_should_fail (i int)'; do
   if worker_psql "$denied" >/dev/null 2>&1; then fail "worker role must not be able to: $denied"; fi
 done
@@ -434,7 +454,7 @@ dispatcher_psql() {
 }
 [ "$(dispatcher_psql 'SELECT count(DISTINCT event_id) FROM outbox WHERE published_at IS NOT NULL')" = "2" ] \
   || fail "dispatcher role must read outbox claim columns"
-for denied in 'SELECT body FROM webhook_events' 'SELECT destination_url FROM webhook_endpoints' \
+for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM endpoint_signing_secrets' 'SELECT destination_url FROM webhook_endpoints' \
               'SELECT email FROM users' "UPDATE webhook_events SET status = 'dead'" 'DELETE FROM outbox' \
               'UPDATE outbox SET event_id = id' 'CREATE TABLE smoke_should_fail (i int)'; do
   if dispatcher_psql "$denied" >/dev/null 2>&1; then fail "dispatcher role must not be able to: $denied"; fi
@@ -465,7 +485,7 @@ sweeper_psql() {
 }
 [ "$(sweeper_psql "SELECT count(*) FROM webhook_events WHERE status <> 'pending'")" = "2" ] \
   || fail "sweeper role must read event state"
-for denied in 'SELECT body FROM webhook_events' "UPDATE webhook_events SET status = 'pending'" \
+for denied in 'SELECT body FROM webhook_events' 'SELECT id FROM endpoint_signing_secrets' "UPDATE webhook_events SET status = 'pending'" \
               'SELECT destination_url FROM webhook_endpoints' 'SELECT email FROM users' \
               'UPDATE outbox SET published_at = NULL' 'DELETE FROM outbox' \
               'CREATE TABLE smoke_should_fail (i int)'; do
@@ -579,6 +599,7 @@ contains "$api_logs" "$api_key" && fail "API key leaked to api logs"
 contains "$api_logs" "$capture_token" && fail "issued capture token leaked to api logs"
 contains "$api_logs" "$dest_secret" && fail "destination URL leaked to api logs"
 contains "$api_logs" "$payload_secret" && fail "webhook payload leaked to api logs"
+contains "$api_logs" "$signing_secret" && fail "signing secret leaked to api logs"
 python3 -c '
 import json, sys
 for n, line in enumerate(sys.stdin, 1):
@@ -593,6 +614,7 @@ for svc in worker dispatcher sweeper; do
     contains "$svc_logs" "$pw" && fail "password leaked to $svc logs"
   done
   contains "$svc_logs" "$payload_secret" && fail "payload leaked to $svc logs"
+  contains "$svc_logs" "$signing_secret" && fail "signing secret leaked to $svc logs"
   contains "$svc_logs" "$dest_secret" && fail "destination URL leaked to $svc logs"
   python3 -c '
 import json, sys

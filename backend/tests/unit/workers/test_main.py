@@ -44,6 +44,7 @@ def test_deployed_worker_starts_without_the_secret_key(monkeypatch: pytest.Monke
     monkeypatch.setenv("REDIS_URL", "redis://wg_worker:pw@redis:6379/0")
     monkeypatch.setenv("DATABASE_URL", "postgresql://wg_worker:pw@postgres:5432/wg")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://wg.example.com")
+    monkeypatch.setenv("ENCRYPTION_KEYS", "k1:" + "eHh4" * 10 + "eHg=")
     monkeypatch.setenv("EGRESS_PROXY_URL", "http://egress-proxy:4750")
     monkeypatch.delitem(sys.modules, MODULE, raising=False)
     try:

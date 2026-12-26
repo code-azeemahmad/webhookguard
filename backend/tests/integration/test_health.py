@@ -31,6 +31,7 @@ async def test_openapi_docs_disabled_in_production() -> None:
             database_url="postgresql://u:p@db/wg",
             redis_url="redis://wg_api:pw@redis:6379/0",
             secret_key="x" * 48,
+            encryption_keys="k1:" + "eHh4" * 10 + "eHg=",
             public_base_url="https://wg.example.com",
         )
     )

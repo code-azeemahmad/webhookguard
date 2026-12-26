@@ -18,10 +18,22 @@ from datetime import timedelta
 from enum import StrEnum
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, CursorResult, Row, Text, and_, func, literal, select, update
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    Row,
+    Text,
+    and_,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy import cast as cast_type
 from sqlalchemy.orm import Session
 
+from app.common.encryption import EncryptedValue
 from app.db.tenancy import TenantContext
 from app.modules.auth.models import User
 from app.modules.delivery.attempts import AttemptRecorder
@@ -29,6 +41,7 @@ from app.modules.delivery.forwarding import (
     WORKER_LOST_ERROR,
     AttemptResult,
     OutboundWebhook,
+    StoredSigningSecret,
     forwarded_headers,
     is_own_delivery,
 )
@@ -36,6 +49,8 @@ from app.modules.delivery.retries import host_busy_delay
 from app.modules.endpoints.models import WebhookEndpoint
 from app.modules.events.models import EventStatus, WebhookEvent, has_status
 from app.modules.events.states import TERMINAL_STATUSES, ensure_transition
+from app.modules.signing.models import EndpointSigningSecret
+from app.modules.signing.secrets import encryption_context
 
 _NOW = func.statement_timestamp()
 _NO_EVENT = uuid.UUID(int=0)
@@ -61,6 +76,7 @@ class DeliveryClaim:
     attempt_number: int
     token: uuid.UUID
     max_attempts: int
+    signing_secrets: tuple[StoredSigningSecret, ...] = ()  # empty: the endpoint does not sign
 
 
 class ClaimRefusal(StrEnum):
@@ -95,6 +111,9 @@ class DeliveryClaimer:
     ) -> DeliveryClaim | ClaimRefusal:
         """Start the next attempt, or say why not. Commit in every case: a refusal may have
         cancelled the event, put it off or marked it dead."""
+        # Before the endpoint's state: a delete removes the secrets with the endpoint, and one
+        # that commits in between must be seen below, not turn into an unsigned delivery.
+        signing_secrets = self._signing_secrets(event_id)
         row = self._lock(event_id)
         if row is None:
             return ClaimRefusal.UNAVAILABLE
@@ -151,6 +170,7 @@ class DeliveryClaimer:
             attempt_number=attempt_number,
             token=token,
             max_attempts=row.max_attempts,
+            signing_secrets=signing_secrets,
         )
 
     def load_request(self, claim: DeliveryClaim) -> OutboundWebhook:
@@ -167,6 +187,7 @@ class DeliveryClaimer:
             body=row.body,
             timeout_seconds=row.timeout_seconds,
             loops=is_own_delivery(row.headers),
+            signing_secrets=claim.signing_secrets,
         )
 
     def settle(
@@ -215,6 +236,7 @@ class DeliveryClaimer:
         self._in_progress(_NO_EVENT)
         self._in_progress_to("")
         self._payload(_NO_EVENT, _NO_EVENT)
+        self._signing_secrets(_NO_EVENT)
         self._move(
             _NO_EVENT,
             EventStatus.PROCESSING,
@@ -315,6 +337,40 @@ class DeliveryClaimer:
             .where(WebhookEvent.id == event_id, WebhookEvent.user_id == tenant_id)
         )
         return self._session.execute(statement).one_or_none()
+
+    def _signing_secrets(self, event_id: uuid.UUID) -> tuple[StoredSigningSecret, ...]:
+        """The secrets to sign the event with now, the current one first."""
+        statement = (
+            select(
+                EndpointSigningSecret.id,
+                EndpointSigningSecret.user_id,
+                EndpointSigningSecret.endpoint_id,
+                EndpointSigningSecret.key_id,
+                EndpointSigningSecret.ciphertext,
+            )
+            .join(
+                WebhookEvent,
+                and_(
+                    WebhookEvent.endpoint_id == EndpointSigningSecret.endpoint_id,
+                    WebhookEvent.user_id == EndpointSigningSecret.user_id,
+                ),
+            )
+            .where(
+                WebhookEvent.id == event_id,
+                or_(
+                    EndpointSigningSecret.expires_at.is_(None),
+                    EndpointSigningSecret.expires_at > _NOW,
+                ),
+            )
+            .order_by(EndpointSigningSecret.expires_at.desc().nulls_first())
+        )
+        return tuple(
+            StoredSigningSecret(
+                EncryptedValue(row.key_id, row.ciphertext),
+                encryption_context(row.user_id, row.endpoint_id, row.id),
+            )
+            for row in self._session.execute(statement)
+        )
 
     def _abandon(self, event_id: uuid.UUID, row: Row[Any]) -> dict[str, Any]:
         """Close the attempt of a worker whose lease ran out; the event columns to set."""

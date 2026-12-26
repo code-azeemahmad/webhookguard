@@ -17,6 +17,7 @@ celery_app = create_celery_app(
         create_outbound_transport(settings),
         settings.tenant_delivery_limit,
         settings.destination_host_limit,
+        settings.secret_cipher,
     ),
 )
 

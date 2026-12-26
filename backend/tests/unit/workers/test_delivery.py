@@ -11,14 +11,16 @@ from typing import Any, cast
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
+from pydantic import SecretStr
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.common.config import AppEnv, Settings
+from app.common.encryption import EncryptedValue, SecretCipher
 from app.db.engine import create_sync_db_engine
 from app.db.tenancy import TenantContext
 from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim
-from app.modules.delivery.forwarding import AttemptResult, OutboundWebhook
+from app.modules.delivery.forwarding import AttemptResult, OutboundWebhook, StoredSigningSecret
 from app.modules.delivery.transport import (
     FailureKind,
     OutboundError,
@@ -40,6 +42,7 @@ from app.workers.delivery import (
 
 EVENT_ID = uuid.UUID("0b5f4a5e-8f43-4c1b-9f0e-2d7a1c3b4e5f")
 TENANT_LIMIT, HOST_LIMIT = 3, 2
+KEY = "eHh4" * 10 + "eHg="  # 32 bytes in base64
 SECRET = "db-secret-zz9"  # noqa: S105 - fake
 
 
@@ -131,12 +134,15 @@ def _claim() -> DeliveryClaim:
 
 
 def _run(
-    calls: list[str], caplog: pytest.LogCaptureFixture, outcome: Any = OK
+    calls: list[str],
+    caplog: pytest.LogCaptureFixture,
+    outcome: Any = OK,
+    cipher: SecretCipher | None = None,
 ) -> list[logging.LogRecord]:
     transport = cast(OutboundTransport, FakeTransport(calls, outcome))
     with caplog.at_level(logging.INFO, logger="app.workers.delivery"):
         sessions = lambda: cast(Session, FakeSession(calls))  # noqa: E731
-        DeliveryProcessor(sessions, transport, TENANT_LIMIT, HOST_LIMIT)(EVENT_ID)
+        DeliveryProcessor(sessions, transport, TENANT_LIMIT, HOST_LIMIT, cipher)(EVENT_ID)
     for record in caplog.records:
         assert SECRET not in repr(vars(record))
     return caplog.records
@@ -275,6 +281,24 @@ def test_unavailable_proxy_releases_the_claim_and_is_an_error(
 
     assert "release" in calls and "settle" not in calls
     assert (records[-1].msg, records[-1].levelname) == ("delivery_not_sent", "ERROR")
+
+
+@pytest.mark.parametrize("cipher", [None, SecretCipher.from_keys(SecretStr("other:" + KEY))])
+def test_undecryptable_secret_never_sends_unsigned(
+    cipher: SecretCipher | None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[str] = []
+    _install(monkeypatch, calls, _claim(), True)
+    secret = StoredSigningSecret(EncryptedValue("k1", b"\x00" * 60), b"context")
+    monkeypatch.setattr(
+        sys.modules[__name__], "WEBHOOK", replace(WEBHOOK, signing_secrets=(secret,))
+    )
+
+    records = _run(calls, caplog, OK, cipher)
+
+    assert "release" in calls and "send" not in calls and "settle" not in calls
+    assert (records[-1].msg, records[-1].levelname) == ("delivery_not_sent", "ERROR")
+    assert vars(records[-1])["error"] == "signing_unavailable"
 
 
 def test_soft_time_limit_while_sending_is_recorded_as_a_timeout(

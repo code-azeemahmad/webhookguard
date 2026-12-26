@@ -26,14 +26,33 @@
 - Rate limits (ADR-033): per address and capture URL in `infrastructure/nginx`, per customer in `app/common/rate_limits.py`. `rate_limit_unavailable` at ERROR in the API's log means that Redis cannot count and **no limit per customer is applied**. After changing `acl.rules`, restart Redis. Behind a load balancer, set `real_ip` first, or all visitors share one limit (T064).
 - Sweeper (ADR-027): `python -m app.workers.sweeper`, one container (several are safe, but only one works at a time), `backend` network only, no `REDIS_URL`. Database role `WG_SWEEPER_DB_USER`/`WG_SWEEPER_DB_PASSWORD`, granted by the migration job via `MIGRATION_SWEEPER_ROLE`. **On an existing volume, create the role by hand before upgrading,** as described for the dispatcher above: `migrate` fails without it, and the services that depend on it do not start. The health check requires `/tmp/sweeper-heartbeat` to be fresh within 60 s. `sweep_failed` at ERROR (with an SQLSTATE) means a missing grant or an old schema and does not heal by itself; at WARNING it is an outage and is retried.
 
-- Upgrading to T032 starts real delivery: every event still `pending` is sent soon after the new worker starts, however old it is. Pause endpoints first if that is not wanted. Give the worker more than 120 s to stop (`stop_grace_period: 130s`), or a deploy kills requests in progress. `delivery_not_sent` at ERROR means that the egress proxy is unavailable; no customer attempt is used.
+- Upgrading to T032 starts real delivery: every event still `pending` is sent soon after the new worker starts, however old it is. Pause endpoints first if that is not wanted. Give the worker more than 120 s to stop (`stop_grace_period: 130s`), or a deploy kills requests in progress. `delivery_not_sent` at ERROR means that the egress proxy is unavailable, or a signing secret cannot be decrypted (see Encryption keys); no customer attempt is used.
+
+- **Upgrading to T042 (ADR-034):** set `ENCRYPTION_KEYS`, run the migration, update the worker, then the API. A worker from before T042 would send unsigned requests for endpoints that sign. After rolling back the worker, the same applies.
+
+## Encryption keys
+`ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
+
+**Keep a copy apart from the database backups.** Without the keys, every signing secret is lost and every customer has to set up a new one. Whoever has both can read the secrets.
+
+**An ID belongs to one key for good.** Never rename it or use it again for another key: stored secrets name their key by its ID. A date works well.
+
+To change the key, apply each edit with `docker compose up -d --wait api worker` (`docker compose restart` keeps the old values):
+1. Add the new key at the end: `2026-12:…,2027-06:…`. Both processes can now read it.
+2. Put it first: `2027-06:…,2026-12:…`. New secrets use it.
+3. Encrypt the stored secrets again: `docker compose exec api python -m app.modules.signing.reencrypt`. It can run while the system is in use. It must exit with 0, and log `"failed": 0` and the new key's ID as `encryption_key_id`.
+4. Remove the old key. Old database backups still need it: keep a copy as long as you keep them.
+
+If a key has leaked together with the database, changing it is not enough: customers must also replace their secrets with `expire_old_now`.
+
+`delivery_not_sent` with `signing_unavailable` at ERROR means that the worker has no key for a secret. Events wait and use no attempt. Put the missing key back.
 
 ## Network boundaries
 Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer. The worker's only route out is the `egress-proxy` service (`EGRESS_PROXY_URL`, required for the worker in staging/production; policy in `infrastructure/egress/smokescreen.yaml`, ADR-026). In production, also limit the proxy's network to outbound TCP 443/8443 and DNS with a host or cloud firewall. Its logs contain destination host names, never paths or bodies.
 
 ## Configuration
 Provide `.env.example` with names, never real secrets:
-`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` (API only), `EGRESS_PROXY_URL` (worker only), `ENCRYPTION_KEY`, token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `MAX_REQUEST_HEADER_COUNT`, `MAX_REQUEST_HEADER_BYTES`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`.
+`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` (API only), `EGRESS_PROXY_URL` (worker only), `ENCRYPTION_KEYS` (API and worker), token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `MAX_REQUEST_HEADER_COUNT`, `MAX_REQUEST_HEADER_BYTES`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`.
 
 Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`, `MIGRATION_APP_ROLE` (restricts the app role) `MIGRATION_DISPATCHER_ROLE` (grants the dispatcher its columns, ADR-024 and ADR-029) and `MIGRATION_WORKER_ROLE` (grants the worker its claim columns, ADR-025) and `MIGRATION_SWEEPER_ROLE` (grants the sweeper its columns, ADR-027). Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
 
@@ -57,4 +76,4 @@ Implemented (T005, ADR-014): lint/types, unit + integration tests with an 80% co
 Automate encrypted PostgreSQL backups and point-in-time recovery where supported. Perform restore drills. Define payload and attempt retention, deletion policies, and legal/privacy obligations before production.
 
 ## Clock synchronisation
-Hosts running the API must keep their clocks synchronised (NTP). Stripe signature verification rejects timestamps more than 300 s from our clock, in either direction (ADR-021), and sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.
+Hosts running the API or the worker must keep their clocks synchronised (NTP). The worker's clock gives signed deliveries their timestamp (ADR-034): if it is wrong by more than the receivers' tolerance, they refuse those deliveries, which use up their attempts and end as `dead`. Stripe signature verification rejects timestamps more than 300 s from our clock, in either direction (ADR-021), and sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.

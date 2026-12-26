@@ -16,13 +16,17 @@ Base path: `/api/v1`. Authenticated dashboard APIs are separate from public webh
 Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
 
 ### Endpoint contract (implemented, T014, ADR-018)
-- Accepts a dashboard session or an API key, except that only a session may change a destination. All `/endpoints` responses send `Cache-Control: no-store`.
-- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at"}`. It never contains the capture token or its hash.
+- Accepts a dashboard session or an API key, except that only a session may change a destination or a signing secret. All `/endpoints` responses send `Cache-Control: no-store`.
+- Endpoint object: `{"id","name","destination_url","capture_token_prefix","max_attempts","timeout_seconds","dedupe_strategy","dedupe_header","status": "active"|"paused","paused_at","created_at","updated_at","signing": {"enabled","secret_created_at","old_secret_expires_at"}}`. It never contains the capture token, its hash or a signing secret.
 - `POST /endpoints` `{"name": "1-100 printable chars", "destination_url": "https://…", "max_attempts"?: 1-20, "timeout_seconds"?: 1-30, "dedupe_strategy"?: "none"|"stripe"|"github"|"shopify"|"header", "dedupe_header"?: "<header name>"}` → `201` endpoint object plus `capture_token` (`wgc_…`) and `capture_url` (`{PUBLIC_BASE_URL}/webhooks/in/{token}`). These two appear only here and on rotation. Omitted settings use `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT`. At most 100 endpoints per user (`409 ENDPOINT_LIMIT_REACHED`). The destination must be `https` on port 443 or 8443 (otherwise `422`; ADR-026). It is stored normalised (lowercase scheme and host, no final dot).
 - `GET /endpoints` → `200` list, newest first. `GET /endpoints/{id}` → `200` endpoint object.
 - `PATCH /endpoints/{id}` → `200` endpoint object. Body: any non-empty subset of `name`, `destination_url`, `max_attempts`, `timeout_seconds`, `dedupe_strategy` (+ `dedupe_header`, only together with `dedupe_strategy`; switching away from `header` clears it); empty bodies, `null` and unknown fields → `422 VALIDATION_ERROR`. If nothing changes after normalisation, `updated_at` stays the same and no audit record is written. Editing a paused endpoint keeps it paused. With an API key, a request that would change `destination_url` gets `403 SESSION_REQUIRED` and changes nothing; repeating the current URL is allowed (ADR-033).
 - `POST /endpoints/{id}/pause`, `/resume` → `200` endpoint object; idempotent.
 - `POST /endpoints/{id}/rotate-token` → `200` endpoint object plus a new `capture_token` and `capture_url`; the old token stops working immediately. Not idempotent: each call issues a new token.
+- `POST /endpoints/{id}/signing-secret`, body optional: `{"expire_old_now": false}` → `201` `{"signing_secret": "whsec_…", "signing": {…}}` (T042, ADR-034). Creates the secret, and so turns signing on, or replaces it. The secret appears only here. Session only.
+  - A replaced secret keeps signing for 24 hours (`old_secret_expires_at`), next to the new one. A further rotation in that time gets `409 ROTATION_IN_PROGRESS`.
+  - `"expire_old_now": true` ends all older secrets at once: use it if one has leaked.
+- `DELETE /endpoints/{id}/signing-secret` → `200` `data: null`. Turns signing off at once; idempotent. Session only.
 - `DELETE /endpoints/{id}` → `200` `data: null`. Soft delete: the capture token stops working, the endpoint disappears from all reads, and its history is kept. A second delete returns `404`.
 - Unknown, deleted, or another user's endpoint → `404 ENDPOINT_NOT_FOUND` for every operation.
 - Every change is recorded in the audit log (ADR-019).
@@ -49,7 +53,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
 | `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
-| `SESSION_REQUIRED` | 403 | API key used for key management or to change an endpoint's destination |
+| `SESSION_REQUIRED` | 403 | API key used for key management to change an endpoint's destination, or to create, replace or remove a signing secret |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
 | `INVALID_CURSOR` | 422 | The `cursor` is not one this list returned |
 | `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |
@@ -58,6 +62,8 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `ENDPOINT_LIMIT_REACHED` | 409 | 100 endpoints already exist |
 | `INVALID_DESTINATION` | 422 | Destination rejected by the service's save-time validation. HTTP clients normally get `VALIDATION_ERROR` first from the request schema; messages never echo the URL |
 | `INVALID_ENDPOINT_SETTINGS` | 422 | Name or delivery settings rejected by the service (HTTP clients normally get `VALIDATION_ERROR` first) |
+| `ROTATION_IN_PROGRESS` | 409 | The replaced signing secret is still valid; wait, or set `expire_old_now` |
+| `SIGNING_UNAVAILABLE` | 503 | This server has no `ENCRYPTION_KEYS` (never in staging or production) |
 | `API_KEY_NOT_FOUND` | 404 | No such unrevoked key for this user |
 | `API_KEY_LIMIT_REACHED` | 409 | 25 unrevoked keys already exist |
 | `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
@@ -73,7 +79,7 @@ Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` wit
 |---|---|
 | Replays | 60 a minute and 2,000 a day per account |
 | `GET /events`, `/events/{id}`, `/events/{id}/attempts` | 300 a minute per account |
-| Creating, changing, pausing, resuming, rotating and deleting endpoints; creating API keys (revoking them is not limited) | 30 a minute and 300 a day per account |
+| Creating, changing, pausing, resuming, rotating and deleting endpoints and signing secrets; creating API keys (revoking them is not limited) | 30 a minute and 300 a day per account |
 | Login | 10 a minute per client address, with short bursts of 10 |
 | Registration | 1 a minute per client address, with short bursts of 5 |
 | Captures | 20 a second per URL, bursts of 200; 100 a second per client address, bursts of 500 |
@@ -92,6 +98,8 @@ Sessions and API keys of one account count together.
 | POST | `/endpoints/{id}/pause` | Pause |
 | POST | `/endpoints/{id}/resume` | Resume |
 | POST | `/endpoints/{id}/rotate-token` | Issue a new capture token (shown once) |
+| POST | `/endpoints/{id}/signing-secret` | Create or replace the signing secret (shown once) |
+| DELETE | `/endpoints/{id}/signing-secret` | Turn signing off |
 
 ## Events and attempts
 | Method | Path | Purpose |
@@ -155,10 +163,45 @@ Implemented in T032 (ADR-028).
 - `POST` to the endpoint's destination URL over HTTPS, with the exact captured body. The captured query string is appended to the URL's own.
 - Headers: every captured header except credentials (`Authorization`, `Proxy-Authorization`, `Cookie`), connection and proxy headers, plus:
   - `X-WebhookGuard-Event-Id`: the event's ID, the same on every attempt and replay. **Use it to ignore duplicates:** delivery is at-least-once.
-  - `X-WebhookGuard-Generation`: 1 for the original delivery, one more for each manual replay (ADR-031). To process replays but ignore other duplicates, compare the event ID and the generation together.
+  - `X-WebhookGuard-Generation`: 1 for the original delivery, one more for each manual replay (ADR-031). To process replays but ignore other duplicates, compare the event ID and the generation together. If you check signatures, see step 5 below.
   - `X-WebhookGuard-Attempt`: the attempt number, from 1 in each generation.
 - An event that WebhookGuard itself delivered is not forwarded again, so endpoints cannot be chained or form loops.
 - Answer with any 2xx within the endpoint's `timeout_seconds`. Anything else, redirects included, counts as a failure and is retried up to `max_attempts` times in total.
+
+### Checking the signature
+For endpoints with a signing secret (T042, ADR-034), each request also has:
+- `X-WebhookGuard-Timestamp`: when this attempt was sent, in Unix seconds.
+- `X-WebhookGuard-Signature`: one or more `v1,<base64>` signatures separated by spaces. There are two while a secret is being replaced.
+
+To check a request:
+1. Take the exact body bytes, before any JSON parsing.
+2. Decode the part of the secret after `whsec_` from base64. That is the key.
+3. Compute HMAC-SHA256 over `{event id}.{timestamp}.{body}`, with the values of `X-WebhookGuard-Event-Id` and `X-WebhookGuard-Timestamp`.
+4. Accept the request if any `v1` signature matches (compare in constant time) and the timestamp is recent, for example within 5 minutes.
+5. Ignore event IDs you have already processed. This also ignores replays from the dashboard. To process those, remember the pairs of event ID and timestamp you have seen for at least the time in step 4, and refuse repeated pairs. Do not rely on `X-WebhookGuard-Generation` for this: it is not signed.
+
+```python
+import base64, hashlib, hmac, time
+
+def sent_by_webhookguard(secret: str, headers, body: bytes) -> bool:
+    event_id = headers.get("X-WebhookGuard-Event-Id", "")
+    timestamp = headers.get("X-WebhookGuard-Timestamp", "")
+    signatures = headers.get("X-WebhookGuard-Signature", "").split(" ")
+    if not (timestamp.isascii() and timestamp.isdigit()) or len(timestamp) > 12:
+        return False
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    content = f"{event_id}.{timestamp}.".encode() + body
+    expected = b"v1," + base64.b64encode(hmac.new(key, content, hashlib.sha256).digest())
+    return any(hmac.compare_digest(expected, s.encode()) for s in signatures)
+```
+
+**What a valid signature proves:** WebhookGuard sent the request. It does not prove that your provider did: anyone who has the capture URL can send an event to it, and we sign what we deliver. Keep checking the provider's own signature, which we forward unchanged.
+
+The format is that of Standard Webhooks, so its libraries work too: pass them our three headers as `webhook-id`, `webhook-timestamp` and `webhook-signature`.
+
+**Not signed:** the query string and all other headers, `X-WebhookGuard-Generation` and `X-WebhookGuard-Attempt` included. Do not base security decisions on them.
 
 ## Response conventions
 Success example:

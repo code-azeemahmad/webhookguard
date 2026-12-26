@@ -111,6 +111,15 @@ WORKER_ATTEMPT_UPDATE = (
 # To find an attempt and see that it has no outcome yet; not the stored responses.
 WORKER_ATTEMPT_SELECT = ("event_id", "generation", "attempt_number", "status")
 WORKER_USER_SELECT = ("id", "is_active")  # deactivated accounts' events are held (ADR-026)
+# Encrypted; useless without ENCRYPTION_KEYS (ADR-034).
+WORKER_SIGNING_SECRET_SELECT = (
+    "id",
+    "user_id",
+    "endpoint_id",
+    "key_id",
+    "ciphertext",
+    "expires_at",
+)
 # What StalledEventRequeuer reads, and the outbox record it adds. It can change no row.
 SWEEPER_SELECT = {
     "webhook_events": (
@@ -199,7 +208,15 @@ def grant_worker_role(connection: Connection, role: str) -> None:
     """
     quoted = _quoted_role(connection, role, "MIGRATION_WORKER_ROLE")
     _revoke_all(
-        connection, quoted, ("webhook_events", "webhook_endpoints", "users", "delivery_attempts")
+        connection,
+        quoted,
+        (
+            "webhook_events",
+            "webhook_endpoints",
+            "users",
+            "delivery_attempts",
+            "endpoint_signing_secrets",
+        ),
     )
     if not _has_column(connection, "delivery_attempts", "id"):
         return
@@ -210,6 +227,9 @@ def grant_worker_role(connection: Connection, role: str) -> None:
     _grant(connection, quoted, "SELECT", "delivery_attempts", WORKER_ATTEMPT_SELECT)
     _grant(connection, quoted, "INSERT", "delivery_attempts", WORKER_ATTEMPT_INSERT)
     _grant(connection, quoted, "UPDATE", "delivery_attempts", WORKER_ATTEMPT_UPDATE)
+    if _has_column(connection, "endpoint_signing_secrets", "id"):  # since 0014
+        columns = WORKER_SIGNING_SECRET_SELECT
+        _grant(connection, quoted, "SELECT", "endpoint_signing_secrets", columns)
 
 
 def grant_sweeper_role(connection: Connection, role: str) -> None:

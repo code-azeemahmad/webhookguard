@@ -2,6 +2,20 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Signed deliveries (T042)
+### Added
+- Endpoints can sign what they deliver, so receivers can check that a request comes from WebhookGuard. `POST /api/v1/endpoints/{id}/signing-secret` creates or replaces the secret, `DELETE` turns signing off. How to check a signature: `docs/api.md`. ADR-034.
+- Endpoint responses have a `signing` field.
+- `python -m app.modules.signing.reencrypt` encrypts the stored secrets with a new key.
+
+### Security
+- Signing secrets are stored encrypted. Only a dashboard session can create, replace or remove them. An event that cannot be signed waits instead of being sent unsigned.
+
+### Operations
+- **New required setting `ENCRYPTION_KEYS`** for the API and the worker. Back it up apart from the database.
+- Migration `0014`. Update the worker before the API.
+- New dependency: `cryptography`.
+
 ## 2026-12-26 — Rate limits (T044)
 ### Added
 - Limits on logins, registrations, captures, replays, event reads, and changes to endpoints and API keys. Requests over a limit get `429 RATE_LIMITED` with `Retry-After`. Values: `docs/api.md`. ADR-033.

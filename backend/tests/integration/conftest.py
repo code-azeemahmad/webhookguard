@@ -141,6 +141,7 @@ DATA_TABLES = (
     "outbox",
     "webhook_events",
     "audit_logs",
+    "endpoint_signing_secrets",
     "webhook_endpoints",
     "api_keys",
     "user_sessions",
