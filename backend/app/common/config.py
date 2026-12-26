@@ -1,5 +1,6 @@
 """Application settings loaded from environment variables (see docs/deployment.md)."""
 
+import base64
 import re
 from enum import StrEnum
 from functools import lru_cache
@@ -8,6 +9,8 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.common.encryption import SecretCipher
 
 DEFAULT_MAX_REQUEST_SIZE = 1_048_576  # 1 MiB starting value; see assumptions #9
 # Application-level ingestion header bounds; Nginx allows up to 4 x 16 KiB (ADR-020).
@@ -68,7 +71,12 @@ class Settings(BaseSettings):
     """Settings of the API. Background processes use the subclasses below."""
 
     # Fields that must be set, without placeholder values, in deployed environments.
-    required_when_deployed: ClassVar[tuple[str, ...]] = ("database_url", "redis_url", "secret_key")
+    required_when_deployed: ClassVar[tuple[str, ...]] = (
+        "database_url",
+        "redis_url",
+        "secret_key",
+        "encryption_keys",
+    )
 
     # hide_input_in_errors: a startup ValidationError must never print raw env values.
     model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
@@ -81,6 +89,8 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     redis_url: SecretStr | None = None
     secret_key: SecretStr | None = None
+    # id:base64-key pairs for stored secrets, the encrypting one first (ADR-034).
+    encryption_keys: SecretStr | None = None
 
     max_request_size: int = Field(default=DEFAULT_MAX_REQUEST_SIZE, gt=0)
     max_request_header_count: int = Field(default=DEFAULT_MAX_REQUEST_HEADER_COUNT, gt=0)
@@ -151,6 +161,19 @@ class Settings(BaseSettings):
             )
         return self
 
+    @field_validator("encryption_keys")
+    @classmethod
+    def _validate_encryption_keys(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value():  # empty: not configured
+            return None
+        SecretCipher.from_keys(value)
+        return value
+
+    @property
+    def secret_cipher(self) -> SecretCipher | None:
+        keys = self.encryption_keys
+        return None if keys is None else SecretCipher.from_keys(keys)
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _uppercase_log_level(cls, value: object) -> object:
@@ -169,6 +192,11 @@ class Settings(BaseSettings):
         placeholders = [
             name for name, value in required.items() if PLACEHOLDER_MARKER in value.lower()
         ]
+        if "ENCRYPTION_KEYS" in required and "ENCRYPTION_KEYS" not in placeholders:
+            # The example key is public under any ID, and its base64 form hides the marker.
+            encoded = (entry.partition(":")[2] for entry in required["ENCRYPTION_KEYS"].split(","))
+            if any(PLACEHOLDER_MARKER.encode() in base64.b64decode(key) for key in encoded):
+                placeholders.append("ENCRYPTION_KEYS")
         if placeholders:
             raise ValueError(f"Placeholder values are not allowed for: {', '.join(placeholders)}")
         if "REDIS_URL" in required:
@@ -208,9 +236,10 @@ class SweeperSettings(Settings):
 
 
 class WorkerSettings(DeliverySettings):
-    """The delivery worker: no SECRET_KEY, but it needs the egress proxy (ADR-026)."""
+    """The delivery worker: no SECRET_KEY, but it needs the egress proxy (ADR-026) and the keys
+    of the signing secrets (ADR-034)."""
 
-    required_when_deployed = ("database_url", "redis_url", "egress_proxy_url")
+    required_when_deployed = ("database_url", "redis_url", "egress_proxy_url", "encryption_keys")
 
     # Deliveries in progress per destination host, over all tenants (ADR-033). Above
     # tenant_delivery_limit, or one tenant's backlog can keep a shared host busy for everyone.

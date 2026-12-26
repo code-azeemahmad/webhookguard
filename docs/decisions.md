@@ -185,7 +185,7 @@
 - **Data model:**
   - `webhook_endpoints` is `TenantOwned`, with `UNIQUE (id, user_id)` so events can use composite FKs (ADR-017);
   - no `is_active` column: state derives from `paused_at` / `deleted_at`;
-  - outbound signing secrets arrive with T042.
+  - outbound signing secrets: ADR-034.
 - **Ingestion lookup:** `CaptureTokenLookup` is the named unscoped class (ADR-017, category 2). It resolves a token hash to a non-deleted endpoint, and the ingestion path (T020) decides on paused endpoints. Captures for a deactivated user are refused with `404` (decided in T020, ADR-020).  
 **Reason:** FR-03/04/05, security.md (show secrets once; HTTPS by default; destination URLs are secret-bearing), and consistency with ADR-016's show-once/rotate model.
 
@@ -696,6 +696,38 @@
 - audit records for logins in this task: a failed login for an unknown email has no customer to belong to (T046).
 
 **Reason:** FR-06, FR-21, ADR-016, ADR-023, ADR-029, ADR-031, ADR-032, docs/security.md.
+
+### ADR-034: Signed deliveries and encrypted secrets
+**Decision (product owner approved the table, the `cryptography` dependency, the routes, the header names, the session rule and the 24-hour overlap, 2026-12-26):**
+- **Scope of T042:** signing what we send, and encrypting the secrets for it. Verifying what providers send stays in T041.
+- **Opt-in per endpoint.** An endpoint signs once it has a secret. The others are delivered as before.
+- **Format:** Standard Webhooks 1.0, symmetric. HMAC-SHA256 over `{event id}.{timestamp}.{body}`, written `v1,<base64>`. The secret is `whsec_` plus 32 random bytes in base64; the key is the decoded bytes. The timestamp is new for each attempt.
+- **Own header names:** `X-WebhookGuard-Timestamp` and `X-WebhookGuard-Signature`, with the existing `X-WebhookGuard-Event-Id` as the message ID. Some providers send `webhook-*` headers themselves, and we forward those. Captured `X-WebhookGuard-*` headers are dropped (ADR-028), so a provider cannot forge ours, on unsigned endpoints either.
+- **Routes:** `POST /endpoints/{id}/signing-secret` creates or replaces the secret and shows it once. `DELETE` stops signing at once and is idempotent.
+  - A replaced secret keeps signing for 24 hours, so requests carry two signatures and receivers can change over.
+  - Another rotation within that time gets `409 ROTATION_IN_PROGRESS`. Otherwise a second click would end the secret that the receiver still uses. `expire_old_now` ends all older secrets at once, for a leaked one.
+  - Both routes need a dashboard session. With a new secret, a leaked API key could forge requests to the receiver.
+  - They count as changes for the rate limits (ADR-033), and are audited without the secret.
+- **Encryption:** AES-256-GCM (`app/common/encryption.py`), a random nonce per value. Owner, endpoint and row ID are authenticated with it, so a stored secret copied to another row does not decrypt.
+- **`ENCRYPTION_KEYS`** holds `id:base64-key` pairs. The first encrypts, all decrypt; each row names its key. Only the API and the worker get it, and both need it in staging and production. Changing keys: `docs/deployment.md`.
+- **Schema:** `endpoint_signing_secrets` (migration `0014`). A partial unique index allows one current secret per endpoint. The worker may read what it needs; the dispatcher and the sweeper have no access. Deleting an endpoint deletes its secrets.
+- **If a secret cannot be decrypted,** the event is never sent unsigned. The attempt is refunded, the event waits 5 minutes, and `delivery_not_sent` with `signing_unavailable` is logged at ERROR, as for an outage of our own proxy (ADR-028).
+
+**Limits:**
+- The signature covers the event ID, the timestamp and the body. It does not cover the query string, the generation and attempt headers, or the forwarded headers.
+- A signature proves that WebhookGuard sent the request, not that the provider did. Whoever has the capture URL can have a body of their own signed and delivered. An API key can get a new capture URL through `rotate-token`, so a leaked key can still cause this, although it cannot read or replace the secret. Providers' signatures are checked from T041 on; until then receivers must check them (security review).
+- Receivers that use a Standard Webhooks library must pass it our three headers under the standard names.
+- Whoever has both the database and `ENCRYPTION_KEYS` can read the secrets. The API can decrypt too, although it only needs to encrypt.
+- If the keys are lost, every customer needs a new secret.
+- A secret whose overlap has ended stays in the table, encrypted, until the next rotation or removal.
+- API keys cannot automate signing.
+
+**Rejected:**
+- the standard `webhook-*` names: they would overwrite a provider's own signature;
+- a cloud key service: no hosting provider is chosen yet, and the key ID in each row makes a later move easier;
+- signing with the encryption key or `SECRET_KEY`: a secret must belong to one endpoint, and be replaceable alone.
+
+**Reason:** FR-20, FR-22, ADR-017, ADR-019, ADR-021, ADR-028, ADR-033, docs/security.md.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

@@ -144,6 +144,8 @@ LIMITED = [
     ("changes", "POST", f"{E}/pause"),
     ("changes", "POST", f"{E}/resume"),
     ("changes", "POST", f"{E}/rotate-token"),
+    ("changes", "POST", f"{E}/signing-secret"),
+    ("changes", "DELETE", f"{E}/signing-secret"),
     ("changes", "POST", "/api/v1/api-keys"),
 ]
 

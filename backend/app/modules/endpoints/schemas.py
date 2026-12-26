@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     computed_field,
     model_validator,
 )
@@ -87,6 +88,28 @@ class UpdateEndpointRequest(BaseModel):
         if self.dedupe_strategy is None:
             return None
         return DedupeSettings(self.dedupe_strategy, self.dedupe_header)
+
+
+class CreateSigningSecretRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # False: a replaced secret keeps signing for a while. True: for a leaked one.
+    expire_old_now: StrictBool = False
+
+
+class SigningOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    enabled: bool
+    secret_created_at: datetime | None
+    old_secret_expires_at: datetime | None
+
+
+class IssuedSigningSecretOut(BaseModel):
+    """The only response with the signing secret."""
+
+    signing_secret: str
+    signing: SigningOut
 
 
 class EndpointOut(BaseModel):

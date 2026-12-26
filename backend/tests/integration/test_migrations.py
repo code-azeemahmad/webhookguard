@@ -257,6 +257,7 @@ def test_dispatcher_role_can_dispatch_but_not_read_tenant_data(
         denied = [
             "SELECT body FROM webhook_events",
             "SELECT headers FROM webhook_events",
+            "SELECT id FROM endpoint_signing_secrets",
             "SELECT destination_url FROM webhook_endpoints",
             "SELECT email FROM users",
             "SELECT last_publish_error FROM outbox",
@@ -361,6 +362,40 @@ def test_attempts_are_never_dropped_by_a_downgrade(
         engine.dispose()
 
 
+SEED_SIGNING_SECRET = """
+    INSERT INTO endpoint_signing_secrets (id, user_id, endpoint_id, key_id, ciphertext, created_at)
+    SELECT gen_random_uuid(), user_id, id, 'k1', decode(repeat('00', 60), 'hex'), now()
+    FROM webhook_endpoints
+"""
+
+
+def test_signing_secrets_migration_refuses_to_drop_secrets(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from tests.integration.seeding import seed_captures
+
+    config = _config(monkeypatch, scratch_database_url)
+    command.upgrade(config, "head")
+    seed_captures(scratch_database_url, 1)
+    engine = create_migration_engine(scratch_database_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(SEED_SIGNING_SECRET))
+        with pytest.raises(IntegrityError, match="uq_endpoint_signing_secrets_current"):
+            with engine.begin() as conn:  # only one current secret per endpoint
+                conn.execute(text(SEED_SIGNING_SECRET))
+        with pytest.raises(Exception, match="refusing to downgrade"):
+            command.downgrade(config, "0013")
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM webhook_endpoints"))  # takes its secrets along
+        command.downgrade(config, "0013")
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()
+
+
 def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
     monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
 ) -> None:
@@ -401,6 +436,8 @@ def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
         command.upgrade(config, "head")  # restores the grants and removes the extra ones
         check_database(settings)
         [event_id] = seed_captures(scratch_database_url, 1)
+        with admin.begin() as conn:
+            conn.execute(text(SEED_SIGNING_SECRET))
 
         # Every write path: claim, load, release, claim again, settle, lose, cancel.
         with Session(worker_engine) as session:
@@ -411,7 +448,8 @@ def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
 
             claimed = claim()
             assert isinstance(claimed, DeliveryClaim)
-            assert claimer.load_request(claimed).body == b"{}"
+            webhook = claimer.load_request(claimed)
+            assert webhook.body == b"{}" and len(webhook.signing_secrets) == 1
             assert claimer.release(claimed, "proxy_unavailable", timedelta(0)) is True
             claimed = claim()
             assert isinstance(claimed, DeliveryClaim)
@@ -448,6 +486,9 @@ def test_worker_role_can_deliver_but_not_read_secrets_or_erase_history(
             "UPDATE webhook_endpoints SET paused_at = NULL",
             "DELETE FROM webhook_events",
             "TRUNCATE webhook_events",
+            "SELECT created_at FROM endpoint_signing_secrets",
+            "UPDATE endpoint_signing_secrets SET expires_at = NULL",
+            "DELETE FROM endpoint_signing_secrets",
         ]
         for statement in denied:
             with worker_engine.connect() as conn:
@@ -505,6 +546,7 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
         denied = [
             "SELECT body FROM webhook_events",
             "SELECT headers FROM webhook_events",
+            "SELECT id FROM endpoint_signing_secrets",
             "UPDATE webhook_events SET status = 'pending'",
             "SELECT destination_url FROM webhook_endpoints",
             "UPDATE webhook_endpoints SET paused_at = NULL",

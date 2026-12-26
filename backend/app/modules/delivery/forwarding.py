@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from app.common.clock import utc_now
+from app.common.encryption import EncryptedValue
 from app.modules.delivery.models import RESPONSE_EXCERPT_BYTES
 from app.modules.delivery.retries import retry_after
 from app.modules.delivery.transport import FailureKind, OutboundResponse
@@ -20,11 +21,20 @@ _OWN_HEADER_PREFIX = "x-webhookguard-"
 
 HTTP_STATUS_ERROR = "http_status"  # the destination answered, but not with 2xx
 WORKER_LOST_ERROR = "worker_lost"
+SIGNING_ERROR = "signing_unavailable"  # not sent: a signing secret cannot be decrypted
 LOOP_ERROR = "loop_detected"  # not sent: the event is itself a WebhookGuard delivery
 # Response headers that must never be stored: they carry sessions or credentials.
 _SECRET_RESPONSE_HEADERS = CREDENTIAL_HEADERS | {"set-cookie", "set-cookie2"}
 MAX_RESPONSE_HEADERS = 50
 MAX_RESPONSE_HEADER_CHARS = 8192  # names and values together
+
+
+@dataclass(frozen=True)
+class StoredSigningSecret:
+    """Still encrypted, with the context it must be decrypted in (ADR-034)."""
+
+    value: EncryptedValue
+    context: bytes
 
 
 @dataclass(frozen=True)
@@ -37,6 +47,7 @@ class OutboundWebhook:
     body: bytes
     timeout_seconds: int
     loops: bool = False  # it came from WebhookGuard: sending it could go on forever
+    signing_secrets: tuple[StoredSigningSecret, ...] = ()  # empty: the endpoint does not sign
 
 
 @dataclass(frozen=True)

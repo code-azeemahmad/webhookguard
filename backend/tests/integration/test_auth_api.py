@@ -384,6 +384,7 @@ async def test_deployed_cookie_uses_host_prefix_and_secure_on_set_and_delete(
         database_url=clean_database,
         redis_url=redis_acl_urls["wg_api"],  # deployed envs require a named ACL user
         secret_key="s" * 48,
+        encryption_keys="k1:" + "eHh4" * 10 + "eHg=",
         public_base_url=DEPLOYED_ORIGIN,
     )
     app = create_app(settings)

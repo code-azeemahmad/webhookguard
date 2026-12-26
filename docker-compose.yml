@@ -123,6 +123,8 @@ services:
       <<: *backend-env
       # Only the API uses it: the worker and dispatcher are not given it (ADR-026).
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      # Of stored signing secrets (ADR-034). Only the API and the worker get them.
+      ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:?set ENCRYPTION_KEYS in .env}
       REDIS_URL: redis://wg_api:${WG_REDIS_API_PASSWORD:?}@redis:6379/0
       # Trust X-Forwarded-* only from Nginx's fixed proxy-network address (never "*").
       FORWARDED_ALLOW_IPS: ${WG_NGINX_PROXY_IP:-10.243.0.10}
@@ -170,6 +172,7 @@ services:
       DATABASE_URL: postgresql://${WG_WORKER_DB_USER:?}:${WG_WORKER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
       EGRESS_PROXY_URL: http://egress-proxy:4750
+      ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:?set ENCRYPTION_KEYS in .env}
       TENANT_DELIVERY_LIMIT: ${TENANT_DELIVERY_LIMIT:-1}
       DESTINATION_HOST_LIMIT: ${DESTINATION_HOST_LIMIT:-2}
     healthcheck:

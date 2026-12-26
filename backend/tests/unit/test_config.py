@@ -1,3 +1,5 @@
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,10 +14,12 @@ from app.common.config import (
 )
 
 STRONG_SECRET = "x" * 48
+ENCRYPTION_KEYS = "k1:" + "eHh4" * 10 + "eHg="  # 32 bytes in base64
 PRODUCTION_REQUIRED: dict[str, Any] = {
     "database_url": "postgresql://u:p@db/wg",
     "redis_url": "redis://wg_api:redis-pw@redis:6379/0",
     "secret_key": STRONG_SECRET,
+    "encryption_keys": ENCRYPTION_KEYS,
     "public_base_url": "https://wg.example.com",
 }
 
@@ -263,10 +267,36 @@ def test_worker_and_dispatcher_run_deployed_without_the_secret_key() -> None:
     worker = WorkerSettings(app_env=AppEnv.PRODUCTION, **WORKER_REQUIRED)
     dispatcher = DispatcherSettings(
         app_env=AppEnv.PRODUCTION,
-        **{k: v for k, v in WORKER_REQUIRED.items() if k != "egress_proxy_url"},
+        **{
+            k: v
+            for k, v in WORKER_REQUIRED.items()
+            if k not in ("egress_proxy_url", "encryption_keys")
+        },
     )
 
     assert worker.secret_key is None and dispatcher.secret_key is None
+    assert dispatcher.encryption_keys is None
+
+
+@pytest.mark.parametrize("model", [Settings, WorkerSettings])
+def test_invalid_encryption_keys_stop_every_environment(model: type[Settings]) -> None:
+    with pytest.raises(ValidationError, match="ENCRYPTION_KEYS") as exc:
+        model(app_env=AppEnv.DEV, encryption_keys="k1:not-a-key-zz9")
+
+    assert "zz9" not in str(exc.value)
+
+
+def test_example_encryption_key_works_locally_and_is_refused_when_deployed() -> None:
+    example = (Path(__file__).parents[3] / ".env.example").read_text()
+    [keys] = re.findall(r"^ENCRYPTION_KEYS=(.+)$", example, re.MULTILINE)
+    Settings(app_env=AppEnv.DEV, encryption_keys=keys)
+
+    renamed = f"{ENCRYPTION_KEYS},prod:{keys.partition(':')[2]}"
+    for refused in (keys, renamed):  # the key itself is public, whatever its ID
+        with pytest.raises(ValidationError, match="Placeholder values.*ENCRYPTION_KEYS"):
+            Settings(
+                app_env=AppEnv.PRODUCTION, **{**PRODUCTION_REQUIRED, "encryption_keys": refused}
+            )
 
 
 def test_deployed_sweeper_needs_only_the_database() -> None:
@@ -277,7 +307,9 @@ def test_deployed_sweeper_needs_only_the_database() -> None:
         SweeperSettings(app_env=AppEnv.PRODUCTION, **url)
 
 
-@pytest.mark.parametrize("missing", ["database_url", "redis_url", "egress_proxy_url"])
+@pytest.mark.parametrize(
+    "missing", ["database_url", "redis_url", "egress_proxy_url", "encryption_keys"]
+)
 def test_deployed_worker_fails_fast_when_required_setting_missing(missing: str) -> None:
     values = {k: v for k, v in WORKER_REQUIRED.items() if k != missing}
 

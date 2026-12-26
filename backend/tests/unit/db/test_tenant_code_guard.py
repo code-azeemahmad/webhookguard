@@ -31,8 +31,13 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
         " deliveries in progress per tenant (ADR-029)",
     ),
     ("app/modules/delivery/claims.py", "DeliveryClaimer"): (
-        frozenset({"WebhookEvent", "WebhookEndpoint"}),
-        "worker (system process): claims one event by lease (ADR-025)",
+        frozenset({"WebhookEvent", "WebhookEndpoint", "EndpointSigningSecret"}),
+        "worker (system process): claims one event by lease (ADR-025) and reads the secrets to"
+        " sign it with (ADR-034)",
+    ),
+    ("app/modules/signing/reencrypt.py", "SecretReencryptor"): (
+        frozenset({"EndpointSigningSecret"}),
+        "command (system process): encrypts every secret with the new key (ADR-034)",
     ),
     ("app/modules/delivery/attempts.py", "AttemptRecorder"): (
         frozenset({"DeliveryAttempt", "WebhookEvent"}),

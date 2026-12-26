@@ -103,6 +103,14 @@ async def _view_event(owner: httpx.AsyncClient, ids: Ids) -> Any:
 ENDPOINT = "/api/v1/endpoints/{endpoint_id}"
 EVENT = "/api/v1/events/{event_id}"
 
+
+async def _create_signed_endpoint(owner: httpx.AsyncClient) -> Ids:
+    ids = await _create_endpoint(owner)
+    response = await owner.post(f"/api/v1/endpoints/{ids['endpoint_id']}/signing-secret")
+    assert response.status_code == 201
+    return ids
+
+
 RESOURCE_FAMILIES = (
     ResourceFamily(
         name="api_keys",
@@ -130,6 +138,19 @@ RESOURCE_FAMILIES = (
         ),
         id_key="endpoint_id",
         accepts_api_keys=True,
+    ),
+    ResourceFamily(
+        name="signing_secrets",  # sessions only (ADR-034); seen as part of the endpoint
+        list_path="/api/v1/endpoints",
+        create_path=None,
+        create=_create_signed_endpoint,
+        view=_view_endpoint,
+        probes=(
+            Probe("POST", ENDPOINT + "/signing-secret", lambda _: {"expire_old_now": True}),
+            Probe("DELETE", ENDPOINT + "/signing-secret"),
+        ),
+        id_key="endpoint_id",
+        accepts_api_keys=False,
     ),
     ResourceFamily(
         name="events",
@@ -168,6 +189,7 @@ async def app(clean_database: str, redis_url: str) -> AsyncIterator[FastAPI]:
             database_url=clean_database,
             redis_url=redis_url,
             public_base_url=ORIGIN,
+            encryption_keys="k1:" + "eHh4" * 10 + "eHg=",
         )
     )
     async with app.router.lifespan_context(app):
