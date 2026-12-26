@@ -2,6 +2,16 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Tests against hostile DNS answers (T040)
+### Added
+- Tests that run the deployed egress proxy against DNS answers that change or mix public and internal addresses, and against redirects to internal addresses. No internal server was contacted. ADR-037.
+
+### Security
+- The egress proxy refuses `168.63.129.16`, Azure's platform services.
+
+### Operations
+- Restart `egress-proxy` to load the new policy. For production, give the proxy DNS resolvers that know public names only (T064).
+
 ## 2026-12-26 — Checking providers' signatures (T041)
 ### Added
 - Endpoints can check the signatures of Stripe, GitHub and Shopify. Requests without a valid one get `401 SIGNATURE_INVALID` and are not stored. `PUT /api/v1/endpoints/{id}/signature-verification` turns this on or replaces the secret, `DELETE` turns it off. ADR-036.

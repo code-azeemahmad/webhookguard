@@ -47,7 +47,7 @@ plugins = ["pydantic.mypy"]
 files = ["app", "tests", "migrations"]
 
 [[tool.mypy.overrides]]
-module = ["testcontainers.*"]
+module = ["testcontainers.*", "docker.*"]
 ignore_missing_imports = true
 
 # Celery and kombu ship no type information (no py.typed); treat them as Any rather than add

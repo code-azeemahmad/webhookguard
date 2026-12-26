@@ -768,6 +768,30 @@
 
 **Reason:** FR-19, ADR-021, ADR-022, ADR-034, docs/security.md.
 
+### ADR-037: Tests against hostile DNS answers
+**Decision (product owner approved the design, 2026-12-26):** the defences of ADR-026 stay as they are. Permanent tests now run the deployed proxy image and policy against a hostile DNS server (`backend/tests/integration/test_hostile_dns.py`). Run them on every update of the image or policy.
+
+- **The trap:** an internal server that the proxy can reach but must never contact. After every test, the check visits the trap itself from the proxy's network position. This shows that the trap was reachable and that its report is complete.
+- **Measured with Smokescreen v1.0.1:**
+
+| DNS answer | Result |
+|---|---|
+| Internal only: IPv4, IPv6 loopback, IPv4 inside IPv6, or through an alias | refused (`407`, event ends as `blocked`) |
+| Public and internal together, in either order | connects to the public address only: the proxy skips refused addresses |
+| Unreachable public address and an internal one | connection fails (`502`), no fallback to the internal one |
+| Changes with every question | each request is checked against its own single lookup |
+| The same, 200 requests from 20 clients at once | the internal server is never contacted |
+
+- **Whole deliveries:** a name that turns internal between two attempts ends the event as `blocked`. The internal address, which the proxy's refusal names, reaches neither the database nor our logs. A redirect to an internal address is recorded as `http_302` and not followed.
+- **New refused address:** `168.63.129.16`, Azure's platform services. It is a public address, but internal to the virtual machine. Only the proxy refuses it: an endpoint with it can be saved, and its deliveries are `blocked`.
+- **Test network:** the attacker's server needs an address that counts as public, so the tests create a temporary Docker network with `11.99.99.0/24`. While they run, the machine cannot reach the real addresses in that range.
+
+**Limits:**
+- If the proxy's DNS resolver knows private names, a customer can find out whether one exists: `blocked` if it does, `connection` if not. Give the proxy resolvers that know public names only (T064).
+- The limits of ADR-026 remain until T064: any port at the proxy, and the host's own public address counts as public.
+
+**Reason:** ADR-008, ADR-026, NFR-04, docs/PRD.md (SSRF acceptance criteria), and the T040 security review.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption and retention defaults.
