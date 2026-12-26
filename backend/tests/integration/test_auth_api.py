@@ -11,6 +11,8 @@ from sqlalchemy import text
 from app.common.config import AppEnv, Settings
 from app.db.engine import create_migration_engine
 from app.main import create_app
+from app.modules.audit.models import ActorType
+from app.modules.audit.trail import Actor
 
 pytestmark = pytest.mark.integration
 
@@ -417,7 +419,7 @@ async def test_deployed_cookie_uses_host_prefix_and_secure_on_set_and_delete(
 AUDIT = (
     "SELECT a.action, a.resource_type, a.actor_type, a.details, u.email, s.revoked_at IS NULL"
     " FROM audit_logs a JOIN users u ON u.id = a.user_id"
-    " JOIN user_sessions s ON s.id = a.resource_id AND s.user_id = a.user_id"
+    " LEFT JOIN user_sessions s ON s.id = a.resource_id AND s.user_id = a.user_id"
     " ORDER BY a.created_at, a.action DESC"
 )
 
@@ -452,6 +454,22 @@ async def test_a_replaced_session_is_audited_for_its_own_owner(
         ("session.created", "bob@example.com", True),
         ("session.revoked", "alice@example.com", False),
     ]
+
+
+async def test_a_session_never_changes_without_its_audit_record(
+    client: httpx.AsyncClient, clean_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _register(client)
+    await _login(client)
+    before = _sql(clean_database, "SELECT id, revoked_at FROM user_sessions")
+    # An API key as the actor, but without the key: the database refuses the audit record.
+    monkeypatch.setattr(Actor, "session", lambda: Actor(ActorType.API_KEY))
+
+    assert (await _login(client)).status_code == 500
+    assert (await client.post("/api/v1/auth/logout")).status_code == 500
+
+    assert _sql(clean_database, "SELECT id, revoked_at FROM user_sessions") == before
+    assert before[0][1] is None
 
 
 async def test_failed_logins_are_logged_without_what_was_typed(

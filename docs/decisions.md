@@ -828,7 +828,7 @@
 
 ### ADR-040: Recording logins
 **Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):**
-- **Logins and logouts** are audit records, `session.created` and `session.revoked`, with the session's ID, written in the same transaction as the change. A login that replaces another session records both. If that session belonged to another account, the record goes to that account. A logout that ends nothing records nothing.
+- **Logins and logouts** are audit records, `session.created` and `session.revoked`, with the session's ID, written in the same transaction as the change. A login that replaces another session records both. If that session belonged to another account, the record goes to that account. Ending a session twice is recorded once. Ending one that had already expired is recorded, because it was never revoked.
 - **Failed logins** are log lines only: `login_failed` with the reason (`wrong_password`, `unknown_email`, `inactive`) and the account's ID if there is one. The answer to the client stays the same for all of them.
 - **The email address typed is never logged:** people type passwords into that field.
 - **No schema change.**
@@ -837,7 +837,7 @@
 
 **Limits:**
 - A customer cannot see failed logins to their account. That needs a bounded store (for example a count per account and day) and a decision about what to show.
-- A session that expires is not recorded.
+- A session that only expires is not recorded.
 - Client addresses are not recorded, as decided in ADR-019.
 
 **Reason:** FR-23, ADR-015, ADR-019.
