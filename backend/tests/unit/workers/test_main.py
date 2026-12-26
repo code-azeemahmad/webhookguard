@@ -36,6 +36,23 @@ def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatc
             worker_init.disconnect(loaded._check_database)
 
 
+def test_deployed_worker_starts_without_the_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("REDIS_URL", "redis://wg_worker:pw@redis:6379/0")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://wg_worker:pw@postgres:5432/wg")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://wg.example.com")
+    monkeypatch.setenv("EGRESS_PROXY_URL", "http://egress-proxy:4750")
+    monkeypatch.delitem(sys.modules, MODULE, raising=False)
+    try:
+        main = importlib.import_module(MODULE)
+        assert main.settings.secret_key is None
+    finally:
+        loaded = sys.modules.pop(MODULE, None)
+        if loaded is not None:
+            setup_logging.disconnect(loaded._configure_logging)
+            worker_init.disconnect(loaded._check_database)
+
+
 def test_entry_module_refuses_to_start_without_a_database(monkeypatch: pytest.MonkeyPatch) -> None:
     # Otherwise the worker would consume and drop messages without touching their events.
     monkeypatch.setenv("APP_ENV", "test")

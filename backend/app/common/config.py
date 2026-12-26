@@ -1,8 +1,9 @@
 """Application settings loaded from environment variables (see docs/deployment.md)."""
 
+import re
 from enum import StrEnum
 from functools import lru_cache
-from typing import Literal, Self
+from typing import ClassVar, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -27,6 +28,8 @@ DEFAULT_SESSION_ABSOLUTE_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
 SESSION_COOKIE_NAME = "wg_session"
 # __Host- prefix: browser enforces Secure, Path=/, and no Domain attribute.
 SECURE_SESSION_COOKIE_NAME = "__Host-wg_session"
+EGRESS_PROXY_URL_PATTERN = re.compile(r"http://[A-Za-z0-9.-]+:(?P<port>[0-9]{1,5})")
+MAX_PORT = 65_535
 DEFAULT_HTTP_PORTS = {"http": 80, "https": 443}
 DEFAULT_DB_STATEMENT_TIMEOUT_MS = 30_000
 DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000
@@ -62,6 +65,11 @@ DEPLOYED_ENVS = frozenset({AppEnv.STAGING, AppEnv.PRODUCTION})
 
 
 class Settings(BaseSettings):
+    """Settings of the API. Background processes use the subclasses below."""
+
+    # Fields that must be set, without placeholder values, in deployed environments.
+    required_when_deployed: ClassVar[tuple[str, ...]] = ("database_url", "redis_url", "secret_key")
+
     # hide_input_in_errors: a startup ValidationError must never print raw env values.
     model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
 
@@ -153,35 +161,54 @@ class Settings(BaseSettings):
         if self.app_env not in DEPLOYED_ENVS:
             return self
         required = {
-            "DATABASE_URL": self.database_url,
-            "REDIS_URL": self.redis_url,
-            "SECRET_KEY": self.secret_key,
+            name.upper(): _plain(getattr(self, name)) for name in self.required_when_deployed
         }
-        missing = [name for name, value in required.items() if _is_blank(value)]
+        missing = [name for name, value in required.items() if not value.strip()]
         if missing:
             raise ValueError(f"Missing required settings for {self.app_env}: {', '.join(missing)}")
         placeholders = [
-            name
-            for name, value in required.items()
-            if value is not None and PLACEHOLDER_MARKER in value.get_secret_value().lower()
+            name for name, value in required.items() if PLACEHOLDER_MARKER in value.lower()
         ]
         if placeholders:
             raise ValueError(f"Placeholder values are not allowed for: {', '.join(placeholders)}")
-        assert self.redis_url is not None  # narrowed by the check above  # noqa: S101
-        redis_parts = urlsplit(self.redis_url.get_secret_value())
+        redis_parts = urlsplit(required["REDIS_URL"])
         if redis_parts.username in (None, "", "default") or not redis_parts.password:
             # The default user is disabled in deployed Redis (ADR-023).
             raise ValueError("REDIS_URL must name a Redis ACL user and password")
         if not self.public_origin.startswith("https://"):
             raise ValueError("PUBLIC_BASE_URL must use https in deployed environments")
-        assert self.secret_key is not None  # narrowed by the check above  # noqa: S101
-        if len(self.secret_key.get_secret_value()) < MIN_SECRET_KEY_LENGTH:
+        if "SECRET_KEY" in required and len(required["SECRET_KEY"]) < MIN_SECRET_KEY_LENGTH:
             raise ValueError(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters")
         return self
 
 
-def _is_blank(value: SecretStr | None) -> bool:
-    return value is None or not value.get_secret_value().strip()
+def _plain(value: SecretStr | str | None) -> str:
+    return value.get_secret_value() if isinstance(value, SecretStr) else value or ""
+
+
+class DispatcherSettings(Settings):
+    """The outbox dispatcher never uses SECRET_KEY, so it is not given one (ADR-026)."""
+
+    required_when_deployed = ("database_url", "redis_url")
+
+
+class WorkerSettings(Settings):
+    """The delivery worker: no SECRET_KEY, but it needs the egress proxy (ADR-026)."""
+
+    required_when_deployed = ("database_url", "redis_url", "egress_proxy_url")
+
+    # The worker's only route out (ADR-026): http://host:port.
+    egress_proxy_url: str | None = None
+
+    @field_validator("egress_proxy_url")
+    @classmethod
+    def _validate_egress_proxy_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        match = EGRESS_PROXY_URL_PATTERN.fullmatch(value)
+        if match is None or not 0 < int(match["port"]) <= MAX_PORT:
+            raise ValueError("EGRESS_PROXY_URL must be http://host:port, without credentials")
+        return value
 
 
 @lru_cache(maxsize=1)

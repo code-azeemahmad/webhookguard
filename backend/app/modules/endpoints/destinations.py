@@ -1,9 +1,8 @@
-"""Save-time destination URL validation (ADR-018).
+"""Destination URL validation (ADR-018), on save and again before each request.
 
-Syntactic checks only. The authoritative SSRF defence runs at the outbound connection
-(ADR-008, T040): DNS answers can change after this check (rebinding), so hostnames are not
-resolved here, and T040 must check the *resolved* address. Error messages never include the
-URL, which may carry secrets.
+Syntactic checks only. DNS answers can change after this check (rebinding), so hostnames are
+not resolved here: the egress proxy checks the *resolved* address when it connects (ADR-008,
+ADR-026). Error messages never include the URL, which may carry secrets.
 
 The returned URL is re-serialised from the parsed parts, so the stored string is exactly what
 was validated: no characters that one parser drops and another keeps (tab, CR, LF), no
@@ -16,6 +15,7 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 MAX_DESTINATION_URL_LENGTH = 2048
 ALLOWED_SCHEME = "https"
+ALLOWED_PORTS = frozenset({443, 8443})  # ADR-026
 # Printable ASCII without space. Non-ASCII must be percent-encoded / punycode (RFC 3986/3492).
 _ALLOWED_CHARACTERS = re.compile(r"[\x21-\x7e]+")
 _LABEL = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
@@ -51,7 +51,8 @@ def _embedded_ipv4(address: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address
 def is_public_address(address: Address) -> bool:
     """Globally routable unicast, including any IPv4 address embedded in an IPv6 one.
 
-    Shared with the connection-time check (T040), which applies it to resolved addresses.
+    The egress proxy's policy (infrastructure/egress/smokescreen.yaml) must refuse at least
+    these for resolved addresses.
     """
     candidates: list[Address] = [address]
     if isinstance(address, ipaddress.IPv6Address):
@@ -67,17 +68,16 @@ def _require_global(address: Address) -> None:
 
 
 def _check_host(host: str) -> None:
-    name = host.removesuffix(".")
     try:
-        address = ipaddress.ip_address(name)
+        address = ipaddress.ip_address(host)
     except ValueError:
         pass
     else:
         _require_global(address)
         return
-    if name == "localhost" or name.endswith(_LOCAL_SUFFIX):
+    if host == "localhost" or host.endswith(_LOCAL_SUFFIX):
         raise InvalidDestinationError("destination must not be a local host")
-    labels = name.split(".")
+    labels = host.split(".")
     if len(labels) < 2:
         raise InvalidDestinationError("destination must not be a local (single-label) host")
     if _NUMERIC_LABEL.fullmatch(labels[-1]):
@@ -108,15 +108,16 @@ def validate_destination_url(raw: str) -> str:
         raise InvalidDestinationError("destination URL must not contain credentials")
     if parts.fragment or "#" in raw:
         raise InvalidDestinationError("destination URL must not contain a fragment")
-    host = parts.hostname  # lowercased by urllib
+    # Lowercased by urllib. Certificates and Host headers never carry a final dot.
+    host = (parts.hostname or "").removesuffix(".")
     if not host:
         raise InvalidDestinationError("destination URL must include a host")
     try:
         port = parts.port
     except ValueError:
         raise InvalidDestinationError("destination URL has an invalid port") from None
-    if port == 0:
-        raise InvalidDestinationError("destination URL has an invalid port")
+    if port is not None and port not in ALLOWED_PORTS:
+        raise InvalidDestinationError("destination port must be 443 or 8443")
     _check_host(host)
     netloc = f"[{host}]" if ":" in host else host
     if port is not None:

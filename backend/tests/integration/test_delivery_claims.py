@@ -292,6 +292,42 @@ def test_deleted_endpoint_cancels_undelivered_events(
     assert state["claim_token"] is None and state["next_attempt_at"] is None
 
 
+@pytest.mark.parametrize("crashed_first", [False, True])
+def test_deactivated_account_holds_the_event_until_reactivation(
+    engine: Engine, claim: Claim, crashed_first: bool
+) -> None:
+    if crashed_first:
+        claim(EXPIRED)
+    _execute(engine, "UPDATE users SET is_active = false")
+    before = _state(engine)
+
+    assert claim() is ClaimRefusal.ACCOUNT_INACTIVE
+    assert _state(engine) == before
+
+    _execute(engine, "UPDATE users SET is_active = true")
+    assert _claimed(claim()).attempt_number == (2 if crashed_first else 1)
+
+
+def test_used_up_attempts_do_not_become_dead_while_the_account_is_inactive(
+    engine: Engine, claim: Claim
+) -> None:
+    _execute(engine, "UPDATE webhook_endpoints SET max_attempts = 1")
+    claim(EXPIRED)
+    _execute(engine, "UPDATE users SET is_active = false")
+
+    assert claim() is ClaimRefusal.ACCOUNT_INACTIVE
+    assert _state(engine)["status"] == "processing"
+
+
+def test_deleted_endpoint_is_cancelled_even_if_the_account_is_inactive(
+    engine: Engine, claim: Claim
+) -> None:
+    _execute(engine, "UPDATE users SET is_active = false")
+    _execute(engine, "UPDATE webhook_endpoints SET deleted_at = now()")
+
+    assert claim() is ClaimRefusal.CANCELLED
+
+
 def test_deleting_the_endpoint_does_not_interrupt_a_live_attempt(
     engine: Engine, claim: Claim
 ) -> None:

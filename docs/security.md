@@ -30,6 +30,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Enforce egress firewall rules, connection/read/write/pool timeouts, response-size limits, and connection-pool limits.
 - Do not rely on URL validation at endpoint creation alone.
 - Delivery workers must reach the internet only through a dedicated egress path, never while also attached to the private network that hosts PostgreSQL/Redis; the denylist must include container-network subnets and the Docker DNS resolver (`127.0.0.11`). See ADR-013.
+- Implemented (T031, ADR-026): the worker sends only through the Smokescreen egress proxy, which checks and connects to the same resolved address; HTTPS on ports 443 and 8443 only; no redirects; one deadline per request; bounded, never decompressed responses. Production still needs a firewall limiting the proxy to those ports and DNS (T064).
 
 ### Webhook signatures
 - Verify signatures against exact raw bytes.

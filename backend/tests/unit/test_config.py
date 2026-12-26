@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from app.common.config import AppEnv, Settings
+from app.common.config import AppEnv, DispatcherSettings, Settings, WorkerSettings
 
 STRONG_SECRET = "x" * 48
 PRODUCTION_REQUIRED: dict[str, Any] = {
@@ -245,3 +245,76 @@ def test_deployed_environments_require_a_named_redis_acl_user(redis_url: str) ->
         Settings(app_env=AppEnv.PRODUCTION, **values)
 
     assert "pw@" not in str(exc.value)
+
+
+WORKER_REQUIRED: dict[str, Any] = {
+    **{k: v for k, v in PRODUCTION_REQUIRED.items() if k != "secret_key"},
+    "egress_proxy_url": "http://egress-proxy:4750",
+}
+
+
+def test_worker_and_dispatcher_run_deployed_without_the_secret_key() -> None:
+    worker = WorkerSettings(app_env=AppEnv.PRODUCTION, **WORKER_REQUIRED)
+    dispatcher = DispatcherSettings(
+        app_env=AppEnv.PRODUCTION,
+        **{k: v for k, v in WORKER_REQUIRED.items() if k != "egress_proxy_url"},
+    )
+
+    assert worker.secret_key is None and dispatcher.secret_key is None
+
+
+@pytest.mark.parametrize("missing", ["database_url", "redis_url", "egress_proxy_url"])
+def test_deployed_worker_fails_fast_when_required_setting_missing(missing: str) -> None:
+    values = {k: v for k, v in WORKER_REQUIRED.items() if k != missing}
+
+    with pytest.raises(ValidationError, match=missing.upper()):
+        WorkerSettings(app_env=AppEnv.PRODUCTION, **values)
+
+
+@pytest.mark.parametrize("missing", ["database_url", "redis_url"])
+def test_deployed_dispatcher_fails_fast_when_required_setting_missing(missing: str) -> None:
+    values = {k: v for k, v in WORKER_REQUIRED.items() if k != missing}
+
+    with pytest.raises(ValidationError, match=missing.upper()):
+        DispatcherSettings(app_env=AppEnv.PRODUCTION, **values)
+
+
+@pytest.mark.parametrize("model", [WorkerSettings, DispatcherSettings])
+def test_other_deployed_checks_still_apply_to_background_processes(model: type[Settings]) -> None:
+    values = {**WORKER_REQUIRED, "redis_url": "redis://:change-me@redis:6379/0"}
+
+    with pytest.raises(ValidationError, match="REDIS_URL"):
+        model(app_env=AppEnv.PRODUCTION, **values)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "egress-proxy:4750",
+        "https://egress-proxy:4750",
+        "socks5://egress-proxy:4750",
+        "http://egress-proxy",
+        "http://egress-proxy:x",
+        "http://egress-proxy:0",
+        "http://egress-proxy:65536",
+        "http://:4750",
+        "http://user:pw-zz9@egress-proxy:4750",
+        "http://egress-proxy:4750/path",
+        "http://egress-proxy:4750?q=1",
+    ],
+)
+def test_egress_proxy_url_must_be_a_bare_http_origin(url: str) -> None:
+    with pytest.raises(ValidationError, match="EGRESS_PROXY_URL") as exc_info:
+        WorkerSettings(app_env=AppEnv.TEST, egress_proxy_url=url)
+
+    assert "pw-zz9" not in str(exc_info.value)
+
+
+def test_only_the_worker_reads_the_egress_proxy_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("EGRESS_PROXY_URL", "")
+
+    Settings()
+    DispatcherSettings()
+    with pytest.raises(ValidationError, match="EGRESS_PROXY_URL"):
+        WorkerSettings()

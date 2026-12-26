@@ -30,7 +30,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.common.config import get_settings
+from app.common.config import DispatcherSettings
 from app.db.engine import create_sync_db_engine
 from app.modules.outbox.claims import ClaimedRecord, OutboxClaimer
 from app.workers.celery_app import (
@@ -235,7 +235,7 @@ def _ids(record: ClaimedRecord) -> dict[str, str]:
 
 
 def main() -> None:
-    settings = get_settings()
+    settings = DispatcherSettings()
     install_worker_logging(settings)
     engine = create_sync_db_engine(settings)
     celery_app = create_celery_app(settings)

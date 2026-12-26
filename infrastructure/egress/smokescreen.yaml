@@ -1,0 +1,32 @@
+# Egress proxy policy (ADR-026). The proxy resolves each destination once, checks the address
+# and connects to that address. Smokescreen itself refuses loopback, private, link-local,
+# shared (CGNAT) and multicast addresses, and IPv6 forms that embed IPv4. The ranges below add
+# the other special-purpose blocks (IANA registries) that is_public_address also refuses.
+# backend/tests/integration/test_egress_proxy.py checks this file against the pinned image.
+ip: 0.0.0.0
+port: 4750
+
+deny_ranges:
+  - 0.0.0.0/8
+  - 192.0.0.0/24
+  - 192.0.2.0/24
+  - 192.88.99.0/24
+  - 198.18.0.0/15
+  - 198.51.100.0/24
+  - 203.0.113.0/24
+  - 240.0.0.0/4
+  # IPv6: only 2000::/3 is global unicast.
+  - "::/3"
+  - "4000::/2"
+  - "8000::/1"
+  - "2001::/23"
+  - "2001:db8::/32"
+  - "2002::/16"
+  - "3fff::/20"
+
+connect_timeout: 10s
+dns_timeout: 5s
+read_header_timeout: 5s
+# Longer than the longest delivery timeout (30 s).
+idle_timeout: 60s
+max_concurrent_connect_tunnels: 200
