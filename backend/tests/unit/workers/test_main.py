@@ -5,7 +5,7 @@ import logging
 import sys
 
 import pytest
-from celery.signals import setup_logging
+from celery.signals import setup_logging, worker_init
 
 from app.common.logging import JsonFormatter
 from app.workers.celery_app import DELIVER_EVENT_TASK
@@ -17,6 +17,7 @@ MODULE = "app.workers.main"
 def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("REDIS_URL", "redis://wg_worker:pw@redis:6379/0")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://wg_worker:pw@postgres:5432/wg")
     monkeypatch.delitem(sys.modules, MODULE, raising=False)
     try:
         main = importlib.import_module(MODULE)
@@ -24,6 +25,7 @@ def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatc
         assert DELIVER_EVENT_TASK in main.celery_app.tasks
         # Connected with weak=False, so the receiver list holds the function itself.
         assert any(r is main._configure_logging for _, r in setup_logging.receivers)
+        assert any(r is main._check_database for _, r in worker_init.receivers)
         setup_logging.send(sender=None, loglevel="INFO", logfile=None, format="", colorize=False)
         root = logging.getLogger()
         assert any(isinstance(h.formatter, JsonFormatter) for h in root.handlers)
@@ -31,3 +33,14 @@ def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatc
         loaded = sys.modules.get(MODULE)
         if loaded is not None:
             setup_logging.disconnect(loaded._configure_logging)
+            worker_init.disconnect(loaded._check_database)
+
+
+def test_entry_module_refuses_to_start_without_a_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Otherwise the worker would consume and drop messages without touching their events.
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("REDIS_URL", "redis://wg_worker:pw@redis:6379/0")
+    monkeypatch.delitem(sys.modules, MODULE, raising=False)
+
+    with pytest.raises(ValueError, match="DATABASE_URL"):
+        importlib.import_module(MODULE)

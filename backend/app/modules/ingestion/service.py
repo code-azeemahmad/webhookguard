@@ -103,6 +103,10 @@ class IngestionService:
             dedupe_key=dedupe.key,
             dedupe_outcome=dedupe.outcome,
             status=EventStatus.PENDING,
+            # Explicit: insert_unless_duplicate() copies attributes, so an unset default
+            # would be inserted as NULL.
+            current_generation=1,
+            attempt_count=0,
             received_at=request.received_at,
             created_at=now,
         )

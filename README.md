@@ -35,6 +35,6 @@ scripts/compose-smoke.sh
 
 ## Repository status
 
-This documentation package was generated from the supplied implementation plan. No source-code repository was supplied for inspection, so this is a project specification and bootstrap structure, not a claim that application code exists.
+The backend captures webhooks durably and queues them, with accounts, API keys and endpoint management. Outbound delivery, retries, replay and the dashboard are not built yet. See `project-management/progress.md` for the current state.
 
 See `docs/assumptions-and-open-questions.md` for unresolved choices.

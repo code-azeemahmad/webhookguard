@@ -276,3 +276,132 @@ def test_migrations_reject_invalid_dispatcher_role_name(
 
     with pytest.raises(ValueError, match="MIGRATION_DISPATCHER_ROLE"):
         command.upgrade(config, "head")
+
+
+def test_delivery_state_columns_upgrade_and_downgrade_existing_events(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    from sqlalchemy.exc import DBAPIError, IntegrityError
+
+    from tests.integration.seeding import seed_captures
+
+    config = _config(monkeypatch, scratch_database_url)
+    command.upgrade(config, "head")
+    seed_captures(scratch_database_url, 2)
+    command.downgrade(config, "0008")  # events now predate the delivery state
+    command.upgrade(config, "0009")
+    engine = create_migration_engine(scratch_database_url)
+    try:
+        with engine.begin() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT status, current_generation, attempt_count, next_attempt_at,"
+                    " claim_token, lease_expires_at FROM webhook_events"
+                )
+            ).all()
+            conn.execute(text("UPDATE webhook_events SET status = 'delivered'"))
+        assert [tuple(r) for r in rows] == [("pending", 1, 0, None, None, None)] * 2
+
+        # The old schema cannot represent a delivered event: refuse, never rewrite state.
+        with pytest.raises(IntegrityError, match="ck_webhook_events_status_known"):
+            command.downgrade(config, "0008")
+        with engine.connect() as conn:
+            version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        assert version == "0009"
+
+        # Pending again, but with an attempt used: dropping the count would lose history.
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE webhook_events SET status = 'pending', attempt_count = 1"))
+        with pytest.raises(DBAPIError, match="refusing to downgrade"):
+            command.downgrade(config, "0008")
+    finally:
+        engine.dispose()
+
+
+def test_worker_role_can_claim_but_not_read_payloads_or_secrets(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    import uuid
+    from datetime import timedelta
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.orm import Session
+
+    from app.common.config import AppEnv, Settings
+    from app.db.engine import create_sync_db_engine
+    from app.modules.delivery.claims import ClaimRefusal, DeliveryClaim, DeliveryClaimer
+    from app.workers.delivery import check_database
+    from tests.integration.seeding import seed_captures
+
+    role, password = f"wg_worker_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_WORKER_ROLE", role)
+    admin = create_migration_engine(scratch_database_url)
+    with admin.begin() as conn:  # mirrors 01-roles.sh: login, no default privileges
+        conn.execute(text(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
+    role_url = make_url(scratch_database_url).set(username=role, password=password)
+    worker_engine = create_sync_db_engine(
+        Settings(app_env=AppEnv.TEST, database_url=role_url.render_as_string(False))
+    )
+    try:
+        command.upgrade(config, "0008")  # a no-op grant before the columns exist
+        command.upgrade(config, "head")
+        settings = Settings(app_env=AppEnv.TEST, database_url=role_url.render_as_string(False))
+        check_database(settings)
+        with admin.begin() as conn:
+            conn.execute(text(f'REVOKE UPDATE (claim_token) ON webhook_events FROM "{role}"'))
+            conn.execute(text(f'GRANT SELECT, DELETE ON webhook_events TO "{role}"'))
+        with pytest.raises(SystemExit):  # one missing column grant is enough
+            check_database(settings)
+        command.upgrade(config, "head")  # restores the grants and removes the extra ones
+        check_database(settings)
+        [event_id] = seed_captures(scratch_database_url, 1)
+
+        # Every write path: claim, release, cancel.
+        with Session(worker_engine) as session:
+            claimer = DeliveryClaimer(session)
+            claimed = claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=60))
+            assert isinstance(claimed, DeliveryClaim)
+            assert claimer.release(claimed) is True
+            session.commit()
+            with admin.begin() as conn:
+                conn.execute(text("UPDATE webhook_endpoints SET deleted_at = now()"))
+            cancelled = claimer.claim(event_id, uuid.uuid4(), timedelta(seconds=60))
+            assert cancelled is ClaimRefusal.CANCELLED
+            session.commit()
+
+        denied = [
+            "SELECT body FROM webhook_events",
+            "SELECT headers FROM webhook_events",
+            "SELECT query_string FROM webhook_events",
+            "SELECT destination_url FROM webhook_endpoints",
+            "SELECT capture_token_hash FROM webhook_endpoints",
+            "SELECT id FROM users",
+            "SELECT id FROM outbox",
+            "UPDATE webhook_events SET user_id = gen_random_uuid()",
+            "UPDATE webhook_events SET body = ''",
+            "UPDATE webhook_events SET current_generation = 2",
+            "UPDATE webhook_endpoints SET paused_at = NULL",
+            "DELETE FROM webhook_events",
+            "TRUNCATE webhook_events",
+        ]
+        for statement in denied:
+            with worker_engine.connect() as conn:
+                with pytest.raises(ProgrammingError, match="permission denied"):
+                    conn.execute(text(statement))
+    finally:
+        worker_engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP OWNED BY "{role}"'))
+            conn.execute(text(f'DROP ROLE "{role}"'))
+        admin.dispose()
+
+
+def test_migrations_reject_invalid_worker_role_name(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_WORKER_ROLE", 'x"; DROP TABLE outbox; --')
+
+    with pytest.raises(ValueError, match="MIGRATION_WORKER_ROLE"):
+        command.upgrade(config, "head")

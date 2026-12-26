@@ -1,6 +1,7 @@
 """Celery configuration invariants (ADR-023)."""
 
 import logging
+import uuid
 from typing import Any
 
 import pytest
@@ -108,3 +109,18 @@ def test_install_worker_logging_uses_json_formatter_and_sanitizer() -> None:
     assert json_handlers
     assert all(any(isinstance(f, CeleryLogSanitizer) for f in h.filters) for h in json_handlers)
     assert root.level == logging.WARNING
+
+
+def test_each_app_runs_its_own_processor() -> None:
+    # Celery shares tasks between apps by default: the second app would run the first's.
+    settings = Settings(app_env=AppEnv.TEST, redis_url=BROKER_URL)
+    first: list[uuid.UUID] = []
+    second: list[uuid.UUID] = []
+    apps = [create_celery_app(settings, first.append), create_celery_app(settings, second.append)]
+    event_id = uuid.uuid4()
+
+    for app in apps:
+        app.finalize()
+    apps[1].tasks[DELIVER_EVENT_TASK](str(event_id))
+
+    assert (first, second) == ([], [event_id])

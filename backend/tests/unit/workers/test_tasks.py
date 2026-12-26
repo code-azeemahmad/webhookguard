@@ -35,10 +35,12 @@ def test_parse_event_id_rejects_anything_else(value: object) -> None:
     assert parse_event_id(value) is None
 
 
-def test_deliver_event_logs_receipt(caplog: pytest.LogCaptureFixture) -> None:
+def test_deliver_event_logs_receipt_and_processes(caplog: pytest.LogCaptureFixture) -> None:
+    processed: list[uuid.UUID] = []
     with caplog.at_level(logging.INFO, logger="app.workers.tasks"):
-        deliver_event(str(EVENT_ID))
+        deliver_event(processed.append, str(EVENT_ID))
 
+    assert processed == [EVENT_ID]
     [record] = [r for r in caplog.records if r.msg == "delivery_task_received"]
     assert getattr(record, "event_id") == str(EVENT_ID)  # noqa: B009
 
@@ -56,9 +58,12 @@ def test_deliver_event_logs_receipt(caplog: pytest.LogCaptureFixture) -> None:
 def test_deliver_event_drops_malformed_payload_without_logging_it(
     args: tuple[object, ...], kwargs: dict[str, object], caplog: pytest.LogCaptureFixture
 ) -> None:
+    processed: list[uuid.UUID] = []
     with caplog.at_level(logging.INFO, logger="app.workers.tasks"):
-        deliver_event(*args, **kwargs)  # never raises: retrying cannot fix the payload
+        # never raises: retrying cannot fix the payload
+        deliver_event(processed.append, *args, **kwargs)
 
+    assert processed == []
     assert [r.msg for r in caplog.records] == ["invalid_task_payload"]
     assert "payload-secret-zz9" not in caplog.text
     assert "payload-secret-zz9" not in repr(caplog.records[0].__dict__)

@@ -430,7 +430,38 @@
 
 **Reason:** FR-09, FR-10, ADR-002, ADR-005, ADR-017, ADR-020, the ADR-023 follow-ups, CLAUDE.md (PostgreSQL authoritative, atomic claims with leases, at-least-once, least privilege), and the T025 security and code reviews (2026-12-09: code 2 HIGH, 7 MEDIUM; security 2 MEDIUM; all addressed or tracked above).
 
+### ADR-025: Delivery states and atomic claims
+**Decision (product owner confirmed the `cancelled` state and counting crashed claims, 2026-12-26):**
+- **States:** `pending`, `processing`, `retry_scheduled`, `delivered`, `dead`, `cancelled`. Allowed transitions are one table in `app/modules/events/states.py`. The last three are terminal within a generation.
+- **Deleted endpoint:** its undelivered events become `cancelled`, separate from `dead`, so dead-letter counts show real failures. This happens when a claim meets the event, not at deletion. A live attempt is not interrupted (ADR-018).
+- **Generation:** `webhook_events.current_generation` (from 1). Attempts are counted per generation; replay (T034) will start a new one.
+- **Crashed claims count:** `attempt_count` rises when the claim commits, before any work. An event that keeps killing its workers therefore ends up `dead` once it is claimed again after its last lease. The cost is that a crash before sending also uses an attempt.
+- **Claim** (`DeliveryClaimer`, `app/modules/delivery/claims.py`, ADR-017 category 3):
+  - A message is only a hint. Tenant, endpoint and state come from PostgreSQL.
+  - It locks the event row with `FOR NO KEY UPDATE SKIP LOCKED`, so a racing worker never waits.
+  - It checks, in order: unknown or locked; terminal; lease still live; endpoint deleted (`cancelled`); endpoint paused (unchanged); not due; attempts used up (`dead`). Otherwise it moves to `processing`.
+  - The endpoint is read without a lock: `FOR SHARE` would need UPDATE rights on endpoints, and an attempt that races a pause or delete counts as already in flight (ADR-018).
+  - Later writes match the claim token and generation, so a worker that lost its lease changes nothing. All times come from the database clock.
+- **Lease, 180 s:** longer than the 120 s task hard limit (pinned by a unit test).
+- **No transport yet:** until T031/T032 the worker releases each claim at once, which refunds the attempt and leaves the event `pending`. `release` must never be used once a request may have been sent.
+- **Database constraints:** a claim token and lease exist if and only if the event is `processing`; `next_attempt_at` if and only if it is `retry_scheduled`.
+- **Migration `0009`:** the downgrade refuses to run if any event has delivery history the old schema cannot represent.
+- **Database role** `WG_WORKER_DB_USER`, granted by `MIGRATION_WORKER_ROLE` like the dispatcher's (ADR-024). It reads event identity and state plus endpoint `max_attempts`, `paused_at` and `deleted_at`, and updates event state only. It cannot read bodies, headers, destinations, token hashes or users. Each migration replaces the grants, so access cannot accumulate.
+- **Startup check:** the worker runs the claim's statements against no row before consuming, and exits if the login, schema or a grant is wrong. Otherwise it would consume and drop every message while looking healthy.
+- **Celery tasks are not shared between apps** (`shared=False`). By default a second app in the same process silently runs the first app's task.
+
+**Accepted limits until the sweeper (T035):** a consumed message is not re-queued, so these events wait for T035:
+  - released events, i.e. every event captured before T032;
+  - events refused because the endpoint is paused;
+  - events whose claim hit a database error;
+  - events whose worker crashed or hit the hard limit: Celery redelivers at once, the lease is still live, and the message is dropped.
+
+  T035 must therefore ship before, or together with, real delivery (T032).
+
+**Reason:** FR-14, FR-17, ADR-003, ADR-005, ADR-006, ADR-007, ADR-018, the ADR-023/ADR-024 follow-ups, and the T030 security and code reviews.
+
 ## Decisions requiring confirmation
+- Delivery for deactivated accounts: hold or cancel their undelivered events? Needed before T032 (ADR-025).
 - Replay data model and cancellation semantics.
 - Redirect policy (recommended: disabled).
 - Payload encryption and retention defaults.
