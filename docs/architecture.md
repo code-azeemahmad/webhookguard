@@ -56,7 +56,7 @@ Business rules belong in services, data access in repositories, and transport co
 Event states (ADR-025): `pending`, `processing`, `retry_scheduled`, `delivered`, `dead`, `cancelled`, with explicit transition validation in `app/modules/events/states.py`. Replay should create a delivery generation or replay entity rather than erase historical attempts. Pausing an endpoint holds its undelivered events; deleting it cancels them; an attempt already in flight finishes (ADR-018).
 
 ## Deployment topology
-Nginx is the only internet-facing entry point. Frontend and API are upstreams. PostgreSQL and Redis stay on private networks. API, worker, scheduler, dispatcher, Prometheus, and Grafana are separate Compose services as operationally required.
+Nginx is the only internet-facing entry point. Frontend and API are upstreams. PostgreSQL and Redis stay on private networks. The worker reaches destinations only through the egress proxy, on a separate internal network (ADR-026). API, worker, scheduler, dispatcher, Prometheus, and Grafana are separate Compose services as operationally required.
 
 ## Scaling
 Scale API replicas independently from workers. Scale worker concurrency based on destination latency and database capacity. Use bounded DB pools, Celery prefetch limits (implemented: prefetch 1, late acks, JSON only, `wg:celery:` key prefix, no remote control; ADR-023), queue separation only when workload isolation justifies it. Do not introduce microservices or Kubernetes without measured need.

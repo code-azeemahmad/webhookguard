@@ -3,7 +3,10 @@
 #   proxy   : internal; Nginx -> API only. Nginx has a fixed address so the API trusts
 #             forwarding headers from exactly one hop.
 #   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
-# The API, worker and dispatcher have no internet egress. Delivery egress (T031) gets a separate path.
+#   delivery: internal; worker -> egress proxy only.
+#   egress  : the egress proxy's route to the internet; nothing else joins it.
+# The API, worker and dispatcher have no internet egress of their own. The worker reaches
+# destinations only through the egress proxy, which refuses non-public addresses (ADR-026).
 # Usage: cp .env.example .env && docker compose up --build --wait
 # Third-party images are pinned by digest; Dependabot (docker-compose ecosystem) updates them.
 name: webhookguard
@@ -20,7 +23,6 @@ x-app-hardening: &app-hardening
 x-backend-env: &backend-env
   APP_ENV: ${APP_ENV:-dev}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
-  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
   SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-1800}
   SESSION_ABSOLUTE_TIMEOUT_SECONDS: ${SESSION_ABSOLUTE_TIMEOUT_SECONDS:-604800}
@@ -116,6 +118,8 @@ services:
     image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
     environment:
       <<: *backend-env
+      # Only the API uses it: the worker and dispatcher are not given it (ADR-026).
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       REDIS_URL: redis://wg_api:${WG_REDIS_API_PASSWORD:?}@redis:6379/0
       # Trust X-Forwarded-* only from Nginx's fixed proxy-network address (never "*").
       FORWARDED_ALLOW_IPS: ${WG_NGINX_PROXY_IP:-10.243.0.10}
@@ -127,8 +131,21 @@ services:
     networks: [backend, proxy]
     restart: unless-stopped
 
-  # Celery delivery worker (ADR-023). Backend network only: no internet egress until the
-  # egress proxy (T031), no proxy-network membership, no forwarded-header trust.
+  # The worker's only way out (ADR-026): resolves each destination, refuses non-public
+  # addresses and connects to the address it checked. Never on "backend". The image has no
+  # shell or health command, so there is no health check; it holds no secrets or state.
+  egress-proxy:
+    <<: *app-hardening
+    image: ghcr.io/stripe/smokescreen:v1.0.1@sha256:e62052a184ce5ef97c32b00a32583fc5376d4ca5d9ec941cf9a4566eef0556e8
+    command: ["--config-file", "/etc/smokescreen.yaml"]
+    volumes:
+      - ./infrastructure/egress/smokescreen.yaml:/etc/smokescreen.yaml:ro
+    mem_limit: 128m
+    networks: [delivery, egress]
+    restart: unless-stopped
+
+  # Celery delivery worker (ADR-023). No internet egress except through the egress proxy, no
+  # proxy-network membership, no forwarded-header trust.
   worker:
     <<: *app-hardening
     image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
@@ -149,6 +166,7 @@ services:
       # Its own database role: event state and endpoint limits only (ADR-025).
       DATABASE_URL: postgresql://${WG_WORKER_DB_USER:?}:${WG_WORKER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       REDIS_URL: redis://wg_worker:${WG_REDIS_WORKER_PASSWORD:?}@redis:6379/0
+      EGRESS_PROXY_URL: http://egress-proxy:4750
     healthcheck:
       test: ["CMD", "python", "-m", "app.workers.heartbeat", "--max-age", "30"]
       interval: 10s
@@ -160,7 +178,9 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-    networks: [backend]
+      egress-proxy:
+        condition: service_started
+    networks: [backend, delivery]
     restart: unless-stopped
 
   # Outbox dispatcher (ADR-024): claims committed outbox records in PostgreSQL and publishes
@@ -228,6 +248,9 @@ networks:
         - subnet: ${WG_PROXY_SUBNET:-10.243.0.0/24}
   backend:
     internal: true
+  delivery:
+    internal: true
+  egress: {}
 
 volumes:
   postgres-data:

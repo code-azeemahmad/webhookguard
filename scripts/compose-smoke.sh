@@ -151,15 +151,57 @@ for svc in api worker dispatcher; do
 done
 pass "api, worker and dispatcher have no internet egress"
 
+networks_of() {
+  docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(dc ps -q "$1")"
+}
+[ "$(networks_of worker)" = "${PROJECT}_backend ${PROJECT}_delivery " ] \
+  || fail "worker networks: '$(networks_of worker)'"
+[ "$(networks_of dispatcher)" = "${PROJECT}_backend " ] \
+  || fail "dispatcher networks: '$(networks_of dispatcher)'"
+[ "$(networks_of egress-proxy)" = "${PROJECT}_delivery ${PROJECT}_egress " ] \
+  || fail "egress-proxy networks: '$(networks_of egress-proxy)'"
 for svc in worker dispatcher; do
-  svc_networks="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-    "$(dc ps -q "$svc")")"
-  [ "$svc_networks" = "${PROJECT}_backend " ] \
-    || fail "$svc must be on the backend network only, got '$svc_networks'"
-  dc exec -T "$svc" printenv FORWARDED_ALLOW_IPS >/dev/null 2>&1 \
-    && fail "$svc must not trust forwarded headers"
+  for unused in FORWARDED_ALLOW_IPS SECRET_KEY; do
+    dc exec -T "$svc" printenv "$unused" >/dev/null 2>&1 && fail "$svc must not be given $unused"
+  done
 done
-pass "worker and dispatcher on the backend network only; no forwarded-header trust"
+pass "worker reaches only backend and the egress proxy; no SECRET_KEY or forwarded-header trust"
+
+# --- Egress proxy (T031, ADR-026) ----------------------------------------------------------
+# Prints the status code, or the failure kind, of a request sent with the real transport.
+outbound() {
+  dc exec -T worker python -c '
+import sys
+from app.common.config import WorkerSettings
+from app.modules.delivery.transport import OutboundError, create_outbound_transport
+try:
+    print(create_outbound_transport(WorkerSettings()).send(sys.argv[1], [], b"{}", 20).status_code)
+except OutboundError as error:
+    print(error.kind.value)
+' "$1"
+}
+# Status the proxy itself gives a CONNECT, without the transport's own URL checks.
+proxy_connect() {
+  dc exec -T worker python -c '
+import socket, sys
+with socket.create_connection(("egress-proxy", 4750), 10) as conn:
+    conn.sendall(f"CONNECT {sys.argv[1]} HTTP/1.1\r\nHost: {sys.argv[1]}\r\n\r\n".encode())
+    print(conn.recv(4096).split()[1].decode())
+' "$1"
+}
+postgres_ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(dc ps -q postgres)")"
+for target in "$postgres_ip:5432" "$NGINX_IP:8080" 127.0.0.11:53 169.254.169.254:80 egress-proxy:4750; do
+  [ "$(proxy_connect "$target")" = "407" ] || fail "egress proxy must refuse $target"
+done
+public_answer="$(outbound https://1.1.1.1/)"
+case "$public_answer" in
+  [1-5][0-9][0-9]) ;;
+  *) fail "worker cannot reach a public HTTPS destination through the egress proxy: $public_answer" ;;
+esac
+[ "$(outbound https://1.1.1.1:9443/)" = "blocked" ] || fail "transport must refuse other ports"
+[ "$(docker inspect --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' \
+  "$(dc ps -q egress-proxy)")" = "65532:65532 true [ALL]" ] || fail "egress-proxy hardening"
+pass "worker reaches a public HTTPS destination through the egress proxy; internal addresses refused"
 
 # --- Database roles ----------------------------------------------------------------------
 [ "$(dc ps --all --format '{{.Service}} {{.ExitCode}}' | awk '$1=="migrate"{print $2}')" = "0" ] \
@@ -350,7 +392,7 @@ done
 # The ID published by hand above matches no event: a message is only a hint.
 dc logs --no-color --no-log-prefix worker | grep -F '"delivery_not_claimed"' | grep -F "$event_id" \
   | grep -qF '"unavailable"' || fail "an unknown event ID must be refused"
-# No transport yet (T031/T032): the event must not look delivered or lose an attempt.
+# Nothing is sent yet (T032): the event must not look delivered or lose an attempt.
 [ "$(app_psql "SELECT status, attempt_count, claim_token IS NULL FROM webhook_events WHERE id = '$captured_event'")" = "pending|0|t" ] \
   || fail "released event must be pending with no attempts used"
 pass "worker claimed and released the captured event; unknown event ID refused"
@@ -364,13 +406,13 @@ worker_psql() {
   || fail "worker role must read event state"
 for denied in 'SELECT body FROM webhook_events' 'SELECT headers FROM webhook_events' \
               'SELECT destination_url FROM webhook_endpoints' 'SELECT capture_token_hash FROM webhook_endpoints' \
-              'SELECT count(*) FROM users' 'SELECT id FROM outbox' 'DELETE FROM webhook_events' \
+              'SELECT email FROM users' 'SELECT id FROM outbox' 'DELETE FROM webhook_events' \
               'UPDATE webhook_endpoints SET paused_at = NULL' 'CREATE TABLE smoke_should_fail (i int)'; do
   if worker_psql "$denied" >/dev/null 2>&1; then fail "worker role must not be able to: $denied"; fi
 done
 contains "$(dc exec -T worker printenv DATABASE_URL)" "postgresql://$(env_value WG_WORKER_DB_USER):" \
   || fail "worker must connect as its own database role"
-pass "worker role: event state and endpoint limits only; no payloads, destinations or DDL"
+pass "worker role: event state, endpoint limits and account status only; no payloads, destinations or DDL"
 
 # The dispatcher's database role sees outbox claim columns only (ADR-024).
 dispatcher_psql() {

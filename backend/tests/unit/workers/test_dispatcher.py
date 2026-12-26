@@ -166,7 +166,9 @@ def test_main_wires_settings_signals_and_shuts_down(monkeypatch: pytest.MonkeyPa
 
     from app.workers import dispatcher as module
 
-    monkeypatch.setenv("APP_ENV", "test")
+    # Deployed, without SECRET_KEY: the dispatcher never uses it (ADR-026).
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://wg.example.com")
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db/wg")
     monkeypatch.setenv("REDIS_URL", "redis://wg_dispatcher:pw@redis:6379/0")
     monkeypatch.setattr(module, "install_worker_logging", lambda _settings: None)

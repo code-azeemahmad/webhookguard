@@ -176,7 +176,7 @@
   - not a host whose last label is numeric or hex (`127.1`, `0x7f.0.0.1`, `0177.0.0.1`): WHATWG and `inet_aton` treat these as IPv4 addresses, so only canonical dotted-quad literals are accepted;
   - not `localhost`/`*.localhost`, and not a single-label host (e.g. `postgres`, `redis`, which are Docker service names).
 
-  The stored URL is re-serialised from the validated parts (scheme and host lowercased), so the string T040's client parses is exactly the one that was checked. DNS is not resolved at save time: resolution there cannot prevent rebinding. T040 must apply `is_public_address` to every *resolved* address and also decide a destination port policy (all ports 1–65535 are accepted today; open question).
+  The stored URL is re-serialised from the validated parts (scheme and host lowercased), so the string T040's client parses is exactly the one that was checked. DNS is not resolved at save time: resolution there cannot prevent rebinding. Resolved addresses are checked by the egress proxy, and only ports 443 and 8443 are accepted (ADR-026).
 - **Delivery settings per endpoint:**
   - `max_attempts` (1–20) and `timeout_seconds` (1–30) are stored on the endpoint, defaulting from `DEFAULT_RETRY_LIMIT` / `DEFAULT_DELIVERY_TIMEOUT` (the settings are bounded to the same ranges);
   - at most 100 non-deleted endpoints per user (provisional; serialized with `lock_tenant()`);
@@ -443,7 +443,7 @@
   - The endpoint is read without a lock: `FOR SHARE` would need UPDATE rights on endpoints, and an attempt that races a pause or delete counts as already in flight (ADR-018).
   - Later writes match the claim token and generation, so a worker that lost its lease changes nothing. All times come from the database clock.
 - **Lease, 180 s:** longer than the 120 s task hard limit (pinned by a unit test).
-- **No transport yet:** until T031/T032 the worker releases each claim at once, which refunds the attempt and leaves the event `pending`. `release` must never be used once a request may have been sent.
+- **Nothing is sent yet:** until T032 the worker releases each claim at once, which refunds the attempt and leaves the event `pending`. `release` must never be used once a request may have been sent.
 - **Database constraints:** a claim token and lease exist if and only if the event is `processing`; `next_attempt_at` if and only if it is `retry_scheduled`.
 - **Migration `0009`:** the downgrade refuses to run if any event has delivery history the old schema cannot represent.
 - **Database role** `WG_WORKER_DB_USER`, granted by `MIGRATION_WORKER_ROLE` like the dispatcher's (ADR-024). It reads event identity and state plus endpoint `max_attempts`, `paused_at` and `deleted_at`, and updates event state only. It cannot read bodies, headers, destinations, token hashes or users. Each migration replaces the grants, so access cannot accumulate.
@@ -460,10 +460,37 @@
 
 **Reason:** FR-14, FR-17, ADR-003, ADR-005, ADR-006, ADR-007, ADR-018, the ADR-023/ADR-024 follow-ups, and the T030 security and code reviews.
 
+### ADR-026: Outbound transport and egress proxy
+**Decision (product owner confirmed Smokescreen, ports 443 and 8443 only, and holding events of deactivated accounts, 2026-12-26):**
+- **Egress proxy:** Stripe's Smokescreen v1.0.1 (MIT), pinned by digest, as the `egress-proxy` Compose service. It resolves each destination, refuses non-public addresses and connects to the address it checked, so a changing DNS answer cannot redirect a request. HTTPX cannot do this through a proxy: the name it sends in `CONNECT` is also the name it checks in the certificate.
+  - Policy: `infrastructure/egress/smokescreen.yaml`. Smokescreen already refuses loopback, private, link-local, shared (CGNAT) and multicast addresses and IPv6 forms that embed IPv4. Testing showed that it lets other special-purpose ranges through (for example `198.18.0.0/15`, `240.0.0.0/4`, `fec0::/10`), so the policy denies them.
+  - An integration test runs the pinned image with this file against 40 non-public addresses and names. Run it on every image update.
+  - The image has no shell or health command, so the service has no health check.
+- **Networks:** `delivery` (internal) holds the worker and the proxy; `egress` holds only the proxy. The worker is on `backend` and `delivery`, neither of which reaches the internet. The proxy is never on `backend`.
+- **Transport** (`OutboundTransport`, `app/modules/delivery/transport.py`):
+  - It validates the stored URL again before each request, so endpoints saved under older rules are refused.
+  - One deadline covers the whole exchange. HTTPX timeouts apply per read, so a destination sending one byte at a time could hold a worker indefinitely. `asyncio.run` is used only for this deadline; the interface is synchronous (ADR-010). A stalled lookup of the proxy's own name is the one step it cannot cut short.
+  - Certificates and host names are always checked. Proxy environment variables are ignored, so `NO_PROXY` cannot bypass the proxy.
+  - Redirects are never followed; a 3xx is returned like any other response. It uses HTTPX's transport rather than its client, because the client parses `Location` even when not following it, and a malformed one lost the response.
+  - Response bodies are read up to 64 KiB and never decompressed. T032 decides how much to store.
+  - Headers that describe the connection (`Host`, `Content-Length`, hop-by-hop, `Proxy-*`) are never taken from the captured event.
+  - Failures have a kind and no other detail: `blocked`, `timeout`, `connection`, `tls`, `protocol`, `proxy_unavailable`. The last is our fault, not the destination's; it is chosen by whether the tunnel had opened.
+- **Ports:** 443 and 8443, checked on save (`422`) and before each request. The proxy has no port rule.
+- **Final dot:** `https://example.com./` is stored as `https://example.com/`. Certificates never contain the dot, so such destinations always failed TLS.
+- **Deactivated accounts:** a claim returns `account_inactive` and changes nothing, so no attempt is used and the event waits for reactivation. A deleted endpoint is still cancelled first. The worker role gains `SELECT (id, is_active)` on `users`.
+- **`SECRET_KEY`:** only the API requires it and receives it. `WorkerSettings` and `DispatcherSettings` list what each process needs; the worker needs `EGRESS_PROXY_URL` when deployed.
+- **HTTPX** moves from a development to a runtime dependency (already the documented choice).
+
+**Accepted limits:**
+- A compromised worker could use the proxy to reach any public host on any port, though no internal address. Production needs a firewall that limits the `egress` network to TCP 443/8443 and DNS (T064).
+- The host's own public IP address counts as public. Services on it must not trust requests because they come from the proxy.
+- Endpoints saved earlier with another port keep their URL until edited; their requests will be refused as `blocked`.
+- A held event is not re-queued when the account is reactivated. The sweeper (T035) must pick it up.
+
+**Reason:** ADR-008, ADR-010, ADR-013, ADR-018, NFR-04, docs/security.md, and the T031 security and code reviews.
+
 ## Decisions requiring confirmation
-- Delivery for deactivated accounts: hold or cancel their undelivered events? Needed before T032 (ADR-025).
 - Replay data model and cancellation semantics.
-- Redirect policy (recommended: disabled).
 - Payload encryption and retention defaults.
 - Numeric SLOs, quotas, rate limits, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.

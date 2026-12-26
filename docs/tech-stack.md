@@ -8,6 +8,7 @@
 | Migrations | Alembic | Versioned schema changes |
 | Validation | Pydantic v2 | API contracts/configuration |
 | Database | PostgreSQL | Authoritative persistent state |
+| Egress proxy | Smokescreen | Refuses non-public destinations at connection time (ADR-026) |
 | Broker/cache | Redis | Celery broker and distributed rate-limit support |
 | Background jobs | Celery + Celery Beat | Delivery tasks and periodic scheduling |
 | HTTP client | HTTPX | Outbound webhook requests |

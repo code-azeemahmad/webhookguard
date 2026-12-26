@@ -27,9 +27,9 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - ~~What is the authentication/session model and frontend token storage strategy?~~ Resolved: ADR-015 (server-side sessions, no refresh, no email recovery in MVP). Still open: final session idle/absolute lifetimes.
 - Which cloud/VPS, secrets manager, email/notification provider, and domain will be used?
 - ~~What are endpoint deletion, pause semantics?~~ Resolved: pause holds deliveries; delete is soft (ADR-018). Still open: event cancellation and replay semantics.
-- Destination port policy: allow all ports 1–65535, only 443/8443, or a denylist (e.g. 22, 5432, 6379)? Enforced at connection time in T040 (ADR-018).
+- ~~Destination port policy?~~ Resolved: only 443 and 8443 (ADR-026).
 - Confirm provisional endpoint limits (100 per user; 1–20 attempts; 1–30 s timeout) and that destination URLs with credentials (userinfo) are rejected (ADR-018).
-- What happens to undelivered events when an account is deactivated: hold them until reactivation, or cancel them? Capture is already refused (ADR-020), but claims do not check the account. Decide before T032 (ADR-025).
+- ~~What happens to undelivered events when an account is deactivated?~~ Resolved: held until reactivation (ADR-026).
 - Is billing part of the initial commercial MVP?
 - Will any environment (e.g. staging) sit behind HTTP Basic or SSO at the edge? If so, the edge must strip `Authorization` before the API (ADR-016), or ADR-016's rule that any `Authorization` header is the credential must be revisited.
 - Confirm the provisional limit of 25 unrevoked API keys per user (ADR-016).

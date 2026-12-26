@@ -37,7 +37,7 @@ DISPATCHER_OUTBOX_UPDATE = (
     "last_publish_error",
 )
 # What DeliveryClaimer reads and writes. No bodies, headers, destinations or token hashes:
-# T031/T032 add what the transport needs.
+# T032 adds what sending needs.
 WORKER_EVENT_UPDATE = (
     "status",
     "attempt_count",
@@ -47,6 +47,7 @@ WORKER_EVENT_UPDATE = (
 )
 WORKER_EVENT_SELECT = ("id", "user_id", "endpoint_id", "current_generation", *WORKER_EVENT_UPDATE)
 WORKER_ENDPOINT_SELECT = ("id", "user_id", "max_attempts", "paused_at", "deleted_at")
+WORKER_USER_SELECT = ("id", "is_active")  # deactivated accounts' events are held (ADR-026)
 
 
 def _quoted_role(connection: Connection, role: str, setting: str) -> str:
@@ -105,7 +106,7 @@ def grant_worker_role(connection: Connection, role: str) -> None:
     cannot accumulate across versions; before 0009 the role is left with none.
     """
     quoted = _quoted_role(connection, role, "MIGRATION_WORKER_ROLE")
-    for table in ("webhook_events", "webhook_endpoints"):
+    for table in ("webhook_events", "webhook_endpoints", "users"):
         if _has_column(connection, table, "id"):
             connection.execute(text(f"REVOKE ALL ON {table} FROM {quoted}"))
     if not _has_column(connection, "webhook_events", "claim_token"):
@@ -113,3 +114,4 @@ def grant_worker_role(connection: Connection, role: str) -> None:
     _grant(connection, quoted, "SELECT", "webhook_events", WORKER_EVENT_SELECT)
     _grant(connection, quoted, "UPDATE", "webhook_events", WORKER_EVENT_UPDATE)
     _grant(connection, quoted, "SELECT", "webhook_endpoints", WORKER_ENDPOINT_SELECT)
+    _grant(connection, quoted, "SELECT", "users", WORKER_USER_SELECT)

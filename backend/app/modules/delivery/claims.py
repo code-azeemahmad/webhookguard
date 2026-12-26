@@ -21,6 +21,7 @@ from sqlalchemy import CursorResult, Row, and_, func, select, update
 from sqlalchemy.orm import Session
 
 from app.db.tenancy import TenantContext
+from app.modules.auth.models import User
 from app.modules.endpoints.models import WebhookEndpoint
 from app.modules.events.models import EventStatus, WebhookEvent
 from app.modules.events.states import TERMINAL_STATUSES, ensure_transition
@@ -48,6 +49,7 @@ class ClaimRefusal(StrEnum):
     LEASED = "leased"
     NOT_DUE = "not_due"
     PAUSED = "paused"
+    ACCOUNT_INACTIVE = "account_inactive"  # held until the account is reactivated
     CANCELLED = "cancelled"  # this call cancelled it: the endpoint is deleted
     EXHAUSTED = "exhausted"  # this call marked it dead: every attempt is used up
 
@@ -75,6 +77,8 @@ class DeliveryClaimer:
         if row.deleted_at is not None:
             self._move(event_id, status, EventStatus.CANCELLED)
             return ClaimRefusal.CANCELLED
+        if not row.is_active:
+            return ClaimRefusal.ACCOUNT_INACTIVE
         if row.paused_at is not None:
             return ClaimRefusal.PAUSED
         if row.scheduled_later:
@@ -132,8 +136,9 @@ class DeliveryClaimer:
     def _lock(self, event_id: uuid.UUID) -> Row[Any] | None:
         """Lock the event row until the transaction ends; None if missing or locked.
 
-        The endpoint is read without a lock. A pause or delete that commits just after this
-        read lets the attempt go ahead, like one already in flight (ADR-018).
+        The endpoint and account are read without a lock. A pause, delete or deactivation
+        that commits just after this read lets the attempt go ahead, like one already in flight
+        (ADR-018).
         """
         statement = (
             select(
@@ -146,6 +151,7 @@ class DeliveryClaimer:
                 WebhookEndpoint.max_attempts,
                 WebhookEndpoint.paused_at,
                 WebhookEndpoint.deleted_at,
+                User.is_active,
             )
             .join(
                 WebhookEndpoint,
@@ -154,6 +160,7 @@ class DeliveryClaimer:
                     WebhookEndpoint.user_id == WebhookEvent.user_id,
                 ),
             )
+            .join(User, User.id == WebhookEvent.user_id)
             .where(WebhookEvent.id == event_id)
             .with_for_update(of=WebhookEvent, key_share=True, skip_locked=True)
         )

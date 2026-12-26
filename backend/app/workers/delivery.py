@@ -1,7 +1,8 @@
 """What the worker does with one event ID (T030, ADR-025).
 
-There is no outbound transport yet (T031/T032), so a claimed event is released at once: it
-stays ``pending`` and its attempt is refunded. Nothing is ever reported as delivered.
+Nothing is sent yet: T032 connects the outbound transport here. Until then a claimed event is
+released at once: it stays ``pending`` and its attempt is refunded. Nothing is ever reported
+as delivered.
 """
 
 import logging

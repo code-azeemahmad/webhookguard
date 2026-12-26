@@ -2,6 +2,27 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-26 — Outbound transport and egress proxy (T031)
+### Added
+- `OutboundTransport`: HTTPS requests through an egress proxy, with one deadline, bounded responses and no redirects. Not used by the worker until T032. ADR-026.
+- `egress-proxy` Compose service (Smokescreen v1.0.1), with the `delivery` and `egress` networks.
+- New env var `EGRESS_PROXY_URL` (worker only; required in staging/production).
+
+### Changed
+- Destination URLs may use only ports 443 and 8443; others get `422`. Endpoints already saved with another port keep it until edited, but requests to them will be refused.
+- A final dot in the destination host is removed (`https://example.com./` becomes `https://example.com/`).
+- Undelivered events of deactivated accounts are held until the account is reactivated.
+- HTTPX is now a runtime dependency.
+
+### Security
+- The proxy refuses non-public addresses at connection time and connects to the address it checked.
+- The worker and dispatcher no longer receive `SECRET_KEY`.
+- HTTPX and HTTPCore logs are limited to warnings: they would contain destination URLs and headers.
+
+### Operations
+- Re-run `migrate`: the worker role needs access to `users (id, is_active)` and refuses to start without it.
+- In production, limit the proxy's network to outbound TCP 443/8443 and DNS.
+
 ## 2026-12-26 — Delivery states and atomic claims (T030)
 ### Added
 - Event states `processing`, `retry_scheduled`, `delivered`, `dead` and `cancelled`, with one transition table.

@@ -4,11 +4,11 @@ from typing import Any
 
 from celery.signals import setup_logging, worker_init
 
-from app.common.config import get_settings
+from app.common.config import WorkerSettings
 from app.workers.celery_app import create_celery_app, install_worker_logging
 from app.workers.delivery import DeliveryProcessor, check_database, lazy_sessions
 
-settings = get_settings()
+settings = WorkerSettings()
 celery_app = create_celery_app(settings, DeliveryProcessor(lazy_sessions(settings)))
 
 

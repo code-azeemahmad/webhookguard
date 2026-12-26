@@ -31,6 +31,8 @@ SENSITIVE_KEY_MARKERS = (
 # (/webhooks/in/{token}). It stays disabled; a redacting access log arrives in T061.
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 UVICORN_ACCESS_LOGGER = "uvicorn.access"
+# They log full destination URLs at INFO and request headers at DEBUG.
+HTTP_CLIENT_LOGGERS = ("httpx", "httpcore")
 
 # Populated by request middleware (T061); read here so every log line carries it.
 correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", default=None)
@@ -159,3 +161,5 @@ def configure_logging(level: str = "INFO", *, include_exception_messages: bool =
         uvicorn_logger.handlers = []
         uvicorn_logger.propagate = True
     logging.getLogger(UVICORN_ACCESS_LOGGER).disabled = True
+    for name in HTTP_CLIENT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
