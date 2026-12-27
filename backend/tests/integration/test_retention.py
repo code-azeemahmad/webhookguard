@@ -1,0 +1,172 @@
+"""Old webhooks are deleted with everything that belongs to them (T065, ADR-050)."""
+
+import json
+import time
+import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.common.config import AppEnv, Settings
+from app.db.engine import create_sync_db_engine
+from app.modules.events.retention import ExpiredEventPurger
+from app.workers.sweeper import Sweeper
+from tests.integration.seeding import seed_captures
+
+pytestmark = pytest.mark.integration
+
+KEEP = timedelta(days=30)
+BEING_SENT = (
+    "status = 'processing', attempt_count = 1, claim_token = gen_random_uuid(),"
+    " lease_expires_at = now() + interval '1 minute'"
+)
+
+
+@pytest.fixture
+def engine(clean_database: str) -> Iterator[Engine]:
+    sync_engine = create_sync_db_engine(Settings(app_env=AppEnv.TEST, database_url=clean_database))
+    yield sync_engine
+    sync_engine.dispose()
+
+
+def _received(engine: Engine, event_id: uuid.UUID, days_ago: float, changes: str = "") -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE webhook_events SET received_at = now() - make_interval(secs => :s)"  # noqa: S608
+                f"{', ' + changes if changes else ''} WHERE id = :id"
+            ),
+            {"s": days_ago * 86_400, "id": event_id},
+        )
+
+
+def _purge(engine: Engine, limit: int = 100) -> int:
+    with Session(engine) as session:
+        count = ExpiredEventPurger(session).purge(KEEP, limit)
+        session.commit()
+    return count
+
+
+def _left(engine: Engine, table: str = "webhook_events", column: str = "id") -> set[uuid.UUID]:
+    with engine.connect() as conn:
+        return set(conn.execute(text(f"SELECT {column} FROM {table}")).scalars())  # noqa: S608
+
+
+def test_deletes_events_older_than_the_period_and_keeps_the_others(
+    engine: Engine, clean_database: str
+) -> None:
+    old, recent = seed_captures(clean_database, 2)
+    _received(engine, old, 30.01)
+    _received(engine, recent, 29.99)
+
+    assert _purge(engine) == 1
+    assert _left(engine) == {recent}
+    assert _left(engine, "outbox", "event_id") == {recent}
+
+
+def test_attempts_go_with_their_event(engine: Engine, clean_database: str) -> None:
+    old, recent = seed_captures(clean_database, 2)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO delivery_attempts (id, user_id, event_id, generation, attempt_number,"
+                " status, started_at) SELECT gen_random_uuid(), user_id, id, 1, 1, 'started', now()"
+                " FROM webhook_events"
+            )
+        )
+    _received(engine, old, 31)
+
+    _purge(engine)
+
+    assert _left(engine, "delivery_attempts", "event_id") == {recent}
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "status = 'pending'",  # for example, held because the endpoint is paused
+        "status = 'dead'",
+        "status = 'delivered', delivered_at = now()",
+        "status = 'retry_scheduled', next_attempt_at = now() + interval '1 hour'",
+        BEING_SENT.replace("+ interval '1 minute'", "- interval '1 second'"),  # worker crashed
+    ],
+)
+def test_the_period_holds_for_every_state(engine: Engine, clean_database: str, state: str) -> None:
+    _received(engine, seed_captures(clean_database, 1)[0], 31, state)
+
+    assert _purge(engine) == 1
+
+
+def test_an_event_that_is_being_sent_waits(engine: Engine, clean_database: str) -> None:
+    event_id = seed_captures(clean_database, 1)[0]
+    _received(engine, event_id, 31, BEING_SENT)
+
+    assert _purge(engine) == 0
+    assert _left(engine) == {event_id}
+
+
+def test_an_event_claimed_during_the_deletion_stays(engine: Engine, clean_database: str) -> None:
+    event_id = seed_captures(clean_database, 1)[0]
+    _received(engine, event_id, 31)
+    waiting = text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
+
+    with ThreadPoolExecutor(1) as pool, engine.connect() as worker, engine.connect() as observer:
+        worker.execute(text(f"UPDATE webhook_events SET {BEING_SENT}"))  # noqa: S608
+        purge = pool.submit(_purge, engine)  # has found the event, and waits for its lock
+        deadline = time.monotonic() + 10
+        while not observer.execute(waiting).scalar_one() and time.monotonic() < deadline:
+            observer.rollback()
+            time.sleep(0.05)
+        assert not purge.done()
+        worker.commit()
+        assert purge.result(timeout=10) == 0
+
+    assert _left(engine) == {event_id}
+
+
+def test_deletes_the_oldest_first_and_not_more_than_the_limit(
+    engine: Engine, clean_database: str
+) -> None:
+    events = seed_captures(clean_database, 3)
+    for days, event_id in enumerate(events, start=31):
+        _received(engine, event_id, days)
+
+    assert _purge(engine, limit=2) == 2
+    assert _left(engine) == {events[0]}
+
+
+def test_the_sweeper_deletes_several_batches_in_one_round(
+    engine: Engine,
+    clean_database: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("app.workers.sweeper.PURGE_BATCH_SIZE", 2)
+    *old, recent = seed_captures(clean_database, 6)
+    for event_id in old:
+        _received(engine, event_id, 31)
+    sweeper = Sweeper(sessionmaker(engine), keep_events=KEEP, heartbeat_path=tmp_path / "beat")
+
+    with caplog.at_level("INFO"):
+        assert sweeper.purge() == 5
+
+    assert _left(engine) == {recent}
+    logged = [record for record in caplog.records if record.message == "events_deleted"]
+    assert [record.count for record in logged] == [5]  # type: ignore[attr-defined]
+    assert str(old[0]) not in json.dumps([record.getMessage() for record in caplog.records])
+
+
+def test_uses_the_index_and_not_the_whole_table(engine: Engine, clean_database: str) -> None:
+    seed_captures(clean_database, 1)
+    with Session(engine) as session:
+        session.execute(text("SET LOCAL enable_seqscan = off"))
+        statement = ExpiredEventPurger(session).statement(KEEP, 100)
+        compiled = statement.compile(engine, compile_kwargs={"literal_binds": True})
+        plan = "\n".join(session.execute(text(f"EXPLAIN {compiled}")).scalars())
+    assert "ix_webhook_events_received_at" in plan

@@ -70,6 +70,6 @@ The tenant is the user. Every tenant-owned table, including children such as `we
 - A replay raises `webhook_events.current_generation`, so it never overwrites history. It also deletes the event's old `outbox` records (ADR-031).
 - Define how provider event IDs are scoped and normalized.
 - Avoid storing raw headers as unfiltered JSON if they can contain secrets; preserve securely and expose only redacted views.
-- Define payload/attempt retention and deletion behavior.
+- Events are deleted 30 days after `received_at`, with their attempts and outbox records (ADR-050); index on `received_at` (migration `0017`).
 - Ensure every tenant query joins through endpoint ownership or uses a verified tenant-scoped repository method.
 - Use `SELECT ... FOR UPDATE SKIP LOCKED` or an equivalent atomic update/claim query; include status, due time, endpoint status, generation, and lease semantics.

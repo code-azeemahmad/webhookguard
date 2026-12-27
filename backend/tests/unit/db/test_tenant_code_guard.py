@@ -43,6 +43,10 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
         frozenset({"DeliveryAttempt", "WebhookEvent"}),
         "worker (system process): records the attempts of claimed events (ADR-028)",
     ),
+    ("app/modules/events/retention.py", "ExpiredEventPurger"): (
+        frozenset({"WebhookEvent"}),
+        "sweeper (system process): deletes events past their retention period (ADR-050)",
+    ),
     ("app/modules/delivery/recovery.py", "StalledEventRequeuer"): (
         frozenset({"WebhookEvent", "WebhookEndpoint", "OutboxRecord"}),
         "sweeper (system process): queues stalled events again (ADR-027)",

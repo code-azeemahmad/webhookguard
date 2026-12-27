@@ -35,6 +35,7 @@ EGRESS_PROXY_URL_PATTERN = re.compile(r"http://[A-Za-z0-9.-]+:(?P<port>[0-9]{1,5
 MAX_PORT = 65_535
 DEFAULT_HTTP_PORTS = {"http": 80, "https": 443}
 DEFAULT_DB_STATEMENT_TIMEOUT_MS = 30_000
+DEFAULT_EVENT_RETENTION_DAYS = 30
 DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000
 
 
@@ -232,6 +233,9 @@ class SweeperSettings(Settings):
     """The sweeper works only in PostgreSQL (ADR-027)."""
 
     required_when_deployed = ("database_url",)
+
+    # Webhooks, with their attempts, are deleted this long after they were received (ADR-050).
+    event_retention_days: int = Field(default=DEFAULT_EVENT_RETENTION_DAYS, ge=1, le=3650)
 
 
 class MonitorSettings(Settings):

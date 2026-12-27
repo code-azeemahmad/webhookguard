@@ -990,8 +990,25 @@
 
 **Reason:** FR-25, `docs/PRD.md` ("Backup restoration is exercised"), ADR-046.
 
+### ADR-050: Webhooks are deleted after 30 days
+**Decision (30 days confirmed by the product owner, 2026-12-27; second part of T065):**
+- **An event is deleted 30 days after it was received,** with its delivery attempts and outbox records (`EVENT_RETENTION_DAYS`, one value for all customers).
+- **Whatever its state:** also dead ones, and ones that still wait because their endpoint is paused or the account is deactivated. Only an event that is being sent right now waits until the attempt is over.
+- **The sweeper does it,** the oldest first, in transactions of 200 and for up to 3 seconds every 5 seconds, so that captures and due retries go on. Its database role may now delete events, and nothing else. An index on `received_at` (migration `0017`) finds them.
+- **What ends with the event:** it can no longer be viewed or replayed, and its deduplication key is free again (ADR-022): a provider that repeats a webhook after 30 days creates a new event.
+
+**Limits:**
+- Backups keep deleted events for about five more weeks (ADR-049).
+- PostgreSQL reuses the space for new events, but does not give it back to the disk.
+- Audit records are kept without limit: their period is not decided. So are sessions and revoked API keys (T015).
+- The dashboard does not mention the period yet.
+
+**Rejected:** a table partition per day, which is faster to delete but makes foreign keys and deduplication harder (look at it again if deleting cannot keep up); a separate process and role (one more to operate for one statement).
+
+**Reason:** NFR-10, FR-22, ADR-022, ADR-024, ADR-027.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
-- Payload encryption and retention defaults.
+- Payload encryption; how long audit records are kept.
 - Numeric SLOs, daily event and storage quotas, and pricing.
 - Provider, region, domain, alert address, and secrets manager. Whether losing up to an hour is acceptable (ADR-049).

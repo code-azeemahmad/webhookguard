@@ -241,7 +241,8 @@ services:
     command: ["python", "-m", "app.workers.sweeper"]
     environment:
       <<: *backend-env
-      # Its own database role: reads delivery state, adds outbox records, changes nothing.
+      EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
+      # Its own database role: reads delivery state, adds outbox records, deletes old webhooks.
       DATABASE_URL: postgresql://${WG_SWEEPER_DB_USER:?}:${WG_SWEEPER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
     healthcheck:
       # Max age = sweeper.HEARTBEAT_MAX_AGE.

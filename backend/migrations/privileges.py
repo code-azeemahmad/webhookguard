@@ -7,7 +7,8 @@ The dispatcher role gets no default privileges: only the outbox columns its clai
 write (ADR-024), and the state it needs to count deliveries in progress (ADR-029), so the
 process cannot read event bodies, destinations or accounts' details. The worker
 role works the same way: it gets the event state and endpoint settings its claims use (ADR-025).
-So does the sweeper role, which can only read state and add outbox records (ADR-027), and the
+So does the sweeper role, which can only read state, add outbox records (ADR-027) and delete events
+(ADR-050), and the
 monitor role, which can only read state (ADR-042).
 """
 
@@ -121,7 +122,8 @@ WORKER_SIGNING_SECRET_SELECT = (
     "ciphertext",
     "expires_at",
 )
-# What StalledEventRequeuer reads, and the outbox record it adds. It can change no row.
+# What StalledEventRequeuer reads, and the outbox record it adds; what ExpiredEventPurger reads. It
+# can change no row.
 SWEEPER_SELECT = {
     "webhook_events": (
         "id",
@@ -130,6 +132,7 @@ SWEEPER_SELECT = {
         "status",
         "next_attempt_at",
         "lease_expires_at",
+        "received_at",
     ),
     "webhook_endpoints": ("id", "user_id", "paused_at", "deleted_at"),
     "users": ("id", "is_active"),
@@ -258,6 +261,8 @@ def grant_sweeper_role(connection: Connection, role: str) -> None:
     for table, columns in SWEEPER_SELECT.items():
         _grant(connection, quoted, "SELECT", table, columns)
     _grant(connection, quoted, "INSERT", "outbox", SWEEPER_OUTBOX_INSERT)
+    # Attempts and outbox records go with the event, with the owner's rights (ADR-050).
+    connection.execute(text(f"GRANT DELETE ON webhook_events TO {quoted}"))
 
 
 def grant_monitor_role(connection: Connection, role: str) -> None:

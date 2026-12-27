@@ -1,12 +1,15 @@
-"""Sweeper process: ``python -m app.workers.sweeper`` (T035, ADR-027).
+"""Sweeper process: ``python -m app.workers.sweeper`` (T035, ADR-027, ADR-050).
 
 Queues again every event that is due but has no message on its way: its message was lost
 (Redis keeps nothing across a restart), its worker crashed, its retry is due, or its endpoint
 or account was on hold. It works only in PostgreSQL; the dispatcher does the sending.
+
+It also deletes webhooks whose retention period is over.
 """
 
 import logging
 import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -14,10 +17,11 @@ from prometheus_client import CollectorRegistry, Counter
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.common.config import SweeperSettings
+from app.common.config import DEFAULT_EVENT_RETENTION_DAYS, SweeperSettings
 from app.common.metrics import add_heartbeat_age, new_registry, serve_metrics
 from app.db.engine import create_sync_db_engine
 from app.modules.delivery.recovery import StalledEventRequeuer
+from app.modules.events.retention import ExpiredEventPurger
 from app.workers.celery_app import install_worker_logging
 from app.workers.heartbeat import touch
 from app.workers.process import (
@@ -36,6 +40,9 @@ BATCH_SIZE = 200
 # each message sent, up to the maximum: Redis is small, and a slow queue must not fill it.
 RESEND_AFTER = timedelta(minutes=5)
 RESEND_MAX = timedelta(hours=1)
+# Small transactions, one after the other, but not for so long that due retries wait.
+PURGE_BATCH_SIZE = 200
+PURGE_MAX_SECONDS = 3.0
 HEARTBEAT_PATH = Path("/tmp/sweeper-heartbeat")  # noqa: S108  # private tmpfs in the container
 # More than one wait plus the slowest statement (DB_STATEMENT_TIMEOUT_MS, 30 s).
 HEARTBEAT_MAX_AGE = timedelta(seconds=60)
@@ -46,6 +53,9 @@ class SweeperMetrics:
         self.requeued = Counter(
             "wg_events_requeued", "Stalled events and due retries queued again", registry=registry
         )
+        self.deleted = Counter(
+            "wg_events_deleted", "Webhooks deleted after their retention period", registry=registry
+        )
 
 
 class Sweeper:
@@ -53,11 +63,13 @@ class Sweeper:
         self,
         sessions: sessionmaker[Session],
         *,
+        keep_events: timedelta = timedelta(days=DEFAULT_EVENT_RETENTION_DAYS),
         stop: threading.Event | None = None,
         heartbeat_path: Path = HEARTBEAT_PATH,
         metrics: SweeperMetrics | None = None,
     ) -> None:
         self._sessions = sessions
+        self._keep_events = keep_events
         self.stop = stop or threading.Event()
         self._heartbeat_path = heartbeat_path
         self._metrics = metrics or SweeperMetrics(CollectorRegistry())
@@ -71,12 +83,29 @@ class Sweeper:
             logger.info("events_requeued", extra={"count": count})
         return count
 
+    def purge(self) -> int:
+        """Delete expired webhooks until none are left or the time for one round is up."""
+        deadline = time.monotonic() + PURGE_MAX_SECONDS
+        total = 0
+        while not self.stop.is_set():
+            with self._sessions() as session:
+                count = ExpiredEventPurger(session).purge(self._keep_events, PURGE_BATCH_SIZE)
+                session.commit()
+            total += count
+            if count < PURGE_BATCH_SIZE or time.monotonic() >= deadline:
+                break
+        self._metrics.deleted.inc(total)
+        if total:
+            logger.info("events_deleted", extra={"count": total})
+        return total
+
     def run(self) -> None:
         """Sweep until ``stop`` is set. Survives database outages; other errors propagate."""
         db_errors = 0
         while not self.stop.is_set():
             try:
                 self.sweep_once()
+                self.purge()
             except SQLAlchemyError as exc:
                 db_errors += 1
                 delay = db_error_wait(db_errors)
@@ -103,6 +132,7 @@ def main() -> None:
     add_heartbeat_age(registry, HEARTBEAT_PATH)
     sweeper = Sweeper(
         sessionmaker(engine, expire_on_commit=False),
+        keep_events=timedelta(days=settings.event_retention_days),
         stop=stop_on_signals(),
         metrics=SweeperMetrics(registry),
     )
