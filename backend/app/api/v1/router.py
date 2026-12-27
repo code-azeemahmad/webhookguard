@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.modules.analytics.router import router as analytics_router
 from app.modules.api_keys.router import router as api_keys_router
 from app.modules.auth.router import router as auth_router
 from app.modules.endpoints.router import router as endpoints_router
@@ -14,3 +15,4 @@ router.include_router(auth_router)
 router.include_router(api_keys_router)
 router.include_router(endpoints_router)
 router.include_router(events_router)
+router.include_router(analytics_router)

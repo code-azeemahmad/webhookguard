@@ -91,6 +91,15 @@ export function useEvents(filters: EventFilters) {
   });
 }
 
+/** The newest few, whatever their state. */
+export function useRecentEvents() {
+  return useQuery({
+    queryKey: [...ALL, "recent"],
+    queryFn: async () => (await requestPage<Event>("/events?limit=5")).items,
+    refetchInterval: ({ state }) => (state.data?.length === 0 ? POLL_EMPTY_MS : false),
+  });
+}
+
 export function useEvent(id: string) {
   return useQuery({
     queryKey: [...ALL, "one", id],

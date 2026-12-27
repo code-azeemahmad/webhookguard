@@ -137,6 +137,7 @@ LIMITED = [
     ("replays", "POST", f"{V}/replay"),
     ("event_reads", "GET", "/api/v1/events"),
     ("event_reads", "GET", V),
+    ("event_reads", "GET", "/api/v1/analytics/overview"),
     ("event_reads", "GET", f"{V}/attempts"),
     ("changes", "POST", "/api/v1/endpoints"),
     ("changes", "PATCH", E),

@@ -1027,6 +1027,19 @@
 
 **Reason:** FR-23, NFR-10, ADR-015, ADR-019, ADR-050.
 
+### ADR-052: Figures of the overview page
+**Decision (formulas and periods approved by the product owner, 2026-12-27; T051):**
+- **Which webhooks count:** those received in the last 24 hours, 7 days or 30 days, by their state now. Webhooks are not kept longer (ADR-050).
+- **Success rate:** delivered / (delivered + given up). Waiting webhooks are shown separately, cancelled ones are left out. The dashboard rounds down, so that one failure never shows as 100%.
+- **Delivery time:** from receipt to successful delivery, retries included: the median, and the time within which 95% arrived. An average would be distorted by a few slow ones.
+- **Replayed webhooks count for the rate but not for the time** (added while implementing): someone may replay one days later, which says nothing about the destination.
+- **Counted when asked,** in one query over the customer's own events, with the limit of the other event routes (`EVENT_READS`). It took about 0.3 s with 200,000 webhooks on a development machine.
+- **The overview is the first page after signing in.**
+
+**Limits:** the time grows with the number of webhooks. A customer with millions in 30 days needs figures counted in advance (T056).
+
+**Reason:** PRD section 5, ADR-017, ADR-032.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption.

@@ -53,6 +53,8 @@ services:
   postgres:
     <<: *hardening
     image: postgres:16-alpine@sha256:5f667e716d3899b935aa34bea216fafc64aab6aa26636dae2db76881b526e614
+    # Docker gives 64 MB, which is too little for parallel work such as VACUUM on a large table.
+    shm_size: 256m
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?}
       POSTGRES_USER: ${POSTGRES_USER:?}

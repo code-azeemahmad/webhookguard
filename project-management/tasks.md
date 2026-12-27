@@ -50,7 +50,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Frontend
 - [x] T050 Build auth pages and authenticated dashboard shell. `done` (ADR-041).
-- [ ] T051 Build overview metrics and recent activity.
+- [x] T051 Build overview metrics and recent activity. `done` (ADR-052)
 - [x] T052 Build endpoint list/create/edit/detail/pause/resume. `done`, with the capture address, signing secrets and signature checks.
 - [x] T053 Build event list, filters, and cursor pagination. `done`
 - [x] T054 Build event details and attempt timeline. `done`
