@@ -18,6 +18,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # ---- runtime: no uv, no build tools, non-root
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
+# Security updates that the base image does not have yet, and no pip: nothing is installed later
+# (ADR-044).
+RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
+    apt-get update -q && apt-get upgrade -y -q --no-install-recommends && apt-get clean \
+    && python -m pip uninstall -y -q --root-user-action=ignore pip
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
 WORKDIR /app

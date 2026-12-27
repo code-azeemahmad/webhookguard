@@ -903,6 +903,7 @@
 - **Only `publish` can write** (packages, attestations). It runs on pushes to `main` only and executes nothing from the repository. Pull requests never get such a token.
 - **Attestations** signed by GitHub state which workflow and commit an image comes from, and what it contains (SBOM, SPDX). They are public, as the repository is.
 - **Grype and Syft** run as containers pinned by digest, on a file, without access to Docker. The scan fails on high and critical vulnerabilities that have a fix; one without a fix leaves nothing to do but wait.
+- **Both images install the distribution's security updates** while they are built, and contain no package managers of Node or Python. The first scan found OpenSSL, the C library, BusyBox and npm's `tar`, partly without a fixed base image. Two builds of one commit can therefore differ, which is one more reason to build once and deploy by digest.
 - **The previous version's tests run on the new schema** when the migrations change, and a test upgrades a database that has a row in every table.
 
 **Rejected:** building again in `publish` (it would publish something nobody tested); a tag such as `latest` (a deployment would not know what it gets); scanner actions (more third-party code with access to the runner).

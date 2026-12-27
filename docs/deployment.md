@@ -82,7 +82,7 @@ Every commit on `main` that passes CI is published as `ghcr.io/<owner>/<reposito
 - The database roles, Nginx, Redis and egress settings are not in the images. Use the files of the same commit.
 
 ### Vulnerability scan
-`scripts/scan-images.sh` fails on a high or critical vulnerability for which a fix exists. New ones become known at any time, so a run can fail without a change of ours. Usually an update of the base image or a package fixes it. Otherwise add an exception to `.grype.yaml`, with the reason and a date to look at it again. Images already deployed are not scanned again.
+`scripts/scan-images.sh` fails on a high or critical vulnerability for which a fix exists. New ones become known at any time, so a run can fail without a change of ours. Security updates of the distribution are installed with every build, so running CI again often fixes it; otherwise update the package. On your own computer, build with `--no-cache` to get them. If neither is possible, add an exception to `.grype.yaml`, with the reason and a date to look at it again. Images already deployed are not scanned again.
 
 ### Changing the database schema
 During a deployment the previous version runs on the new schema for a while. A column or table can therefore only be removed or renamed in two releases: first stop using it, then remove it. `scripts/check-old-app.sh` runs the previous version's integration tests on the new schema whenever the migrations change. It compares with the commit before, not with what is deployed, and it does not notice when a database role loses a right that the previous version still needs. Check that by hand if `backend/migrations/privileges.py` changes.

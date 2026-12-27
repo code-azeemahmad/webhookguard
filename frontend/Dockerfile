@@ -10,6 +10,11 @@ RUN npm run build
 
 # ---- runtime: the traced server only, non-root
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS runtime
+# Security updates that the base image does not have yet, and no package managers: the server
+# needs only Node (ADR-044).
+RUN apk upgrade --no-cache \
+    && rm -r /usr/local/lib/node_modules /opt/yarn-* \
+    && rm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 RUN addgroup -S -g 10002 web && adduser -S -D -H -u 10002 -G web web
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
