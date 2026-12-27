@@ -229,7 +229,7 @@
 - **Limits (application level, in addition to Nginx):** body `MAX_REQUEST_SIZE` (declared length checked before reading; streamed bodies counted; `413`), header count `MAX_REQUEST_HEADER_COUNT` (100) and total header bytes `MAX_REQUEST_HEADER_BYTES` (32 KiB) over *all* received headers (`431`). A body that does not match its `Content-Length` gets `400`.
 - **Order of work:** check the token format (no body read and no query when malformed), then read and bound the whole request, then open the transaction: lock the endpoint `FOR SHARE` (by token hash, `deleted_at IS NULL`, active owner) via `CaptureTokenLookup.lock_for_capture`, insert the event and one outbox record through tenant-scoped repositories, and commit. Return `202 {"event_id"}` only after the commit. No transaction is open while the body is read, and none spans network I/O. There is a single lookup: an unauthenticated well-formed token costs one body read (bounded by Nginx and `MAX_REQUEST_SIZE`) and one indexed query; rate limits come in T044.
 - **Rotation, deletion and pause win:** `FOR SHARE` conflicts with the `FOR NO KEY UPDATE` that endpoint changes hold. If a change commits while a capture waits, PostgreSQL re-checks the row, and the capture gets `404` (rotate, delete) or `503` (pause) and inserts nothing. A capture already holding the lock finishes first. Tests interleave both orders. The owner's `is_active` is read without a lock: a capture concurrent with deactivation may still commit (accepted; deactivation has no API yet).
-- **Bounded lock waits:** the ingestion transaction sets `lock_timeout = 2s`. A capture still waiting after that gets `503 ENDPOINT_BUSY` with `Retry-After: 5`, so a burst on one locked endpoint cannot hold pool connections for the whole statement timeout. Rejected captures (`404`/`503`) roll back at once rather than at dependency teardown. Overlapping `FOR SHARE` lockers do not starve endpoint changes: a test rotates an endpoint under 8 concurrent capture loops and requires it to finish within 5 s (measured: about 0.2 s).
+- **Bounded lock waits:** the ingestion transaction sets `lock_timeout = 2s`. A capture still waiting after that gets `503 ENDPOINT_BUSY` with `Retry-After: 5`, so a burst on one locked endpoint cannot hold pool connections for the whole statement timeout. Rejected captures (`404`/`503`) roll back at once rather than at dependency teardown. Overlapping `FOR SHARE` lockers could starve endpoint changes, so both wait in a fair queue first (ADR-056): a test rotates an endpoint under 8 concurrent capture loops and requires it to finish within 5 s (measured: about 0.2 s).
 - **Behind Nginx:**
   - Nginx's correlation header is `X-WG-Request-ID`, and the `X-WG-` prefix is never stored. A provider's own `X-Request-ID` passes through unchanged.
   - Nginx drops the client's `Connection` header, so headers it nominates are removed only when the app is reached directly.
@@ -1106,16 +1106,22 @@
 
 **Details (Claude, to be reviewed):**
 - **Headers and query strings count towards the 50 MB too,** because they take up the same disk. Without them, 10,000 webhooks with 32 KB of headers each would add 400 MB a day.
-- **Counted in PostgreSQL, in the transaction that stores the webhook** (table `daily_usage`). The count is exact, and is not lost with Redis. Captures at the same moment cannot pass the limit.
-- **The counter is changed last,** because one customer's captures wait for each other from there to the commit. They wait at most 2 s, like for an endpoint change (`503 ENDPOINT_BUSY`). Other customers are not affected.
-- **`429 DAILY_LIMIT_REACHED`** with the time until midnight in `Retry-After`. Senders that do not try again lose the webhook. Beyond the limit nothing is written.
+- **Counted in PostgreSQL, in the transaction that stores the webhook** (table `daily_usage`), so the count is exact and is not lost with Redis.
+- **Every customer has up to 32 counters**, and what they sent is the sum. A database connection always uses the same counter, so captures hardly ever wait for each other. The first version had one counter: the captures of a customer then ran one after another, and during a flood nobody could replace a leaked capture address any more (six of six attempts took over 5 s; found by an existing test).
+- **The price is that the limit can be passed a little.** Captures at the same moment do not see each other, so at most one webhook for each database connection of the API (10) is accepted beyond the limit. The next one is refused.
+- **A counter starts again when its day is over,** so the table does not grow: up to 32 small rows for each customer. How much was sent on earlier days is not kept.
+- **Fair queue for endpoint changes:** captures and changes of an endpoint wait in an advisory lock (`queue_keys`) before the row lock. Row locks of captures overlap, and new captures could overtake a waiting change for as long as a flood lasted. That was so before this task too, only less often. Now a capture that comes after the change waits for it, for at most 2 s (`503 ENDPOINT_BUSY`).
+- **The owner sees refusals below 100% too.** A webhook is refused if it does not fit into what is left, so the size limit is hardly ever reached exactly. `last_refused_at` (written once a minute at most, after the capture's transaction) makes the dashboard say so.
+- **`429 DAILY_LIMIT_REACHED`** with the time until midnight in `Retry-After`. Senders that do not try again lose the webhook. Beyond the limit no webhook is stored.
 - **Duplicates do not count and are not refused:** the event is stored already.
 - **Limits of single customers** are two columns of `users` that the operator sets (`docs/deployment.md`). Empty means the default, so that a new default reaches everybody else.
 - **Not counted:** delivery attempts and replays. They have limits of their own (ADR-031, ADR-033).
 
-**Rejected:** counting in Redis (lost on a restart, and customers would get a second day); counting stored events on every capture (slower with every webhook).
+**Rejected:** counting in Redis (lost on a restart, and customers would get a second day); counting stored events on every capture (slower with every webhook); one counter per customer (see above).
 
-**Limit:** a customer at 100% every day still takes about 3 GB, an estimate. Watch the disk when many customers do.
+**Limits:**
+- A customer at 100% every day still takes about 3 GB, an estimate. Watch the disk when many customers do.
+- **One capture address can use up the whole account's day.** Whoever knows an address without signature checks can send about 50 requests of 1 MB, and then all endpoints of the account refuse webhooks until midnight UTC, also those that check signatures. Replacing the address does not give the amount back; the operator can raise the limit for that customer (`docs/deployment.md`). Whether unsigned webhooks should get only a part of the day's limit is a question for the product owner (`docs/assumptions-and-open-questions.md`).
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

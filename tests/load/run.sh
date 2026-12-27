@@ -9,9 +9,9 @@ REPORT="${1:-/dev/stdout}"
 PROJECT="wg-load-$$"
 CUSTOMERS=20
 if [ -n "${QUICK:-}" ]; then
-  SENDERS="5" DURATION=5s EVENTS=40
+  SENDERS="5 5:one" DURATION=5s EVENTS=40
 else
-  SENDERS="100 500 1000" DURATION=30s EVENTS=2000
+  SENDERS="100 100:one 500 1000" DURATION=30s EVENTS=2000
 fi
 WORK="$(mktemp -d)"
 [ -d "$WORK" ] || exit 1
@@ -78,19 +78,22 @@ say ""
 say "| Senders | Stored/s | Median | 95% | 99% | Slowest | Refused (503) | Processor: API / database |"
 say "|---|---|---|---|---|---|---|---|"
 total=0
-for senders in $SENDERS; do
-  echo "captures: $senders senders" >&2
+for run in $SENDERS; do
+  senders="${run%:one}" one="" name="${run%:one}"
+  # Captures of one customer share its daily counters (ADR-056).
+  [ "$run" = "$senders" ] || { one=1; name="$senders, all to one customer"; }
+  echo "captures: $name senders" >&2
   # In the middle of the run. 100% is one processor.
   ( sleep $(( ${DURATION%s} / 2 ))
     docker stats --no-stream --format '{{.CPUPerc}}' "$PROJECT-api-1" "$PROJECT-postgres-1" | paste -sd/ ) > "$WORK/cpu" &
   sampler=$!
-  result="$(k6 TARGET=http://api:8000 VUS="$senders" DURATION=$DURATION)"
+  result="$(k6 TARGET=http://api:8000 VUS="$senders" ONE="$one" DURATION=$DURATION)"
   wait "$sampler" || fail "docker stats"
   [ "$(field "$result" failed)" = "0" ] \
     || { grep -oE 'status [0-9]+, error code [0-9]+' "$WORK/k6.log" | sort | uniq -c >&2 || true; fail "an overloaded API must answer 503 and nothing else: $result"; }
   [ "$(field "$result" accepted)" -gt 0 ] || fail "no capture was accepted from $senders senders"
   total=$(( total + $(field "$result" accepted) ))
-  say "| $senders | $(field "$result" accepted_per_second) | $(field "$result" median_ms) ms | $(field "$result" p95_ms) ms | $(field "$result" p99_ms) ms | $(field "$result" max_ms) ms | $(field "$result" busy) | $(sed "s,/, / ," "$WORK/cpu") |"
+  say "| $name | $(field "$result" accepted_per_second) | $(field "$result" median_ms) ms | $(field "$result" p95_ms) ms | $(field "$result" p99_ms) ms | $(field "$result" max_ms) ms | $(field "$result" busy) | $(sed "s,/, / ," "$WORK/cpu") |"
 done
 stored="$(sql 'SELECT count(*) FROM webhook_events')"
 queued="$(sql 'SELECT count(DISTINCT event_id) FROM outbox')"

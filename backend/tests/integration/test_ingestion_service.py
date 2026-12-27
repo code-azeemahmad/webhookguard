@@ -285,6 +285,34 @@ async def test_rotation_is_not_starved_by_a_flood_of_captures(
     assert sum(captured) > 0
 
 
+async def test_a_new_capture_does_not_overtake_a_waiting_change(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    issued = await _endpoint(factory)
+    defaults = EndpointDefaults(
+        public_origin="https://wg.example.com", max_attempts=8, timeout_seconds=10
+    )
+    async with factory() as first, factory() as changing:
+        assert await CaptureTokenLookup(first).lock_for_capture(issued.capture_token)
+        change = asyncio.create_task(
+            EndpointService(changing, defaults).rotate_token(
+                TenantContext(issued.endpoint.user_id), Actor.session(), issued.endpoint.id
+            )
+        )
+        await asyncio.sleep(0.5)
+        later = asyncio.create_task(_ingest(factory, issued.capture_token))
+        await asyncio.sleep(0.5)
+        assert not change.done()
+        assert not later.done()  # it could share the first one's row lock
+        await first.rollback()
+        await change
+
+    with pytest.raises(AppError) as exc:
+        await later
+    assert exc.value.status_code == 404  # the old address
+    assert await _counts(factory) == (0, 0)
+
+
 async def test_event_and_outbox_commit_together_or_not_at_all(
     factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:

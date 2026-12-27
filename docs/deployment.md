@@ -159,7 +159,9 @@ docker compose exec postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
   UPDATE users SET daily_event_limit = 50000, daily_byte_limit = 250000000, updated_at = now()
   WHERE email = '"'customer@example.com'"'"'
 ```
-It must print `UPDATE 1`, and applies to the next webhook. `NULL` goes back to the default. Before you raise limits, look at the free space: webhooks are kept for 30 days.
+It must print `UPDATE 1`, and applies to the next webhook. Write the email address in lower case, as it is stored. `NULL` goes back to the default. Before you raise limits, look at the free space: webhooks are kept for 30 days.
+
+Counting starts at zero with the version that brings it (migration `0021`). An older version, also after a rollback, neither counts nor refuses.
 
 ## Backup, restore, retention
 On a server, the `backup` service (ADR-049) stores an encrypted copy of the database every hour (`WG_BACKUP_INTERVAL_SECONDS`), and keeps all of the last day, 14 daily and 4 weekly ones. **A loss costs about an hour of webhooks and changes.**

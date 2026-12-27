@@ -49,7 +49,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Never log full payloads by default.
 
 ### Abuse controls
-Apply distributed rate limits and account quotas to login, registration, ingestion, endpoint creation, and manual replay. Enforce request body/header limits at both Nginx and application levels. Implemented in T044 (ADR-033), and daily limits per customer in T047 (ADR-056).
+Apply distributed rate limits and account quotas to login, registration, ingestion, endpoint creation, and manual replay. Enforce request body/header limits at both Nginx and application levels. Implemented in T044 (ADR-033), and daily limits per customer in T047 (ADR-056). Known risk: whoever learns one capture address without signature checks can use up the account's whole day, for all its endpoints. Remedy: replace the address, and raise that customer's limit for the day (`docs/deployment.md`).
 
 ### Operations
 - Keep PostgreSQL and Redis private; expose only Nginx publicly.

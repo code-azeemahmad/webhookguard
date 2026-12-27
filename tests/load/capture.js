@@ -2,11 +2,12 @@
 //   VUS + DURATION: that many senders, each sending the next as soon as the last is answered,
 //   RATE + DURATION: that many per second, however long the answers take, or
 //   COUNT: exactly that many.
+// ONE=1: all of them to one customer.
 import http from "k6/http";
 import { Counter, Trend } from "k6/metrics";
 
-const tokens = JSON.parse(open("/tokens.json"));
-const { TARGET, VUS, DURATION, RATE, COUNT } = __ENV;
+const { TARGET, VUS, DURATION, RATE, COUNT, ONE } = __ENV;
+const tokens = JSON.parse(open("/tokens.json")).slice(0, ONE ? 1 : undefined);
 // About 2 KB, like a typical event of a payment provider.
 const body = JSON.stringify({ id: "evt_load", type: "invoice.paid", data: "x".repeat(2000) });
 const accepted = new Counter("accepted");

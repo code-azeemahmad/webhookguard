@@ -4,7 +4,8 @@ All notable project changes should be recorded here. Use date and concise Added/
 
 ## 2026-12-27 — Daily limits (T047)
 ### Added
-- Each customer can send 10,000 webhooks and 50 MB a day (UTC). Beyond that, captures get `429 DAILY_LIMIT_REACHED`. The overview shows today's usage and warns from 80%. `GET /usage`, migration `0021`, ADR-056.
+- Each customer can send 10,000 webhooks and 50 MB a day (UTC). Beyond that, captures get `429 DAILY_LIMIT_REACHED`. The overview shows today's usage and warns from 80%. It also says when webhooks were refused because they no longer fit. `GET /usage`, migration `0021`, ADR-056.
+- Replacing, pausing or deleting a capture address no longer has to wait while a flood of webhooks arrives.
 ### Operations
 - Limits of a single customer: see "Limits of a customer" in `docs/deployment.md`.
 

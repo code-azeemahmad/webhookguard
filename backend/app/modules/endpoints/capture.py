@@ -4,7 +4,7 @@ import re
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.tenancy import TenantContext
@@ -17,6 +17,10 @@ CAPTURE_TOKEN_BYTES = 32  # 256 bits -> 43 base64url characters
 DISPLAY_PREFIX_LENGTH = 12
 CAPTURE_PATH_PREFIX = "/webhooks/in/"
 _CAPTURE_TOKEN_FORMAT = re.compile(r"wgc_[A-Za-z0-9_-]{43}")
+
+
+# First key of the advisory lock per capture URL; the second is taken from the token's hash.
+CAPTURE_QUEUE_CLASS = 7_047
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,14 @@ def looks_like_capture_token(token: str) -> bool:
 def build_capture_url(public_origin: str, token: str) -> str:
     """From configuration only, never the request Host (ADR-013)."""
     return f"{public_origin}{CAPTURE_PATH_PREFIX}{token}"
+
+
+def queue_keys(token_hash: bytes) -> tuple[int, int]:
+    """Captures wait in this queue (shared) before they lock their endpoint, and so do changes
+    of the endpoint (exclusive). Row locks alone are not enough: captures share them, so new
+    ones would overtake a waiting change for as long as a flood lasts. The row lock still
+    decides what is correct; this one only makes it fair (ADR-056)."""
+    return CAPTURE_QUEUE_CLASS, int.from_bytes(token_hash[:4], signed=True)
 
 
 @dataclass(frozen=True)
@@ -74,6 +86,10 @@ class CaptureTokenLookup:
         """
         if not looks_like_capture_token(token):
             return None
+        token_hash = hash_token(token)
+        await self._session.execute(
+            select(func.pg_advisory_xact_lock_shared(*queue_keys(token_hash)))
+        )
         result = await self._session.execute(
             select(
                 WebhookEndpoint.id,
@@ -84,7 +100,7 @@ class CaptureTokenLookup:
             )
             .join(User, User.id == WebhookEndpoint.user_id)
             .where(
-                WebhookEndpoint.capture_token_hash == hash_token(token),
+                WebhookEndpoint.capture_token_hash == token_hash,
                 WebhookEndpoint.deleted_at.is_(None),
                 User.is_active.is_(True),
             )

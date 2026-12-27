@@ -8,13 +8,14 @@ import { UsageToday } from "./usage";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const show = (events: number, bytes: number) => {
+const show = (events: number, bytes: number, last_refused_at: string | null = null) => {
   fakeApi({
     "GET /usage": ok({
       day: "2026-12-27",
       resets_at: "2026-12-28T00:00:00Z",
       events: { used: events, limit: 10_000 },
       bytes: { used: bytes, limit: 50_000_000 },
+      last_refused_at,
     }),
   });
   render(<UsageToday />, { wrapper: Providers });
@@ -32,6 +33,12 @@ test("shows what is used, without a warning", async () => {
 test("warns from 80% of either limit", async () => {
   show(10, 40_000_000);
   expect(await screen.findByText(/close to today’s limit/)).toBeVisible();
+});
+
+test("says below 100% that large webhooks were refused", async () => {
+  show(60, 49_500_000, "2026-12-27T14:05:00Z");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Webhooks were refused today");
+  expect(screen.queryByText(/close to today’s limit/)).not.toBeInTheDocument();
 });
 
 test("says at 100% that webhooks are refused", async () => {

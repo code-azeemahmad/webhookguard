@@ -1,5 +1,7 @@
 """Creates customers with one endpoint each, and prints the capture tokens as JSON.
 
+Their daily limits are out of reach: the limits are not what is measured.
+
 Runs inside the API container: ``python - <customers> < seed.py``.
 """
 
@@ -26,7 +28,12 @@ async def main(customers: int) -> None:
     tokens = []
     for n in range(customers):
         async with sessions() as session:
-            user = User(email=f"{uuid.uuid4().hex}@load.example.com", password_hash="unused")  # noqa: S106 - no hash, nobody can sign in
+            user = User(
+                email=f"{uuid.uuid4().hex}@load.example.com",
+                password_hash="unused",  # noqa: S106 - no hash, nobody can sign in
+                daily_event_limit=10**9,
+                daily_byte_limit=10**12,
+            )
             session.add(user)
             await session.commit()
             tenant = TenantContext(user.id)

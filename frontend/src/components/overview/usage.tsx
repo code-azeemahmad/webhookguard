@@ -2,7 +2,7 @@
 
 import { ErrorAlert } from "@/components/ui/alert";
 import { Time } from "@/components/ui/time";
-import { type Amount, useUsage } from "@/lib/usage";
+import { type Amount, type Usage, useUsage } from "@/lib/usage";
 
 import { COUNT, percent } from "./numbers";
 
@@ -10,6 +10,8 @@ const WARN_FROM = 0.8;
 const WORTH_A_PERCENTAGE = 0.01;
 const MEGABYTE = 1_000_000;
 const MEGABYTES = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
+
+const ALARM = "rounded border border-dead bg-dead-wash px-4 py-3 text-sm";
 
 const megabytes = (bytes: number) => MEGABYTES.format(bytes / MEGABYTE);
 
@@ -19,7 +21,6 @@ const partUsed = ({ used, limit }: Amount) => (limit ? used / limit : 1);
 export function UsageToday() {
   const usage = useUsage();
   const { data } = usage;
-  const highest = data ? Math.max(partUsed(data.events), partUsed(data.bytes)) : 0;
   return (
     <section aria-labelledby="usage" className="mt-10 space-y-4">
       <h2 id="usage" className="text-lg font-semibold">
@@ -29,22 +30,7 @@ export function UsageToday() {
       {usage.isPending && <p role="status">Loading usage…</p>}
       {data && (
         <>
-          {highest >= 1 ? (
-            <p role="alert" className="rounded border border-dead bg-dead-wash px-4 py-3 text-sm">
-              Today’s limit is reached. New webhooks are refused until <Time value={data.resets_at} />
-              . They are lost unless the sender tries again.
-            </p>
-          ) : (
-            highest >= WARN_FROM && (
-              <p
-                role="status"
-                className="rounded border border-waiting bg-waiting-wash px-4 py-3 text-sm"
-              >
-                You are close to today’s limit. At 100%, new webhooks are refused until{" "}
-                <Time value={data.resets_at} />.
-              </p>
-            )
-          )}
+          <Notice usage={data} />
           <dl className="grid gap-6 rounded border border-line bg-paper p-6 sm:grid-cols-2">
             <Meter name="Webhooks" amount={data.events}>
               {COUNT.format(data.events.used)} of {COUNT.format(data.events.limit)}
@@ -59,6 +45,35 @@ export function UsageToday() {
         </>
       )}
     </section>
+  );
+}
+
+function Notice({ usage }: { usage: Usage }) {
+  const highest = Math.max(partUsed(usage.events), partUsed(usage.bytes));
+  const midnight = <Time value={usage.resets_at} />;
+  if (highest >= 1) {
+    return (
+      <p role="alert" className={ALARM}>
+        Today’s limit is reached. New webhooks are refused until {midnight}. They are lost unless
+        the sender tries again.
+      </p>
+    );
+  }
+  // A webhook is refused if it does not fit into what is left, so this happens below 100%.
+  if (usage.last_refused_at) {
+    return (
+      <p role="alert" className={ALARM}>
+        Webhooks were refused today, most recently around <Time value={usage.last_refused_at} />,
+        because they did not fit into the limit. They are lost unless the sender tries again. The
+        limit starts again at {midnight}.
+      </p>
+    );
+  }
+  if (highest < WARN_FROM) return null;
+  return (
+    <p role="status" className="rounded border border-waiting bg-waiting-wash px-4 py-3 text-sm">
+      You are close to today’s limit. Webhooks that no longer fit are refused until {midnight}.
+    </p>
   );
 }
 

@@ -3,24 +3,40 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any
 
 import httpx
 import pytest
 from fastapi import Depends
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.common.clock import utc_now
-from app.common.config import AppEnv, Settings
-from app.db.engine import create_migration_engine
+from app.common.config import (
+    DEFAULT_DB_MAX_OVERFLOW,
+    DEFAULT_DB_POOL_SIZE,
+    AppEnv,
+    Settings,
+)
+from app.db.engine import (
+    create_async_db_engine,
+    create_async_session_factory,
+    create_migration_engine,
+)
 from app.db.session import get_db_session
+from app.db.tenancy import TenantContext
 from app.main import create_app
 from app.modules.ingestion.dependencies import get_ingestion_service
 from app.modules.ingestion.request_capture import CapturedRequest
 from app.modules.ingestion.service import IngestionService
-from app.modules.usage.repository import DEFAULT_DAILY_BYTES, DEFAULT_DAILY_EVENTS
+from app.modules.usage.repository import (
+    DEFAULT_DAILY_BYTES,
+    DEFAULT_DAILY_EVENTS,
+    SLOTS,
+    DailyUsageRepository,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -33,7 +49,7 @@ class Site:
     def __init__(self, app: Any, stack: AsyncExitStack[Any], database_url: str) -> None:
         self.app = app
         self._stack = stack
-        self._database_url = database_url
+        self.database_url = database_url
 
     async def client(self, **headers: str) -> httpx.AsyncClient:
         transport = httpx.ASGITransport(app=self.app)
@@ -55,7 +71,7 @@ class Site:
         return f"/webhooks/in/{answer.json()['data']['capture_token']}"
 
     def sql(self, statement: str) -> list[tuple[Any, ...]]:
-        engine = create_migration_engine(self._database_url)
+        engine = create_migration_engine(self.database_url)
         try:
             with engine.begin() as conn:
                 result = conn.execute(text(statement))
@@ -90,6 +106,13 @@ async def site(clean_database: str, redis_url: str) -> AsyncIterator[Site]:
     )
     async with app.router.lifespan_context(app), AsyncExitStack[Any]() as stack:
         yield Site(app, stack, clean_database)
+
+
+@pytest.fixture
+async def factory(clean_database: str) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_async_db_engine(Settings(app_env=AppEnv.TEST, database_url=clean_database))
+    yield create_async_session_factory(engine)
+    await engine.dispose()
 
 
 async def test_webhooks_over_the_limit_are_refused_until_midnight(site: Site) -> None:
@@ -150,15 +173,99 @@ async def test_the_size_counts_with_headers_and_query(site: Site) -> None:
     assert (await sender.post(path, content=b"")).status_code == 202
 
 
-async def test_captures_at_the_same_moment_cannot_pass_the_limit(site: Site) -> None:
+@pytest.mark.parametrize("limits", [{"events": 3}, {"size": 900}])
+async def test_captures_at_the_same_moment_pass_the_limit_by_little(
+    site: Site, limits: dict[str, int]
+) -> None:
     path = await site.capture_path(await site.customer())
-    site.set_limits(events=3)
+    site.set_limits(**limits)
     sender = await site.client()
 
-    answers = await asyncio.gather(*(sender.post(path, content=b"{}") for _ in range(9)))
+    answers = await asyncio.gather(*(sender.post(path, content=b"x" * 200) for _ in range(40)))
 
-    assert sorted(a.status_code for a in answers) == [202] * 3 + [429] * 6
-    assert site.stored() == (3, 3, 3)
+    accepted = [a.status_code for a in answers].count(202)
+    assert {a.status_code for a in answers} == {202, 429}
+    # One for each connection at most: those that looked before the others were counted.
+    assert accepted <= 3 + DEFAULT_DB_POOL_SIZE + DEFAULT_DB_MAX_OVERFLOW
+    assert site.stored() == (accepted, accepted, accepted)
+    assert (await sender.post(path, content=b"x" * 200)).status_code == 429
+
+
+async def test_the_owner_sees_refusals_below_the_limit(site: Site) -> None:
+    customer = await site.customer()
+    path = await site.capture_path(customer)
+    site.set_limits(size=1000)
+    sender = await site.client()
+
+    async def seen() -> Any:
+        return (await customer.get(USAGE)).json()["data"]
+
+    assert (await seen())["last_refused_at"] is None
+    before = utc_now()
+    assert (await sender.post(path, content=b"x" * 2000)).status_code == 429  # the first of the day
+    noted = await seen()
+    assert datetime.fromisoformat(noted["last_refused_at"]) >= before
+    assert (noted["events"]["used"], noted["bytes"]["used"]) == (0, 0)
+
+    # A flood writes once a minute, and a smaller webhook that fits does not hide the refusal.
+    assert (await sender.post(path, content=b"x" * 2000)).status_code == 429
+    assert (await sender.post(path, content=b"")).status_code == 202
+    assert (await seen())["last_refused_at"] == noted["last_refused_at"]
+
+
+async def test_a_refusal_that_cannot_be_noted_is_still_a_refusal(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = await site.capture_path(await site.customer())
+    site.set_limits(events=0)
+
+    async def broken(*_: object) -> None:
+        raise SQLAlchemyError
+
+    monkeypatch.setattr(DailyUsageRepository, "note_refusal", broken)
+    answer = await (await site.client()).post(path, content=b"")
+    assert (answer.status_code, answer.json()["error"]["code"]) == (429, "DAILY_LIMIT_REACHED")
+
+
+async def test_counters_that_are_held_stop_only_their_customer(site: Site) -> None:
+    customer, other = await site.customer(), await site.customer("b@example.com")
+    path, others = await site.capture_path(customer), await site.capture_path(other)
+    site.sql(
+        "INSERT INTO daily_usage (id, user_id, slot, day, events, bytes)"  # noqa: S608
+        f" SELECT gen_random_uuid(), u.id, s, '2026-01-01', 0, 0 FROM users u,"
+        f" generate_series(0, {SLOTS - 1}) s WHERE email = '{EMAIL}'"
+    )
+    sender = await site.client()
+    engine = create_migration_engine(site.database_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("SELECT 1 FROM daily_usage FOR UPDATE"))
+            busy, fine = await asyncio.gather(
+                sender.post(path, content=b""), sender.post(others, content=b"")
+            )
+    finally:
+        engine.dispose()
+
+    assert (busy.status_code, busy.json()["error"]["code"]) == (503, "ENDPOINT_BUSY")
+    assert fine.status_code == 202
+    assert site.stored() == (1, 1, 1)
+
+
+async def test_a_capture_from_before_midnight_does_not_bring_yesterday_back(
+    site: Site, factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await site.customer()
+    ((user_id,),) = site.sql("SELECT id FROM users")
+    today = date(2026, 12, 28)
+    yesterday = today - timedelta(days=1)
+    async with factory() as session:  # one connection: one counter
+        counter = DailyUsageRepository(session, TenantContext(user_id))
+        await counter.count(yesterday, 5)
+        await counter.count(today, 7)
+        await counter.count(yesterday, 11)
+        usage = await counter.on(today)
+        assert (usage.events, usage.bytes) == (2, 18)
+        assert (await counter.on(yesterday)).events == 0
 
 
 async def test_duplicates_neither_count_nor_are_refused(site: Site) -> None:
@@ -174,6 +281,19 @@ async def test_duplicates_neither_count_nor_are_refused(site: Site) -> None:
 
     assert [a.status_code for a in (first, again, new)] == [202, 200, 429]
     assert again.json()["data"]["event_id"] == first.json()["data"]["event_id"]
+    assert site.stored() == (1, 1, 1)
+
+
+async def test_the_same_webhook_twice_at_once_takes_the_last_place_once(site: Site) -> None:
+    path = await site.capture_path(
+        await site.customer(), dedupe_strategy="header", dedupe_header="X-Id"
+    )
+    site.set_limits(events=1)
+    sender = await site.client()
+
+    answers = await asyncio.gather(*(sender.post(path, headers={"X-Id": "1"}) for _ in range(2)))
+
+    assert sorted(a.status_code for a in answers) == [200, 202]
     assert site.stored() == (1, 1, 1)
 
 

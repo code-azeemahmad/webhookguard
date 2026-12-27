@@ -187,9 +187,10 @@ With an API key, `request` and `response` are always `null`: only a dashboard se
 **`GET /usage`** (ADR-056) returns what the account has used today (UTC), and its limits:
 ```json
 {"day": "2026-12-27", "resets_at": "2026-12-28T00:00:00Z",
- "events": {"used": 8123, "limit": 10000}, "bytes": {"used": 12345678, "limit": 50000000}}
+ "events": {"used": 8123, "limit": 10000}, "bytes": {"used": 12345678, "limit": 50000000},
+ "last_refused_at": null}
 ```
-Accepts a session or an API key. `bytes` counts the body, headers and query string of each stored webhook. Duplicates and refused webhooks do not count.
+Accepts a session or an API key. `bytes` counts the body, headers and query string of each stored webhook. Duplicates and refused webhooks do not count. `last_refused_at` is when a webhook was last refused today, to the minute. This happens below the limit too, if a webhook does not fit into what is left.
 
 ## Public ingestion
 `POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements; other methods get `405`. Implemented in T020/T023 (ADR-020):
@@ -200,7 +201,7 @@ Accepts a session or an API key. `bytes` counts the body, headers and query stri
 - Order: URL, pause, signature, duplicates. A request without a valid signature never gets `duplicate` or an event ID.
 - `404 CAPTURE_NOT_FOUND`: unknown, malformed, rotated or deleted token, or an endpoint whose owner is deactivated. All of these get the same response.
 - `503 ENDPOINT_PAUSED` with `Retry-After: 60`: the endpoint is paused.
-- `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change held its lock for over 2 s.
+- `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change, or a capture that uses the same daily counter, held its lock for over 2 s. Nothing is stored.
 - `503 SERVICE_BUSY` with `Retry-After: 5`: no database connection became free within `DB_POOL_TIMEOUT` (10 s). Nothing is stored (T062).
 - `413 PAYLOAD_TOO_LARGE` (body > `MAX_REQUEST_SIZE`), `431 HEADERS_TOO_LARGE` (> `MAX_REQUEST_HEADER_COUNT` headers or > `MAX_REQUEST_HEADER_BYTES` in total), `414 QUERY_STRING_TOO_LONG` (> 8 KiB), `400` for a malformed query string, header or body length.
 - Stored: method, raw query string, filtered headers, content type, exact body bytes, receipt time. Credentials, hop-by-hop and proxy headers, and the path are not stored.
