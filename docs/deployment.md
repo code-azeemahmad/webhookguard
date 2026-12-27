@@ -71,7 +71,21 @@ Use a managed secret store or secure environment injection in production. Rotate
 ## CI/CD
 GitHub Actions: install dependencies → Ruff → Mypy → unit tests → integration tests → Docker build → staging deploy → smoke tests → production deploy with approval. Use backward-compatible migrations for overlapping app versions.
 
-Implemented (T005, ADR-014): lint/types, the same plus tests and a build for the dashboard (T050), unit + integration tests with an 80% coverage gate, dependency audit and workflow lint, image build with Compose smoke test. Not yet implemented: image publish/scan/attestation and migration compatibility checks (T063), staging/production deploy with GitHub Environments (T064), branch protection (T067).
+Implemented (T005, ADR-014): lint/types, the same plus tests and a build for the dashboard (T050), unit + integration tests with an 80% coverage gate, dependency audit and workflow lint, image build with Compose smoke test. Since T063 (ADR-044): vulnerability scan, publishing with attestations, and the previous version's tests on a changed schema. Not yet implemented: staging/production deploy with GitHub Environments (T064), branch protection (T067).
+
+### Published images
+Every commit on `main` that passes CI is published as `ghcr.io/<owner>/<repository>/backend` and `…/frontend`, tagged with its full commit hash. The summary of the CI run lists the digests.
+
+- **Deploy by digest** (`…/backend@sha256:…`), never by tag: running CI again for the same commit builds again and moves the tag.
+- Check an image before deploying it:
+  `gh attestation verify oci://ghcr.io/<owner>/<repository>/backend@sha256:… --repo <owner>/<repository> --signer-workflow <owner>/<repository>/.github/workflows/ci.yml --source-ref refs/heads/main`
+- The database roles, Nginx, Redis and egress settings are not in the images. Use the files of the same commit.
+
+### Vulnerability scan
+`scripts/scan-images.sh` fails on a high or critical vulnerability for which a fix exists. New ones become known at any time, so a run can fail without a change of ours. Usually an update of the base image or a package fixes it. Otherwise add an exception to `.grype.yaml`, with the reason and a date to look at it again. Images already deployed are not scanned again.
+
+### Changing the database schema
+During a deployment the previous version runs on the new schema for a while. A column or table can therefore only be removed or renamed in two releases: first stop using it, then remove it. `scripts/check-old-app.sh` runs the previous version's integration tests on the new schema whenever the migrations change. It compares with the commit before, not with what is deployed, and it does not notice when a database role loses a right that the previous version still needs. Check that by hand if `backend/migrations/privileges.py` changes.
 
 ## Alerts
 Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Alerting). **Nobody gets a message until T064 adds a way to send them.** Their limits are starting values.

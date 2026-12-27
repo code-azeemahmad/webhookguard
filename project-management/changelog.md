@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Published images (T063)
+### Added
+- CI scans both images for known vulnerabilities and, on `main`, publishes them to `ghcr.io` with signed attestations. ADR-044, `docs/deployment.md`.
+- CI runs the previous version's tests on the new schema when the migrations change.
+
 ## 2026-12-27 — Load tests (T062)
 ### Added
 - Load tests with k6 (`make load`, or the workflow "Load test") and a first baseline: `docs/load-baseline.md`. ADR-043.

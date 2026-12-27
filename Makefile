@@ -1,5 +1,5 @@
 # Local equivalents of the CI jobs (.github/workflows/ci.yml).
-.PHONY: help sync lint format typecheck test test-unit frontend monitoring load smoke check
+.PHONY: help sync lint format typecheck test test-unit frontend monitoring load old-app smoke check
 
 BACKEND := backend
 UV := cd $(BACKEND) && uv run --locked
@@ -32,6 +32,9 @@ frontend: ## Dashboard: lint, types, tests, build
 
 monitoring: ## Check the Prometheus configuration and test the alerts
 	scripts/check-monitoring.sh
+
+old-app: ## Run the previous version's tests on the new schema, if the migrations changed
+	scripts/check-old-app.sh origin/main
 
 smoke: ## Build image, start isolated Compose stack, run security checks
 	scripts/compose-smoke.sh

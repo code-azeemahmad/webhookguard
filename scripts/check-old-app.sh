@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # During a deployment the previous version of the application runs on the new database schema.
 # Runs the integration tests of the previous version with the migrations of this one (T063).
+# It does not see narrower rights of the database roles, because the tests connect as the owner.
 # Usage: scripts/check-old-app.sh [previous commit] [pytest arguments]
 # The previous commit is HEAD^1 by default: main, for a merge commit. Only committed changes
 # count. Needs uv, and TEST_DATABASE_URL and TEST_REDIS_URL (or Docker). The database must be
@@ -26,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 git worktree add --quiet --detach "$WORK/old" "$OLD"
-git -C "$WORK/old" checkout --quiet "$NEW" -- backend/migrations
+git -C "$WORK/old" checkout --quiet --no-overlay "$NEW" -- backend/migrations
 
 cd "$WORK/old/backend"
 unset VIRTUAL_ENV

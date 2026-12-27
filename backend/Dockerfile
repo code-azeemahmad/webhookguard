@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # WebhookGuard backend image (API now; worker/scheduler/dispatcher reuse it later).
 
 # Base images are pinned by digest (tag kept for readability); Dependabot proposes updates.
