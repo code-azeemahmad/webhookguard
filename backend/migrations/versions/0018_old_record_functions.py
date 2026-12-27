@@ -32,11 +32,12 @@ def upgrade() -> None:
     """Upgrade schema."""
     for function, table, column, period in FUNCTIONS:
         op.create_index(f"ix_{table}_{column}", table, [column])
-        # Constants only. The fixed search_path keeps callers from substituting their own tables.
+        # Constants only. The caller chooses neither the tables (search_path) nor the length of a
+        # day (TimeZone: an invented zone could move the limit into the future).
         op.execute(
             f"""
             CREATE FUNCTION public.{function}(batch integer) RETURNS integer
-            LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+            LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET TimeZone = 'UTC'
             AS $$
                 WITH deleted AS (
                     DELETE FROM public.{table} WHERE id IN (

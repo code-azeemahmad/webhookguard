@@ -5,7 +5,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -298,3 +298,35 @@ def test_audit_records_are_deleted_in_batches_the_oldest_first(engine: Engine) -
         assert conn.execute(text("SELECT delete_old_audit_logs(2)")).scalar_one() == 2
 
     assert _left(engine, "audit_logs") == {newest}
+
+
+def _zone_that_moves_yesterday_into_the_future(engine: Engine) -> str:
+    """PostgreSQL accepts invented zones. One that jumps by two weeks distorts "1 day ago"."""
+    today = datetime.now(UTC).timetuple().tm_yday - 1
+    with engine.connect() as conn:
+        for shift in range(-9, 10):
+            begin = (today + shift) % 365
+            zone = f"<A>-167<B>167,{begin}/0,{(begin + 180) % 365}/0"
+            conn.execute(text("SELECT set_config('TimeZone', :z, false)"), {"z": zone})
+            # Hours, unlike days, have the same length in every zone.
+            moved = text("SELECT now() - interval '1 day' > now() + interval '48 hours'")
+            if conn.execute(moved).scalar_one():
+                conn.invalidate()  # do not give the zone back to the pool
+                return zone
+        conn.invalidate()
+    raise AssertionError("no such zone: this test proves nothing")
+
+
+def test_the_callers_time_zone_does_not_move_the_periods(engine: Engine) -> None:
+    user_id = _user(engine)
+    in_use = _session(engine, user_id, "-1 day")
+    recent = _audit_record(engine, user_id, "1 year -1 day")
+    zone = _zone_that_moves_yesterday_into_the_future(engine)
+
+    with engine.connect() as conn:
+        conn.execute(text("SELECT set_config('TimeZone', :z, true)"), {"z": zone})
+        conn.execute(text("SELECT delete_ended_sessions(100), delete_old_audit_logs(100)"))
+        conn.commit()
+
+    assert _left(engine, "user_sessions") == {in_use}
+    assert _left(engine, "audit_logs") == {recent}

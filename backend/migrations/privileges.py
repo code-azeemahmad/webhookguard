@@ -21,6 +21,8 @@ from sqlalchemy import Connection, text
 APPEND_ONLY_TABLES = ("audit_logs",)
 # Tables only the worker writes (ADR-028).
 READ_ONLY_TABLES = ("delivery_attempts",)
+# Deleting a user would delete their audit records too (ADR-051).
+NEVER_DELETED_FROM_TABLES = ("users",)
 # PostgreSQL unquoted-identifier shape; rejects anything that could break out of quoting.
 ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
@@ -176,6 +178,7 @@ def restrict_app_role(connection: Connection, role: str) -> None:
     )
     revoked = {t: "UPDATE, DELETE, TRUNCATE" for t in APPEND_ONLY_TABLES}
     revoked |= {t: "INSERT, UPDATE, DELETE, TRUNCATE" for t in READ_ONLY_TABLES}
+    revoked |= {t: "DELETE, TRUNCATE" for t in NEVER_DELETED_FROM_TABLES}
     for table, privileges in revoked.items():
         # Absent when migrated to a revision before the table existed.
         if connection.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar() is None:

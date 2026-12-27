@@ -211,7 +211,7 @@
 - **Append-only:** after migrations, the application role loses `UPDATE`, `DELETE` and `TRUNCATE` on `audit_logs` (`migrations/privileges.py`). Cascades from `users` still run, because referential actions execute with the table owner's privileges.
 - There is no read API yet; one is added with the dashboard's audit view.
 - **Accepted limits (documented, not prevented):**
-  - Append-only applies to `audit_logs` itself. The application role can still delete a user, which cascades that user's audit history (a consequence of the cascade decision above), and it can insert records with any timestamp or actor. Protecting history from a compromised application needs an external log sink (T061/T064).
+  - Append-only applies to `audit_logs` itself. The application role could still delete a user, which cascades that user's audit history (a consequence of the cascade decision above; it lost that right in ADR-051), and it can insert records with any timestamp or actor. Protecting history from a compromised application needs an external log sink (T061/T064).
   - `destination_host` is stored, so a secret placed in a hostname label would be kept; the owner chose host-level detail knowingly.
   - An API key revoked while one of its requests is in flight can complete that request; revocation applies to requests that authenticate afterwards.
   - The restriction is applied only when `MIGRATION_APP_ROLE` is set, which deployed environments require since ADR-045, and the Compose smoke test asserts the privileges.
@@ -1014,6 +1014,8 @@
 - **An audit record is deleted one year after it was written.**
 - **A session is deleted one day after its absolute lifetime ended,** also if it was revoked before. It has been useless since then, and the audit log keeps the login.
 - **The sweeper calls two database functions** (`delete_old_audit_logs`, `delete_ended_sessions`, migration `0018`), which run with the schema owner's rights and contain the periods. Its role has no rights on either table. A compromised process can therefore neither erase recent audit records nor end sessions in use, and the audit log stays append-only for every service (ADR-019).
+- **The functions fix the time zone.** PostgreSQL accepts invented ones, and with one of those "1 day ago" lay 13 days in the future.
+- **The application may no longer delete users.** It never did, and their audit records would have gone with them. Account deletion will need a way of its own.
 - **The periods are not settings.** Changing one takes a migration, so that nobody shortens the audit log by editing a file on the server.
 
 **Limits:**

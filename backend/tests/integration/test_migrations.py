@@ -150,8 +150,7 @@ def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
             ("webhook_endpoints", "DELETE"),
         }
 
-        # As the app role: audit rows cannot be changed, yet still cascade with their user
-        # (referential actions run with the table owner's privileges, ADR-019).
+        # As the app role: audit rows cannot be changed, nor removed through their user (ADR-051).
         with engine.connect() as conn, conn.begin():
             user_id = conn.execute(
                 text(
@@ -172,10 +171,14 @@ def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
             with pytest.raises(ProgrammingError, match="permission denied"):
                 with conn.begin_nested():
                     conn.execute(text("UPDATE audit_logs SET action = 'forged'"))
+            with pytest.raises(ProgrammingError, match="permission denied"):
+                with conn.begin_nested():
+                    conn.execute(text("DELETE FROM users"))
             for function in ("delete_old_audit_logs", "delete_ended_sessions"):  # sweeper only
                 with pytest.raises(ProgrammingError, match="permission denied"):
                     with conn.begin_nested():
                         conn.execute(text(f"SELECT {function}(1)"))
+            conn.execute(text("RESET ROLE"))
             conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": user_id})
             remaining = conn.execute(text("SELECT count(*) FROM audit_logs")).scalar_one()
         assert remaining == 0

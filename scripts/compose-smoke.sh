@@ -306,7 +306,8 @@ pass "app role cannot create tables/temp tables, rewrite alembic_version, or rea
   || fail "API key and endpoint creation were not both audited"
 app_psql 'SELECT details::text FROM audit_logs' | grep -q "$dest_secret" \
   && fail "destination URL written to the audit log"
-for denied in "UPDATE audit_logs SET action = 'x'" 'DELETE FROM audit_logs' 'TRUNCATE audit_logs'; do
+for denied in "UPDATE audit_logs SET action = 'x'" 'DELETE FROM audit_logs' 'TRUNCATE audit_logs' \
+              'DELETE FROM users'; do
   if app_psql "$denied" >/dev/null 2>&1; then fail "app role must not be able to: $denied"; fi
 done
 pass "audit log is written and append-only for the app role"
