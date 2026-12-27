@@ -26,7 +26,7 @@ from testcontainers.community.postgres import PostgresContainer
 # Rights that the previous version has but no longer uses: "worker UPDATE outbox.claim_token".
 # First release the version that does not use it, then add it here and take the right away. Delete
 # the entry one release later, or it would hide a later mistake.
-GIVEN_UP: frozenset[str] = frozenset()
+GIVEN_UP: frozenset[str] = frozenset({"app DELETE users.*"})  # never used (ADR-051)
 
 PROCESSES = ("app", "dispatcher", "worker", "sweeper", "monitor")
 PREFIX = f"wg_rights_{secrets.token_hex(4)}"
@@ -43,14 +43,21 @@ RIGHTS = """
     FROM pg_class c
     WHERE c.relkind IN ('r', 'p') AND c.relnamespace = 'public'::regnamespace
       AND has_table_privilege(%(role)s, c.oid, 'DELETE')
+    UNION ALL
+    SELECT p.oid::regprocedure::text, '*', 'EXECUTE'
+    FROM pg_proc p
+    WHERE p.pronamespace = 'public'::regnamespace
+      AND has_function_privilege(%(role)s, p.oid, 'EXECUTE')
 """
 COLUMNS = """
     SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'
     UNION ALL
     SELECT table_name, '*' FROM information_schema.tables WHERE table_schema = 'public'
+    UNION ALL
+    SELECT oid::regprocedure::text, '*' FROM pg_proc WHERE pronamespace = 'public'::regnamespace
 """
 
-Right = tuple[str, str, str, str]  # process, table, column, privilege
+Right = tuple[str, str, str, str]  # process, table or function, column, privilege
 
 
 def role_of(process: str) -> str:

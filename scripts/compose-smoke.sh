@@ -306,7 +306,8 @@ pass "app role cannot create tables/temp tables, rewrite alembic_version, or rea
   || fail "API key and endpoint creation were not both audited"
 app_psql 'SELECT details::text FROM audit_logs' | grep -q "$dest_secret" \
   && fail "destination URL written to the audit log"
-for denied in "UPDATE audit_logs SET action = 'x'" 'DELETE FROM audit_logs' 'TRUNCATE audit_logs'; do
+for denied in "UPDATE audit_logs SET action = 'x'" 'DELETE FROM audit_logs' 'TRUNCATE audit_logs' \
+              'DELETE FROM users'; do
   if app_psql "$denied" >/dev/null 2>&1; then fail "app role must not be able to: $denied"; fi
 done
 pass "audit log is written and append-only for the app role"
@@ -801,5 +802,10 @@ contains "$nginx_logs" "$api_key" && fail "API key leaked to nginx logs"
 contains "$nginx_logs" "$capture_token" && fail "issued capture token leaked to nginx logs"
 contains "$nginx_logs" "$payload_secret" && fail "webhook payload leaked to nginx logs"
 pass "capture token and query string absent from nginx access+error logs (incl. 413/5xx)"
+
+# At WARNING it is only an interruption of PostgreSQL, which this test causes itself.
+grep -q '"level": "ERROR".*"purge_failed"' <<<"$(dc logs --no-color sweeper 2>&1)" \
+  && fail "the sweeper's role may not delete old data"
+pass "the sweeper deletes old data with its own database role"
 
 echo "All smoke checks passed."

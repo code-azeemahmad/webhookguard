@@ -4,7 +4,8 @@ Queues again every event that is due but has no message on its way: its message 
 (Redis keeps nothing across a restart), its worker crashed, its retry is due, or its endpoint
 or account was on hold. It works only in PostgreSQL; the dispatcher does the sending.
 
-It also deletes webhooks whose retention period is over.
+It also deletes webhooks and audit records whose retention period is over, and ended sessions
+(ADR-051).
 """
 
 import logging
@@ -14,6 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from prometheus_client import CollectorRegistry, Counter
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -46,6 +48,11 @@ PURGE_BATCH_SIZE = 200
 PURGE_MAX_SECONDS = 3.0
 # After a failed deletion. Sweeping goes on meanwhile.
 PURGE_RETRY_SECONDS = 60.0
+# Database functions that know the periods: this process may not delete from these tables itself.
+CLEAN_UP_FUNCTIONS = {
+    "audit_records": func.delete_old_audit_logs,
+    "sessions": func.delete_ended_sessions,
+}
 HEARTBEAT_PATH = Path("/tmp/sweeper-heartbeat")  # noqa: S108  # private tmpfs in the container
 # More than one wait plus the slowest statement (DB_STATEMENT_TIMEOUT_MS, 30 s).
 HEARTBEAT_MAX_AGE = timedelta(seconds=60)
@@ -65,7 +72,7 @@ class SweeperMetrics:
         for status in EventStatus:  # at 0 from the start, or increase() misses the first ones
             self.deleted.labels(status.value)
         self.purge_failures = Counter(
-            "wg_event_purge_failures", "Failed tries to delete old webhooks", registry=registry
+            "wg_event_purge_failures", "Failed tries to delete old data", registry=registry
         )
 
 
@@ -115,12 +122,23 @@ class Sweeper:
                 logger.info("events_deleted", extra={"count": total})
         return total
 
+    def clean_up(self) -> None:
+        """Delete one batch of old audit records and one of ended sessions."""
+        for kind, delete in CLEAN_UP_FUNCTIONS.items():
+            with self._sessions() as session:
+                count = session.execute(select(delete(PURGE_BATCH_SIZE))).scalar_one()
+                session.commit()
+            touch(self._heartbeat_path)
+            if count:
+                logger.info("old_records_deleted", extra={"kind": kind, "count": count})
+
     def purge_if_due(self) -> None:
-        """Purge, unless it failed just now. A database error must not hold up due retries."""
+        """Delete old data, unless that failed just now. An error must not hold up due retries."""
         if time.monotonic() < self._purge_not_before:
             return
         try:
             self.purge()
+            self.clean_up()
         except SQLAlchemyError as exc:
             self._purge_not_before = time.monotonic() + PURGE_RETRY_SECONDS
             self._metrics.purge_failures.inc()

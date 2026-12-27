@@ -150,8 +150,7 @@ def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
             ("webhook_endpoints", "DELETE"),
         }
 
-        # As the app role: audit rows cannot be changed, yet still cascade with their user
-        # (referential actions run with the table owner's privileges, ADR-019).
+        # As the app role: audit rows cannot be changed, nor removed through their user (ADR-051).
         with engine.connect() as conn, conn.begin():
             user_id = conn.execute(
                 text(
@@ -172,6 +171,14 @@ def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
             with pytest.raises(ProgrammingError, match="permission denied"):
                 with conn.begin_nested():
                     conn.execute(text("UPDATE audit_logs SET action = 'forged'"))
+            with pytest.raises(ProgrammingError, match="permission denied"):
+                with conn.begin_nested():
+                    conn.execute(text("DELETE FROM users"))
+            for function in ("delete_old_audit_logs", "delete_ended_sessions"):  # sweeper only
+                with pytest.raises(ProgrammingError, match="permission denied"):
+                    with conn.begin_nested():
+                        conn.execute(text(f"SELECT {function}(1)"))
+            conn.execute(text("RESET ROLE"))
             conn.execute(text("DELETE FROM users WHERE id = :u"), {"u": user_id})
             remaining = conn.execute(text("SELECT count(*) FROM audit_logs")).scalar_one()
         assert remaining == 0
@@ -627,7 +634,11 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
         assert sweeper.sweep_once() == 1
         with admin.begin() as conn:
             conn.execute(text("UPDATE webhook_events SET received_at = now() - interval '31 days'"))
+            conn.execute(text("UPDATE audit_logs SET created_at = now() - interval '2 years'"))
         assert sweeper.purge() == 1  # with its outbox records, which the role cannot delete itself
+        sweeper.clean_up()  # through functions, which delete nothing younger (ADR-051)
+        with admin.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM audit_logs")).scalar_one() == 0
 
         denied = [
             "SELECT body FROM webhook_events",
@@ -645,6 +656,10 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
             "UPDATE outbox SET published_at = NULL",
             "DELETE FROM outbox",
             "TRUNCATE outbox",
+            "SELECT id FROM audit_logs",
+            "DELETE FROM audit_logs",
+            "SELECT token_hash FROM user_sessions",
+            "DELETE FROM user_sessions",
         ]
         for statement in denied:
             with engine.connect() as conn:

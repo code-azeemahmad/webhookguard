@@ -123,12 +123,12 @@ tests:
     input_series:
       - {series: 'wg_event_purge_failures_total', values: '0x10 1+1x60'}
     alert_rule_test:
-      - {eval_time: 12m, alertname: OldWebhooksNotDeleted, exp_alerts: []}
+      - {eval_time: 12m, alertname: OldDataNotDeleted, exp_alerts: []}
       - eval_time: 60m
-        alertname: OldWebhooksNotDeleted
+        alertname: OldDataNotDeleted
         exp_alerts:
           - exp_labels: {severity: warning}
-            exp_annotations: {summary: "Deleting webhooks past their retention period keeps failing."}
+            exp_annotations: {summary: "Deleting old webhooks, audit records or sessions keeps failing."}
 
   - name: one of two workers is enough
     interval: 15s

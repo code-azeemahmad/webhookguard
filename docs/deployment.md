@@ -136,7 +136,7 @@ Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Aler
 | `OwnFailures` | `delivery_not_sent` in the worker's log; workers that are killed or run out of memory |
 | `NothingCanBeSent` | As for `OwnFailures`: the egress proxy or an encryption key |
 | `DeadEvents` | Which endpoints fail. One customer's destination can be enough. Dead events can be replayed |
-| `OldWebhooksNotDeleted` | The sweeper: `purge_failed` in its log. At ERROR, its role lacks a right. Deliveries go on, but the disk fills |
+| `OldDataNotDeleted` | The sweeper: `purge_failed` in its log. At ERROR, its role lacks a right. Deliveries go on, but the disk fills |
 | `NoWorkerConnected` | The worker's log: Redis unreachable, wrong password, or `worker_database_check_failed` |
 | `QueueUnreachable` | Redis: running, out of memory, password. Captures go on and wait in the outbox |
 | `ProcessNotReporting` | `docker compose ps`: the process named in the alert is down |
@@ -173,7 +173,7 @@ Events that were delivered after the backup was made are delivered again, with t
 If only the data is damaged: take a snapshot of the server at the provider, find the ID of a backup from before the damage (`scripts/restore.sh`), then `docker compose down`, `docker volume rm webhookguard_postgres-data`, `scripts/restore.sh <ID>` and `scripts/deploy.sh`. **The second command deletes the database for good.**
 
 ### Retention
-Webhooks are deleted 30 days after they were received, with their attempts (`EVENT_RETENTION_DAYS`, ADR-050). The sweeper logs `events_deleted`. **Shortening the period deletes older webhooks within minutes to hours, and for good.** Migration `0017` stops captures while its index is built. Audit records are kept without limit. Deleted data stays in backups for about five weeks, and longer if versioning or object lock keeps old files at the provider.
+Webhooks are deleted 30 days after they were received, with their attempts (`EVENT_RETENTION_DAYS`, ADR-050). The sweeper logs `events_deleted`. **Shortening the period deletes older webhooks within minutes to hours, and for good.** Migration `0017` stops captures while its index is built. Audit records are deleted after one year and sessions a day after they expired. These periods are fixed in the database (ADR-051); the sweeper logs `old_records_deleted`. Deleted data stays in backups for about five weeks, and longer if versioning or object lock keeps old files at the provider.
 
 ## Clock synchronisation
 Hosts running the API or the worker must keep their clocks synchronised (NTP). The worker's clock gives signed deliveries their timestamp (ADR-034): if it is wrong by more than the receivers' tolerance, they refuse those deliveries, which use up their attempts and end as `dead`. Stripe signature verification rejects timestamps more than 300 s from the API's clock, in either direction (ADR-021): endpoints that check Stripe signatures then refuse genuine events. Also, sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.
