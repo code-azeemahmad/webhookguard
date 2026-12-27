@@ -138,6 +138,7 @@ export function useReplay(id: string) {
     // Also after a refusal: "still in progress" means that this page is out of date.
     onSettled: () => {
       void client.invalidateQueries({ queryKey: ALL });
+      void client.invalidateQueries({ queryKey: ["overview"] });
     },
   });
 }

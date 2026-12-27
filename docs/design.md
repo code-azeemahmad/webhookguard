@@ -11,7 +11,7 @@ A developer-focused operational dashboard. Prioritize fast diagnosis of event st
 
 ## Key screens
 ### Overview
-Show total events, delivered, failed/dead, pending, success rate, delivery time (median and 95th percentile), and recent activity, for the last 24 hours, 7 days or 30 days. Formulas: ADR-052.
+Show total events, delivered, failed/dead, pending, success rate, delivery time (median and 95th percentile), for the last 24 hours, 7 days or 30 days, and the latest five events whatever the period. Formulas: ADR-052.
 
 ### Endpoint list/detail
 Create/edit endpoint; copy capture URL; configure destination, timeout, retry limit, optional signature settings; pause/resume/delete. Avoid accidentally exposing secret material.

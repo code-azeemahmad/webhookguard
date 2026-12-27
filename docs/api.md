@@ -161,6 +161,7 @@ With an API key, `request` and `response` are always `null`: only a dashboard se
 - `success_rate` is `delivered / (delivered + dead)`, from 0 to 1, or `null` if there are none.
 - `delivery_time_ms` is the time from receipt to successful delivery, retries included, or `null`. Replayed webhooks are left out.
 - `waiting` is `pending`, `processing` and `retry_scheduled` together.
+- Errors: `503 OVERVIEW_BUSY` with `Retry-After` while your figures, or those of several other customers, are being counted; `422 PERIOD_TOO_LARGE` if counting takes over 5 seconds.
 
 Not implemented (T056):
 - `GET /analytics/events`

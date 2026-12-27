@@ -83,6 +83,10 @@ export function Overview() {
         {recent.data?.length === 0 && <NothingYet />}
         {!!recent.data?.length && (
           <>
+            <p className="text-sm text-muted">
+              As of <Time value={new Date(recent.dataUpdatedAt).toISOString()} />, whatever the
+              period above
+            </p>
             <EventTable events={recent.data} />
             <Link href="/events" className="inline-block text-sm text-action underline">
               All events
@@ -133,7 +137,9 @@ function FigureList({ figures }: { figures: Figures }) {
         note={
           time
             ? `Half arrived within this time, and 95% within ${duration(time.p95).replaceAll(" ", "\u00a0")}. Retries count, replays do not`
-            : "Nothing delivered yet"
+            : delivered
+              ? "Only replayed webhooks were delivered. They have no delivery time"
+              : "Nothing delivered yet"
         }
         wide
       >

@@ -98,6 +98,38 @@ test("a new account sees no made-up rate, and what to do first", async () => {
   expect(screen.queryByText(/NaN|100%|0%/)).not.toBeInTheDocument();
 });
 
+test("explains why delivered webhooks may have no delivery time", async () => {
+  fakeApi({
+    ...ENDPOINTS,
+    [DAY]: ok({ ...FIGURES, delivered: 5, delivery_time_ms: null }),
+    [RECENT]: page([EVENT]),
+  });
+  render(<Overview />, { wrapper: Providers });
+  expect(await screen.findByText(/Only replayed webhooks were delivered/)).toBeVisible();
+  expect(screen.queryByText("Nothing delivered yet")).not.toBeInTheDocument();
+});
+
+test("a first webhook appears in the figures without a reload", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const api = fakeApi({
+      ...ENDPOINTS,
+      [DAY]: ok({ ...FIGURES, received: 0 }),
+      [RECENT]: page([]),
+    });
+    render(<Overview />, { wrapper: Providers });
+    expect(await screen.findByText("0", { selector: "a" })).toBeVisible();
+
+    api.handlers[DAY] = ok({ ...FIGURES, received: 1 });
+    api.handlers[RECENT] = page([EVENT]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await screen.findByText("Orders")).toBeVisible();
+    expect(within(figure("Received")).getByText("1")).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the events are shown even if the figures cannot be loaded, which can be tried again", async () => {
   const api = fakeApi({
     ...ENDPOINTS,

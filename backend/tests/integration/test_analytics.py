@@ -1,5 +1,6 @@
 """The figures of the overview page (T051, ADR-052)."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -187,3 +188,28 @@ async def test_counts_only_the_callers_events_also_with_an_api_key(
 async def test_refuses_other_periods_and_unknown_parameters(app: FastAPI, query: str) -> None:
     async with _signed_in(app, "a@example.com") as (client, _):
         assert (await client.get(f"{OVERVIEW}?{query}")).status_code == 422
+
+
+async def test_slow_counting_neither_piles_up_nor_goes_on_for_long(
+    app: FastAPI, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Captures use the same database connections, so counting must never take them all."""
+    monkeypatch.setattr("app.modules.analytics.service.MAX_SECONDS", 1.0)
+    async with (
+        _signed_in(app, "a@example.com") as (client, _),
+        _signed_in(app, "b@example.com") as (other, _),
+    ):
+        with engine.begin() as conn:  # makes every count wait
+            conn.execute(text("LOCK TABLE webhook_events IN ACCESS EXCLUSIVE MODE"))
+            answers = await asyncio.gather(
+                client.get(OVERVIEW), client.get(OVERVIEW), other.get(OVERVIEW)
+            )
+        after = await client.get(OVERVIEW)
+
+    assert sorted((a.status_code, a.json()["error"]["code"]) for a in answers) == [
+        (422, "PERIOD_TOO_LARGE"),  # each customer's first one gave up after a second
+        (422, "PERIOD_TOO_LARGE"),
+        (503, "OVERVIEW_BUSY"),
+    ]
+    assert next(a for a in answers if a.status_code == 503).headers["Retry-After"] == "1"
+    assert after.status_code == 200

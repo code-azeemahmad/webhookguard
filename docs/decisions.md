@@ -1034,9 +1034,12 @@
 - **Delivery time:** from receipt to successful delivery, retries included: the median, and the time within which 95% arrived. An average would be distorted by a few slow ones.
 - **Replayed webhooks count for the rate but not for the time** (added while implementing): someone may replay one days later, which says nothing about the destination.
 - **Counted when asked,** in one query over the customer's own events, with the limit of the other event routes (`EVENT_READS`). It took about 0.3 s with 200,000 webhooks on a development machine.
+- **Counting must not hold up captures,** which use the same few database connections. One count per customer and three in all run at once, each for 5 seconds at most. Others are refused, not kept waiting, because a waiting request holds a connection too. The dashboard tries again by itself.
 - **The overview is the first page after signing in.**
 
-**Limits:** the time grows with the number of webhooks. A customer with millions in 30 days needs figures counted in advance (T056).
+**Limits:**
+- The time grows with the number of webhooks. A customer with a few million in 30 days gets no figures for that period, only for shorter ones, until figures are counted in advance (T056).
+- With `EVENT_RETENTION_DAYS` below 30, "Last 30 days" covers only what is still there.
 
 **Reason:** PRD section 5, ADR-017, ADR-032.
 
