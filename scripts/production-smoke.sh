@@ -200,8 +200,9 @@ dc exec -T -d postgres sh -c \
   'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "BEGIN; LOCK TABLE users; SELECT pg_sleep(50)"'
 sleep 2
 dc exec -T -d backup sh /backup.sh once
-for _ in $(seq 1 20); do
+for _ in $(seq 1 30); do  # restic opens the storage twice before it starts, which takes seconds
   [ -z "$(dc exec -T backup sh -c 'ls /backups/smoke/locks')" ] || { locked=yes; break; }
+  sleep 0.5
 done
 [ "${locked:-}" = "yes" ] || fail "no backup was running: the test proves nothing"
 dc stop backup >/dev/null 2>&1
