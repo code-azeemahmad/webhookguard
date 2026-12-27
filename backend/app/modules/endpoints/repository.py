@@ -3,7 +3,10 @@
 import uuid
 from collections.abc import Sequence
 
+from sqlalchemy import func, select
+
 from app.db.tenancy import TenantScopedRepository
+from app.modules.endpoints.capture import queue_keys
 from app.modules.endpoints.models import WebhookEndpoint
 
 _LIVE = WebhookEndpoint.deleted_at.is_(None)
@@ -28,4 +31,14 @@ class EndpointRepository(TenantScopedRepository[WebhookEndpoint]):
         return result.scalar_one_or_none()
 
     async def get_live_for_update(self, endpoint_id: uuid.UUID) -> WebhookEndpoint | None:
+        """Waits for the captures that have begun; later ones wait for this (``queue_keys``)."""
+        result = await self._session.execute(
+            select(WebhookEndpoint.capture_token_hash).where(
+                self._owned(), WebhookEndpoint.id == endpoint_id, _LIVE
+            )
+        )
+        token_hash = result.scalar_one_or_none()
+        if token_hash is None:
+            return None
+        await self._session.execute(select(func.pg_advisory_xact_lock(*queue_keys(token_hash))))
         return await self._get_for_update(endpoint_id, _LIVE)

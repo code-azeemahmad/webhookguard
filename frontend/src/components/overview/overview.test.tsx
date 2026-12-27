@@ -39,6 +39,14 @@ const EVENT = {
   received_at: "2026-12-26T10:00:00Z",
   delivered_at: "2026-12-26T10:00:01Z",
 };
+const USAGE = {
+  "GET /usage": ok({
+    day: "2026-12-26",
+    resets_at: "2026-12-27T00:00:00Z",
+    events: { used: 12, limit: 10_000 },
+    bytes: { used: 34_000, limit: 50_000_000 },
+  }),
+};
 const RECENT = "GET /events?limit=5";
 const page = (items: unknown[]) => ok(items, { pagination: { next_cursor: null } });
 const ENDPOINTS = { "GET /endpoints": ok([{ id: "e1", name: "Orders" }]) };
@@ -47,7 +55,7 @@ const DAY = "GET /analytics/overview?period=24h";
 const figure = (name: string) => screen.getByText(name, { selector: "dt" }).parentElement!;
 
 test("shows the figures, and leads to the events behind them", async () => {
-  fakeApi({ ...ENDPOINTS, [DAY]: ok(FIGURES), [RECENT]: page([EVENT]) });
+  fakeApi({ ...USAGE, ...ENDPOINTS, [DAY]: ok(FIGURES), [RECENT]: page([EVENT]) });
   render(<Overview />, { wrapper: Providers });
 
   await screen.findByText("Success rate");
@@ -69,6 +77,7 @@ test("shows the figures, and leads to the events behind them", async () => {
 test("asks for the period in the address, and takes another value for the last 24 hours", async () => {
   address = "period=30d";
   fakeApi({
+    ...USAGE,
     ...ENDPOINTS,
     "GET /analytics/overview?period=30d": ok({ ...FIGURES, period: "30d", received: 7 }),
     [DAY]: ok(FIGURES),
@@ -87,6 +96,7 @@ test("asks for the period in the address, and takes another value for the last 2
 test("a new account sees no made-up rate, and what to do first", async () => {
   const none = { received: 0, delivered: 0, dead: 0, waiting: 0, cancelled: 0 };
   fakeApi({
+    ...USAGE,
     "GET /endpoints": ok([]),
     [DAY]: ok({ ...FIGURES, ...none, success_rate: null, delivery_time_ms: null }),
     [RECENT]: page([]),
@@ -101,6 +111,7 @@ test("a new account sees no made-up rate, and what to do first", async () => {
 
 test("explains why delivered webhooks may have no delivery time", async () => {
   fakeApi({
+    ...USAGE,
     ...ENDPOINTS,
     [DAY]: ok({ ...FIGURES, delivered: 5, delivery_time_ms: null }),
     [RECENT]: page([EVENT]),
@@ -114,6 +125,7 @@ test("a first webhook appears in the figures without a reload", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const api = fakeApi({
+    ...USAGE,
       ...ENDPOINTS,
       [DAY]: ok({ ...FIGURES, received: 0 }),
       [RECENT]: page([]),
@@ -133,6 +145,7 @@ test("a first webhook appears in the figures without a reload", async () => {
 
 test("the events are shown even if the figures cannot be loaded, which can be tried again", async () => {
   const api = fakeApi({
+    ...USAGE,
     ...ENDPOINTS,
     [DAY]: refused(500, "INTERNAL_ERROR", "Something went wrong."),
     [RECENT]: page([EVENT]),

@@ -86,6 +86,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `EMAIL_ALREADY_REGISTERED` | 409 | Registration for an existing email |
 | `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
 | `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
+| `DAILY_LIMIT_REACHED` | 429 | Captures only: the account's limit for the day is reached; try again after midnight UTC |
 | `RATE_LIMITED` | 429 | Too many requests; wait for `Retry-After` seconds (see Rate limits) |
 | `SERVICE_BUSY` | 503 | Too many requests at once: no database connection became free in time (`Retry-After: 5`), password-hashing capacity is exhausted, or too many logins, password changes or requests to end sessions for one account (`Retry-After: 1`) |
 
@@ -95,12 +96,13 @@ Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` wit
 | Requests | Limit |
 |---|---|
 | Replays | 60 a minute and 2,000 a day per account |
-| `GET /events`, `/events/{id}`, `/events/{id}/attempts` | 300 a minute per account |
+| `GET /events`, `/events/{id}`, `/events/{id}/attempts`, `/analytics/…`, `/usage` | 300 a minute per account |
 | Creating, changing, pausing, resuming, rotating and deleting endpoints and their secrets; creating API keys (revoking them is not limited) | 30 a minute and 300 a day per account |
 | Changing the password | 5 in 15 minutes per account, right or wrong |
 | Login and changing the password, together | 10 a minute per client address, with short bursts of 10 |
 | Registration | 1 a minute per client address, with short bursts of 5 |
 | Captures | 20 a second per URL, bursts of 200; 100 a second per client address, bursts of 500 |
+| Captures of one account, all endpoints together | 10,000 webhooks and 50 MB a day (UTC), unless the operator has set others |
 | Everything else | 50 a second per client address, bursts of 100 |
 
 Sessions and API keys of one account count together.
@@ -182,6 +184,14 @@ With an API key, `request` and `response` are always `null`: only a dashboard se
 - `endpoints` has those that received something, the busiest first. Deleted ones are included. An `endpoint_id` that is not yours gives an empty report, as in the events list.
 - Errors are those of the overview. Only one of the two is counted at a time for each customer.
 
+**`GET /usage`** (ADR-056) returns what the account has used today (UTC), and its limits:
+```json
+{"day": "2026-12-27", "resets_at": "2026-12-28T00:00:00Z",
+ "events": {"used": 8123, "limit": 10000}, "bytes": {"used": 12345678, "limit": 50000000},
+ "last_refused_at": null}
+```
+Accepts a session or an API key. `bytes` counts the body, headers and query string of each stored webhook. Duplicates and refused webhooks do not count. `last_refused_at` is when a webhook was last refused today, to the minute. This happens below the limit too, if a webhook does not fit into what is left.
+
 ## Public ingestion
 `POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements; other methods get `405`. Implemented in T020/T023 (ADR-020):
 - `202` `{"success": true, "data": {"event_id": "…", "duplicate": false}}`: sent only after the event and its outbox record commit. Any body and content type is accepted, including an empty body.
@@ -191,11 +201,12 @@ With an API key, `request` and `response` are always `null`: only a dashboard se
 - Order: URL, pause, signature, duplicates. A request without a valid signature never gets `duplicate` or an event ID.
 - `404 CAPTURE_NOT_FOUND`: unknown, malformed, rotated or deleted token, or an endpoint whose owner is deactivated. All of these get the same response.
 - `503 ENDPOINT_PAUSED` with `Retry-After: 60`: the endpoint is paused.
-- `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change held its lock for over 2 s.
+- `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change, or a capture that uses the same daily counter, held its lock for over 2 s. Nothing is stored.
 - `503 SERVICE_BUSY` with `Retry-After: 5`: no database connection became free within `DB_POOL_TIMEOUT` (10 s). Nothing is stored (T062).
 - `413 PAYLOAD_TOO_LARGE` (body > `MAX_REQUEST_SIZE`), `431 HEADERS_TOO_LARGE` (> `MAX_REQUEST_HEADER_COUNT` headers or > `MAX_REQUEST_HEADER_BYTES` in total), `414 QUERY_STRING_TOO_LONG` (> 8 KiB), `400` for a malformed query string, header or body length.
 - Stored: method, raw query string, filtered headers, content type, exact body bytes, receipt time. Credentials, hop-by-hop and proxy headers, and the path are not stored.
 - Behind Nginx, bodies over `MAX_REQUEST_SIZE` and over-long header lines are rejected at the edge with Nginx's own (non-JSON) responses.
+- `429 DAILY_LIMIT_REACHED` with `Retry-After` (seconds until midnight UTC): the customer's daily limit is reached (ADR-056). Nothing is stored. A duplicate of a stored event still gets `200`.
 - `429 RATE_LIMITED` with `Retry-After`: too many requests (see Rate limits). The event is **not** stored. Some providers, such as GitHub, do not send it again.
 
 ## Delivery requests (what destinations receive)

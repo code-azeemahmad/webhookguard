@@ -4,11 +4,13 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     String,
     func,
@@ -24,7 +26,12 @@ TOKEN_HASH_BYTES = 32
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (CheckConstraint("email = lower(email)", name="email_lowercase"),)
+    __table_args__ = (
+        CheckConstraint("email = lower(email)", name="email_lowercase"),
+        CheckConstraint(
+            "daily_event_limit >= 0 AND daily_byte_limit >= 0", name="daily_limits_not_negative"
+        ),
+    )
     # Fetch server-generated values (updated_at on UPDATE) via RETURNING, so they are never
     # lazily loaded later (MissingGreenlet under asyncio).
     __mapper_args__ = {"eager_defaults": True}
@@ -34,6 +41,9 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(EMAIL_MAX_LENGTH), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=true())
+    # Set by the operator for single customers; None: the defaults (ADR-056).
+    daily_event_limit: Mapped[int | None] = mapped_column(Integer, default=None)
+    daily_byte_limit: Mapped[int | None] = mapped_column(BigInteger, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Maintained by the ORM only; raw SQL updates must set it explicitly.
     updated_at: Mapped[datetime] = mapped_column(

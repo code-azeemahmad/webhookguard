@@ -14,17 +14,21 @@ import { Time } from "@/components/ui/time";
 import { useEndpoints } from "@/lib/endpoints";
 import { useRecentEvents } from "@/lib/events";
 import { type Overview as Figures, useOverview } from "@/lib/overview";
+import { useUsage } from "@/lib/usage";
 
 import { COUNT, successRate } from "./numbers";
 import { periodFrom, PeriodLinks } from "./period";
+import { UsageToday } from "./usage";
 
 export function Overview() {
   const period = periodFrom(useSearchParams().get("period"));
   const overview = useOverview(period);
   const recent = useRecentEvents();
+  const usage = useUsage();
   const refresh = () => {
     void overview.refetch();
     void recent.refetch();
+    void usage.refetch();
   };
   return (
     <>
@@ -48,6 +52,8 @@ export function Overview() {
           </>
         )}
       </div>
+
+      <UsageToday />
 
       <section aria-labelledby="latest" className="mt-10 space-y-4">
         <h2 id="latest" className="text-lg font-semibold">
