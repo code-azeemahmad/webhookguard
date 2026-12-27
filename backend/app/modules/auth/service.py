@@ -5,6 +5,8 @@ Services own transactions: each public method commits before returning (ADR-012)
 
 import logging
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http import HTTPStatus
@@ -27,6 +29,7 @@ logger = logging.getLogger(__name__)
 UNIQUE_VIOLATION = "23505"
 CHECK_VIOLATION = "23514"
 LOCK_NOT_AVAILABLE = "55P03"
+DEADLOCK_DETECTED = "40P01"
 # A waiting request holds a database connection, which captures need too.
 ACCOUNT_LOCK_TIMEOUT_MS = 2000
 # Write last_seen_at at most this often (avoids a DB write on every request). Capped at a
@@ -167,10 +170,12 @@ class AuthService:
         if rehashed is not None:
             user.password_hash = rehashed
         now = self._clock()
-        if presented_token:
-            await self._revoke(presented_token, now)
-        if end_others:
-            await self._revoke_all(user.id, now)
+        # The presented session can be another account's, whose login may be ending ours.
+        async with self._busy_on_lock_conflict():
+            if presented_token:
+                await self._revoke(presented_token, now)
+            if end_others:
+                await self._revoke_all(user.id, now)
         token = self._start_session(user.id, now)
         await self._session.commit()
         return IssuedSession(user=user, token=token)
@@ -269,10 +274,15 @@ class AuthService:
         )
 
     async def _lock_account(self, user_id: uuid.UUID) -> str:
-        try:
+        async with self._busy_on_lock_conflict():
             return await self._users.lock(user_id, ACCOUNT_LOCK_TIMEOUT_MS)
+
+    @asynccontextmanager
+    async def _busy_on_lock_conflict(self) -> AsyncIterator[None]:
+        try:
+            yield
         except DBAPIError as exc:
-            if _sqlstate(exc) != LOCK_NOT_AVAILABLE:
+            if _sqlstate(exc) not in {LOCK_NOT_AVAILABLE, DEADLOCK_DETECTED}:
                 raise
             await self._session.rollback()
             raise account_busy() from None

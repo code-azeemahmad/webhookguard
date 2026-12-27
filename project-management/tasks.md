@@ -67,7 +67,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T065 Configure encrypted backups, restore drill, retention. `done` (ADR-049, ADR-050). Webhooks, attempts and outbox records are deleted after 30 days. Open: how long audit records are kept, a real storage provider (with T064), and telling customers about the period in the dashboard.
 - [ ] T066 Verify end-to-end Definition of Done. The dashboard journey was run once by hand (2026-12-27); consider running it in CI, which needs a browser there (Playwright, a new development dependency).
 - [ ] T067 Enable branch protection on `main` requiring `lint`, `test`, `security`, `smoke` checks (repository settings; needs owner action).
-- [ ] T068 Decide whether to pin the exact Python patch version (CI uses uv-selected 3.12.x; image uses `python:3.12-slim` digest, currently 3.12.16).
+- [x] T068 Pin the exact Python version: `backend/.python-version`, checked against the image in CI. `done` (ADR-009)
 - [ ] T069 Add row-level security before team workspaces (FR-26), as described in `docs/rls-review.md`.
 
 ## Task execution rule

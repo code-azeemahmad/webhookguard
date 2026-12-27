@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-28 — Python version, crossed logins (T068)
+
+- Tests and image use the same exact Python version, and CI checks it.
+- Two logins at the same moment that end each other's sessions no longer give an error 500: one gets `503 SERVICE_BUSY` and can be repeated.
+
 ## 2026-12-27 — Daily limits (T047)
 ### Added
 - Each customer can send 10,000 webhooks and 50 MB a day (UTC). Beyond that, captures get `429 DAILY_LIMIT_REACHED`. The overview shows today's usage and warns from 80%. It also says when webhooks were refused because they no longer fit. `GET /usage`, migration `0021`, ADR-056.
