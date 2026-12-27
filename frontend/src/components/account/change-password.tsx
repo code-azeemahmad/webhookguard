@@ -1,6 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -29,6 +30,7 @@ function fieldMessages(error: unknown): Map<string, string> {
 
 export function ChangePassword({ email }: { email: string }) {
   const change = useChangePassword();
+  const [changed, setChanged] = useState(false);
   const { register, handleSubmit, formState, setError, reset } = useForm<PasswordChange>({
     resolver: zodResolver(schema),
     defaultValues: { current_password: "", new_password: "" },
@@ -39,7 +41,11 @@ export function ChangePassword({ email }: { email: string }) {
 
   const submit = handleSubmit((values) =>
     change.mutate(values, {
-      onSuccess: () => reset(),
+      onSuccess: () => {
+        reset();
+        change.reset(); // it would keep the passwords for as long as the page is open
+        setChanged(true);
+      },
       onError: (error) => {
         for (const [field, message] of fieldMessages(error)) {
           if (field) setError(field as keyof PasswordChange, { message }, { shouldFocus: true });
@@ -53,7 +59,13 @@ export function ChangePassword({ email }: { email: string }) {
       <p className="text-sm text-muted">
         All other browsers have to sign in again. API keys keep working.
       </p>
-      <form noValidate method="post" className="max-w-sm space-y-5" onSubmit={submit}>
+      <form noValidate method="post" className="max-w-sm space-y-5" onSubmit={(event) => {
+          event.preventDefault();
+          if (change.isPending) return;
+          setChanged(false);
+          change.reset();
+          void submit(event);
+        }}>
         {!shownAtFields && <ErrorAlert error={change.error} />}
         {/* Tells password managers which account this is. */}
         <input type="text" autoComplete="username" value={email} readOnly hidden />
@@ -75,7 +87,7 @@ export function ChangePassword({ email }: { email: string }) {
         <Button type="submit" pending={change.isPending}>
           Change password
         </Button>
-        <p role="status">{change.isSuccess && "Your password was changed."}</p>
+        <p role="status">{changed && "Your password was changed."}</p>
       </form>
     </Section>
   );

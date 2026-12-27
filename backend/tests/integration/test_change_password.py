@@ -68,6 +68,12 @@ async def site(
         yield Site(httpx.ASGITransport(app=app), stack)
 
 
+def _attributes(response: httpx.Response) -> list[str]:
+    """Of the session cookie: everything but its value."""
+    name_and_value, *rest = response.headers["Set-Cookie"].split("; ")
+    return [name_and_value.split("=")[0], *sorted(rest)]
+
+
 def _rows(database_url: str, query: str) -> list[tuple[Any, ...]]:
     engine = create_migration_engine(database_url)
     try:
@@ -93,7 +99,8 @@ async def test_changes_the_password_and_ends_every_older_session(
 
     assert (answer.status_code, answer.json()["data"]) == (200, None)
     assert answer.headers["Cache-Control"] == "no-store"
-    assert "httponly" in answer.headers["Set-Cookie"].lower()
+    login = await this.post(LOGIN, json={"email": EMAIL, "password": NEW})
+    assert _attributes(answer) == _attributes(login)
     assert [(await c.get(ME)).status_code for c in (other, thief)] == [401, 401]
     assert [(await c.get(ME)).status_code for c in (this, stranger)] == [200, 200]
     assert (await site.login(OLD))[1] == 401
@@ -105,8 +112,8 @@ async def test_changes_the_password_and_ends_every_older_session(
     )
     assert dict(records) == {
         "user.password_changed": 1,
-        "session.revoked": 2,
-        "session.created": 4,  # two before, one by the change, one after
+        "session.revoked": 3,  # two by the change, one replaced by the login above
+        "session.created": 5,  # two before, one by the change, two after
     }
 
 
@@ -127,6 +134,16 @@ async def test_the_new_password_follows_the_rules_of_registration(site: Site) ->
         answer = await this.post(URL, json=CHANGE | {"new_password": bad})
         assert answer.status_code == 422
         assert bad not in answer.text
+
+
+async def test_the_new_password_must_differ(site: Site) -> None:
+    this = await site.sign_in()
+    answer = await this.post(URL, json=CHANGE | {"new_password": OLD})
+    assert answer.status_code == 422
+    (detail,) = answer.json()["error"]["details"]
+    assert detail["loc"] == ["body", "new_password"]
+    assert "differs" in detail["msg"]
+    assert OLD not in answer.text
 
 
 async def test_attempts_are_limited_for_each_account(

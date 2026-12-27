@@ -614,12 +614,15 @@ contains "$register_statuses" 429 || fail "registration must be limited per real
 login_statuses="$(statuses_of 25 -X POST "$BASE/api/v1/auth/login" -H 'Origin: https://evil.example')"
 contains "$login_statuses" 403 || fail "login limit is too strict: $login_statuses"
 contains "$login_statuses" 429 || fail "login must be limited per real client address"
+# Shares the limit that the logins have just used up. The general one would let these through.
+password_statuses="$(statuses_of 5 -X POST "$BASE/api/v1/auth/password" -H 'Origin: https://evil.example')"
+contains "$password_statuses" 429 || fail "password changes must be limited like logins: $password_statuses"
 refused="$(curl -s -D - -X POST "$BASE/api/v1/auth/register" -H 'Origin: https://evil.example' || true)"
 contains "$refused" '"code":"RATE_LIMITED"' || fail "nginx must answer 429 in the API's format: $refused"
 grep -qi '^retry-after: 60' <<<"$refused" || fail "429 must carry Retry-After"
 
 # The API's router ignores a newline at the end of a path; nginx's exact locations do not.
-for path in /api/v1/auth/login%0A /api/v1/auth/register%0A /health/ready%0A; do
+for path in /api/v1/auth/login%0A /api/v1/auth/register%0A /api/v1/auth/password%0A /health/ready%0A; do
   [ "$(http_status -X POST "$BASE$path")" = "400" ] || fail "nginx must refuse $path"
 done
 

@@ -62,7 +62,8 @@ def invalid_credentials() -> AppError:
     return AppError("INVALID_CREDENTIALS", "Invalid email or password.", HTTPStatus.UNAUTHORIZED)
 
 
-def wrong_password() -> AppError:
+def _change_refused(user_id: uuid.UUID) -> AppError:
+    logger.warning("password_change_refused", extra={"user_id": str(user_id)})
     # Not 401: the session is valid, only the change is refused.
     return AppError("WRONG_PASSWORD", "The current password is wrong.", HTTPStatus.FORBIDDEN)
 
@@ -241,8 +242,7 @@ class AuthService:
         """Ends every session, this one too: a thief may have a copy of its cookie. The answer
         carries a new one. None if this session has been ended in the meantime."""
         if not await passwords.verify_password(user.password_hash, current):
-            logger.warning("password_change_refused", extra={"user_id": str(user.id)})
-            raise wrong_password()
+            raise _change_refused(user.id)
         new_hash = await passwords.hash_password(new)
 
         still_right = await self._lock_with_password(user, current)
@@ -251,7 +251,7 @@ class AuthService:
         if not await self._sessions.is_open(user.id, tokens.hash_token(token), now, seen_after):
             return None
         if not still_right:
-            raise wrong_password()
+            raise _change_refused(user.id)
         user.password_hash = new_hash
         self._audit(user.id, AuditAction.USER_PASSWORD_CHANGED, user.id, now)
         await self._revoke_all(user.id, now)

@@ -1091,7 +1091,8 @@
 - **The current password is needed.** A stolen session alone must not be enough to take an account over.
 - **All sessions end, also the one that asks.** Its browser gets a new one with the answer. A thief may have copied the cookie of this very browser, which "sign out everywhere else" on the account page (ADR-054) does not end.
 - **API keys keep working,** because programs depend on them. The page says so.
-- **5 attempts in 15 minutes for each account,** right or wrong, so that a stolen session cannot be used to guess the password. No limit for the day, because a thief could use it up to stop the owner. The owner gets rid of the thief by signing in with "sign out everywhere else", and waits 15 minutes at most.
+- **5 attempts in 15 minutes for each account,** right or wrong, which slows down guessing with a stolen session (at most 480 a day). While Redis is down, only the limit for each address in Nginx remains (10 a minute, shared with signing in). No limit for the day, because a thief could use it up to stop the owner. The owner gets rid of the thief by signing in with "sign out everywhere else", and waits 15 minutes at most.
+- **The new password must differ from the current one.** Otherwise somebody whose password has leaked could be told that it was changed.
 - **A wrong password is `403 WRONG_PASSWORD`, not `401`:** the session is still valid.
 - **Every login locks the user row for a moment and looks at the password again.** Otherwise a login with the old password that was checked just before the change could start its session just after it.
 - **Recorded in the audit log** as `user.password_changed`. Refused attempts are only logged, like failed logins (ADR-040).
