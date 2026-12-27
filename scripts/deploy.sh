@@ -38,10 +38,13 @@ print(one({s["environment"]["APP_ENV"] for s in backend}))
 print(services["certbot"]["environment"]["WG_DOMAIN"])
 print(one({s["image"] for s in backend}))
 print(services["frontend"]["image"])
+print(services["backup"]["environment"]["RESTIC_REPOSITORY"])
 ')" || fail "the settings cannot be read"
-{ read -r app_env; read -r DOMAIN; read -r backend_image; read -r frontend_image; } <<<"$used"
+{ read -r app_env; read -r DOMAIN; read -r backend_image; read -r frontend_image; read -r backups; } <<<"$used"
 case "$app_env" in staging | production) ;; *) fail "APP_ENV must be staging or production" ;; esac
 [[ "$DOMAIN" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || fail "WG_DOMAIN must be one name in lower case"
+
+[[ "$backups" == s3:https://* ]] || fail "WG_BACKUP_REPOSITORY must be s3:https://..., outside this server"
 
 check_image() { # backend|frontend, image
   local repository
@@ -60,7 +63,9 @@ check_image frontend "$frontend_image"
 
 WG_SETTINGS_VERSION="$(git rev-parse HEAD:infrastructure)"
 export WG_SETTINGS_VERSION
-dc pull --quiet
+dc pull --quiet --ignore-buildable
+dc build --quiet backup
+dc run --rm --no-deps -T backup prepare || fail "the storage for backups cannot be used"
 
 { cmp -s scripts/firewall.sh /usr/local/sbin/webhookguard-firewall \
   && systemctl is-enabled --quiet webhookguard-firewall \

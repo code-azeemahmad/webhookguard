@@ -24,3 +24,19 @@ roll_out() {
   dc up --detach --wait --wait-timeout 300 --no-deps "${background[@]}" || return 1
   dc up --detach --wait --wait-timeout 120 --no-deps api nginx
 }
+
+# Only into an empty database: never over existing data. In one transaction: all or nothing.
+restore_backup() {
+  local tables
+  dc up --detach --wait --wait-timeout 120 postgres || return 1
+  # shellcheck disable=SC2016 # expanded in the container
+  tables="$(dc exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+    "SELECT count(*) FROM pg_tables WHERE schemaname = '"'public'"'"')" || return 1
+  if [ "$tables" != "0" ]; then
+    echo "The database is not empty: nothing was changed" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016
+  dc run --rm --no-deps -T backup fetch | dc exec -T postgres sh -c \
+    'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --exit-on-error --single-transaction'
+}

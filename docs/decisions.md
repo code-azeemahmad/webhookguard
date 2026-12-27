@@ -972,8 +972,26 @@
 
 **Reason:** ADR-019, ADR-024, ADR-044, ADR-046.
 
+### ADR-049: Backups
+**Decision (2026-12-27, first part of T065; interval and number of copies are starting values):**
+- **`pg_dump` into `restic`,** every hour, into S3-compatible storage at another provider. `restic` encrypts before anything leaves the server, stores only what changed, and keeps nothing of a dump that failed.
+- **Restoring is tested, not assumed.** The service restores the newest backup into a scratch database every week. In CI, `scripts/production-smoke.sh` deletes the database, restores it with owners and rights, and signs in with an account from before.
+- **A role that can only read** (`webhookguard_backup`, `pg_read_all_data`). The service reaches the database and the internet, as no other does. Nothing can connect to it, and it can change nothing in the database.
+- **`scripts/deploy.sh` refuses to deploy without working storage** outside the server, on staging too.
+- **The image is built on the server** from two images pinned by digest, and downloads nothing else. Publishing a third image of our own would add more than it protects.
+
+**Rejected:** continuous archiving with pgBackRest or WAL-G (minutes instead of an hour can be lost, but it changes the database's image and is harder to operate; look at it again when an hour is too much); the provider's snapshots alone (same provider, not tested, not readable elsewhere).
+
+**Limits:**
+- Up to an hour is lost, and events delivered after the backup are sent again.
+- Each dump reads the whole database: with a large one, raise the interval.
+- The key on the server can delete backups, because old ones are removed from there. Only versioning or object lock at the provider protects against that.
+- The backup service's connections are not limited by the firewall (ADR-047).
+
+**Reason:** FR-25, `docs/PRD.md` ("Backup restoration is exercised"), ADR-046.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption and retention defaults.
 - Numeric SLOs, daily event and storage quotas, and pricing.
-- Provider, region, domain, alert address, secrets manager, and backup RPO/RTO.
+- Provider, region, domain, alert address, and secrets manager. Whether losing up to an hour is acceptable (ADR-049).

@@ -36,6 +36,9 @@ WG_HTTP_PORT=$HTTP
 WG_HTTPS_PORT=$HTTPS
 WG_CERTIFICATE_CHECK_SECONDS=2
 WG_BRIDGE_PREFIX=$BRIDGES
+WG_BACKUP_REPOSITORY=/backups/smoke
+WG_BACKUP_PASSWORD=$(openssl rand -hex 24)
+WG_BACKUP_DB_PASSWORD=$(openssl rand -hex 24)
 SETTINGS
 
 dc() {
@@ -69,6 +72,7 @@ hand_over_certificate() {
     certbot /copy-certificate.sh >/dev/null 2>&1 || fail "copy-certificate.sh"
 }
 
+dc build --quiet backup
 hand_over_certificate
 roll_out migrate >/dev/null 2>&1 || fail "the stack does not start"
 pass "the stack starts with APP_ENV=production"
@@ -176,4 +180,28 @@ done
 [ "${renewed:-}" = "yes" ] || fail "Nginx does not pick up a new certificate"
 cmp -s "$WORK/old.pem" "$WORK/fullchain.pem" && fail "the certificate did not change"
 pass "a renewed certificate is used without a restart"
+# --- Losing the database (T065) -------------------------------------------------------------
+psql_as() { # user, password, statement
+  PGPASSWORD="$2" dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$1" -d webhookguard -Atc "$3" 2>&1 || true
+}
+backup_password="$(sed -n 's/^WG_BACKUP_DB_PASSWORD=//p' "$WORK/.env")"
+grep -q 'permission denied' <<<"$(psql_as webhookguard_backup "$backup_password" "DELETE FROM users")" \
+  || fail "the backup role must not change anything"
+dc exec -T backup sh /backup.sh once >/dev/null || fail "backup"
+drill="$(dc exec -T backup sh /backup.sh drill)" || fail "restore drill"
+grep -q 'backup_drill_done schema=[0-9]* users=1 ' <<<"$drill" || fail "restore drill: $drill"
+restore_backup >/dev/null 2>&1 && fail "restoring must refuse a database with data"
+dc exec -T -e PGPASSWORD=wrong backup sh /backup.sh once >/dev/null 2>&1 && fail "a failed dump must be reported"
+[ "$(dc exec -T backup restic snapshots --json | python3 -c 'import json, sys; print(len(json.load(sys.stdin)) > 0)')" = "True" ] \
+  || fail "no backups are kept"
+
+dc stop >/dev/null 2>&1
+dc rm --force postgres >/dev/null 2>&1
+docker volume rm "${PROJECT}_postgres-data" >/dev/null
+restore_backup >/dev/null 2>&1 || fail "restoring into a new database"
+roll_out migrate >/dev/null 2>&1 || fail "the restored database does not start"
+[ "$(https -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN:$HTTPS/api/v1/auth/login" \
+  -H "Origin: https://$DOMAIN" -H 'Content-Type: application/json' -d "$credentials")" = "200" ] \
+  || fail "the account from before the loss must work"
+pass "a lost database comes back from the backup"
 echo "Production smoke test passed."

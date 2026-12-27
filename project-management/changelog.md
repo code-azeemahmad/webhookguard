@@ -2,6 +2,12 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Backups (T065, first part)
+### Added
+- On a server, encrypted backups every hour to storage at another provider, a weekly test of restoring one, and `scripts/restore.sh` for a new server. ADR-049.
+### Operations
+- `scripts/deploy.sh` needs the `WG_BACKUP_…` settings at the end of `.env.example`.
+
 ## 2026-12-27 — Rights of database roles (T064, fourth part)
 ### Added
 - CI fails if a migration takes a right away from a database role that the previous version may still need. ADR-048.
