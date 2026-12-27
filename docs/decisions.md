@@ -910,7 +910,7 @@
 
 **Limits:**
 - The tag of a commit moves if its CI run is repeated. Deploy by digest.
-- Lost rights of database roles are not noticed (`docs/deployment.md`).
+- ~~Lost rights of database roles are not noticed.~~ Since ADR-048 they are.
 - Published images are not scanned again later (T064).
 - Dependabot does not see the versions in `scripts/scan-images.sh`.
 - Smoke tests on a staging server wait for the choice of hosting (T064).
@@ -961,6 +961,15 @@
 - GitHub does not know which version is deployed: the scan takes the newest.
 
 **Reason:** ADR-026, ADR-037, ADR-042, ADR-044.
+
+### ADR-048: Rights of database roles, secrets and API processes on one server
+**Decision (2026-12-27, T064):**
+- **A lost right fails CI.** Each migration run takes a role's rights away and grants the current list, while the previous version may still need an old one. `scripts/check-role-rights.py` migrates a scratch database with the previous version, then with the new one, and compares. A right goes away in two releases, like a column: first stop using it, then list it in `GIVEN_UP` and remove it.
+- **Before deploying several changes at once,** run `scripts/check-old-app.sh <deployed commit>`: CI compares with the commit before only.
+- **Secrets stay in `.env` and in the containers' environment,** not in separate files. On one server, whoever controls Docker reads both. Compose also refuses to put secrets from `.env` into containers with a read-only filesystem, which ours have. Look at this again with a secrets manager or a second server.
+- **One API process.** It stores 130 to 200 webhooks a second (`docs/load-baseline.md`), far more than the first customers send. More of them need the multiprocess mode of `prometheus-client` (ADR-042) or several containers.
+
+**Reason:** ADR-019, ADR-024, ADR-044, ADR-046.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

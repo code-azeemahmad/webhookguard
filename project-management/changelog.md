@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Rights of database roles (T064, fourth part)
+### Added
+- CI fails if a migration takes a right away from a database role that the previous version may still need. ADR-048.
+
 ## 2026-12-27 — Outgoing connections, daily scans (T064, third part)
 ### Security
 - On a server, a firewall limits the egress proxy to HTTPS ports on public addresses, and Grafana to nothing. The proxy asks public DNS servers only. ADR-047.

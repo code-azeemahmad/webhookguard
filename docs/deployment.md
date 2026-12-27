@@ -73,7 +73,7 @@ The script stops before changing anything if a setting is missing, the firewall 
 - Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
 
 ### Still open
-Sending alerts and a check from outside; secrets in files (T064). Backups (T065).
+Sending alerts and a check from outside (T064). Backups (T065).
 
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
@@ -103,7 +103,7 @@ Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls ba
 
 `PUBLIC_BASE_URL` (browser-facing origin; `https://` in staging/production) and `SESSION_IDLE_TIMEOUT_SECONDS` / `SESSION_ABSOLUTE_TIMEOUT_SECONDS` configure dashboard sessions (ADR-015). Do not put HTTP Basic or SSO auth in front of the API unless the edge strips `Authorization` (ADR-016).
 
-Use a managed secret store or secure environment injection in production. Rotate credentials and encryption keys deliberately.
+On one server, secrets are in `.env`, which only its owner can read (ADR-048). Rotate credentials and encryption keys deliberately.
 
 ## CI/CD
 GitHub Actions: install dependencies → Ruff → Mypy → unit tests → integration tests → Docker build → staging deploy → smoke tests → production deploy with approval. Use backward-compatible migrations for overlapping app versions.
@@ -122,7 +122,7 @@ Every commit on `main` that passes CI is published as `ghcr.io/<owner>/<reposito
 `scripts/scan-images.sh` fails on a high or critical vulnerability for which a fix exists. New ones become known at any time, so a run can fail without a change of ours. Security updates of the distribution are installed with every build, so running CI again often fixes it; otherwise update the package. On your own computer, build with `--no-cache` to get them. If neither is possible, add an exception to `.grype.yaml`, with the reason and a date to look at it again. The workflow "Scan published images" scans the newest published images every day, and GitHub sends an email if it fails, to whoever last changed the schedule. If you run an older version, start it by hand with that commit. It does not scan the images we do not build (PostgreSQL, Redis, Nginx and others). GitHub turns the schedule off after 60 days without activity in the repository.
 
 ### Changing the database schema
-During a deployment the previous version runs on the new schema for a while. A column or table can therefore only be removed or renamed in two releases: first stop using it, then remove it. `scripts/check-old-app.sh` runs the previous version's integration tests on the new schema whenever the migrations change. It compares with the commit before, not with what is deployed, and it does not notice when a database role loses a right that the previous version still needs. Check that by hand if `backend/migrations/privileges.py` changes.
+During a deployment the previous version runs on the new schema for a while. A column or table can therefore only be removed or renamed in two releases: first stop using it, then remove it. `scripts/check-old-app.sh` runs the previous version's integration tests on the new schema whenever the migrations change. It also fails if a database role loses a right (`scripts/check-role-rights.py`, ADR-048). It compares with the commit before, not with what is deployed: before deploying several changes at once, run it with the deployed commit.
 
 ## Alerts
 Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Alerting). **Nobody gets a message until T064 adds a way to send them.** Their limits are starting values.
