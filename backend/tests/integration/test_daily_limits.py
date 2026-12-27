@@ -266,6 +266,8 @@ async def test_a_capture_from_before_midnight_does_not_bring_yesterday_back(
         usage = await counter.on(today)
         assert (usage.events, usage.bytes) == (2, 18)
         assert (await counter.on(yesterday)).events == 0
+        await counter.note_refusal(yesterday, datetime(2026, 12, 27, 23, 59, tzinfo=UTC))
+        assert (await counter.on(today)).last_refused_at is None
 
 
 async def test_duplicates_neither_count_nor_are_refused(site: Site) -> None:

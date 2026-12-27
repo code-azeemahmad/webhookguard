@@ -90,6 +90,7 @@ class DailyUsageRepository(TenantScopedRepository[DailyUsage]):
                     "bytes": case((new_day, new.bytes), else_=DailyUsage.bytes + new.bytes),
                     "refused_at": case(
                         (new_day, new.refused_at),
+                        (DailyUsage.day > new.day, DailyUsage.refused_at),  # noted after midnight
                         else_=func.greatest(DailyUsage.refused_at, new.refused_at),
                     ),
                 },

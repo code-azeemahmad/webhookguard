@@ -1107,13 +1107,13 @@
 **Details (Claude, to be reviewed):**
 - **Headers and query strings count towards the 50 MB too,** because they take up the same disk. Without them, 10,000 webhooks with 32 KB of headers each would add 400 MB a day.
 - **Counted in PostgreSQL, in the transaction that stores the webhook** (table `daily_usage`), so the count is exact and is not lost with Redis.
-- **Every customer has up to 32 counters**, and what they sent is the sum. A database connection always uses the same counter, so captures hardly ever wait for each other. The first version had one counter: the captures of a customer then ran one after another, and during a flood nobody could replace a leaked capture address any more (six of six attempts took over 5 s; found by an existing test).
-- **The price is that the limit can be passed a little.** Captures at the same moment do not see each other, so at most one webhook for each database connection of the API (10) is accepted beyond the limit. The next one is refused.
+- **Every customer has up to 32 counters**, and what they sent is the sum. A database connection always uses the same counter, so captures hardly ever wait for each other. Measured: 100 senders to one customer got 168 webhooks a second stored, and to 20 customers 169 (load test, run 52146610690). The first version had one counter: the captures of a customer then ran one after another, and during a flood nobody could replace a leaked capture address any more (six of six attempts took over 5 s; found by an existing test).
+- **The price is that the limit can be passed a little.** Captures at the same moment do not see each other, so at most one webhook for each database connection of the API is accepted beyond the limit (10 with one process and the default pool). The next one is refused.
 - **A counter starts again when its day is over,** so the table does not grow: up to 32 small rows for each customer. How much was sent on earlier days is not kept.
 - **Fair queue for endpoint changes:** captures and changes of an endpoint wait in an advisory lock (`queue_keys`) before the row lock. Row locks of captures overlap, and new captures could overtake a waiting change for as long as a flood lasted. That was so before this task too, only less often. Now a capture that comes after the change waits for it, for at most 2 s (`503 ENDPOINT_BUSY`).
 - **The owner sees refusals below 100% too.** A webhook is refused if it does not fit into what is left, so the size limit is hardly ever reached exactly. `last_refused_at` (written once a minute at most, after the capture's transaction) makes the dashboard say so.
-- **`429 DAILY_LIMIT_REACHED`** with the time until midnight in `Retry-After`. Senders that do not try again lose the webhook. Beyond the limit no webhook is stored.
-- **Duplicates do not count and are not refused:** the event is stored already.
+- **`429 DAILY_LIMIT_REACHED`** with the time until midnight in `Retry-After`. Senders that do not try again lose the webhook. A refused webhook is not stored.
+- **Duplicates do not count and are not refused:** the event is stored already. One exception: a repetition that arrives before the original has committed, just as the limit is reached, gets `429`. Nothing is lost.
 - **Limits of single customers** are two columns of `users` that the operator sets (`docs/deployment.md`). Empty means the default, so that a new default reaches everybody else.
 - **Not counted:** delivery attempts and replays. They have limits of their own (ADR-031, ADR-033).
 
