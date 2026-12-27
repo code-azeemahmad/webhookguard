@@ -623,7 +623,11 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
             )
 
         sessions = sessionmaker(engine, expire_on_commit=False)
-        assert Sweeper(sessions, heartbeat_path=tmp_path / "beat").sweep_once() == 1
+        sweeper = Sweeper(sessions, heartbeat_path=tmp_path / "beat")
+        assert sweeper.sweep_once() == 1
+        with admin.begin() as conn:
+            conn.execute(text("UPDATE webhook_events SET received_at = now() - interval '31 days'"))
+        assert sweeper.purge() == 1  # with its outbox records, which the role cannot delete itself
 
         denied = [
             "SELECT body FROM webhook_events",

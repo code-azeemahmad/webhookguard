@@ -103,6 +103,8 @@ class WebhookEvent(TenantOwned, Base):
         ),
         Index("ix_webhook_events_user_id_received_at", "user_id", "received_at"),
         Index("ix_webhook_events_endpoint_id_received_at", "endpoint_id", "received_at"),
+        # The oldest of all tenants, for deleting them (ADR-050).
+        Index("ix_webhook_events_received_at", "received_at"),
         # Listing by a status that few events have (ADR-032).
         Index("ix_webhook_events_user_id_status_received_at", "user_id", "status", "received_at"),
         # Undelivered events only, for the sweeper (ADR-027).

@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Webhooks are deleted after 30 days (T065, second part)
+### Added
+- The sweeper deletes webhooks 30 days after they were received, with their delivery attempts (`EVENT_RETENTION_DAYS`). ADR-050. Migration `0017` (index). The alert `OldWebhooksNotDeleted` reports when that keeps failing.
+
 ## 2026-12-27 — Backups (T065, first part)
 ### Added
 - On a server, encrypted backups every hour to storage at another provider, a weekly test of restoring one, and `scripts/restore.sh` for a new server. ADR-049.

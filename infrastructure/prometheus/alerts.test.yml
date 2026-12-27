@@ -104,6 +104,32 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "150 more events were given up than an hour ago."}
 
+  - name: new dead events, while as many old ones are deleted
+    interval: 1m
+    input_series:
+      - {series: 'wg_events_dead', values: '500x100'}
+      - {series: 'wg_events_deleted_total{status="dead"}', values: '0x60 5+5x39'}
+      - {series: 'wg_events_deleted_total{status="delivered"}', values: '0+90x100'}
+    alert_rule_test:
+      - {eval_time: 60m, alertname: DeadEvents, exp_alerts: []}
+      - eval_time: 90m
+        alertname: DeadEvents
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "150 more events were given up than an hour ago."}
+
+  - name: old webhooks cannot be deleted
+    interval: 1m
+    input_series:
+      - {series: 'wg_event_purge_failures_total', values: '0x10 1+1x60'}
+    alert_rule_test:
+      - {eval_time: 12m, alertname: OldWebhooksNotDeleted, exp_alerts: []}
+      - eval_time: 60m
+        alertname: OldWebhooksNotDeleted
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Deleting webhooks past their retention period keeps failing."}
+
   - name: one of two workers is enough
     interval: 15s
     input_series:

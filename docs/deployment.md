@@ -74,7 +74,7 @@ The script stops before changing anything if a setting is missing, the firewall 
 - Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
 
 ### Still open
-Sending alerts and a check from outside (T064). Deleting old webhooks (T065).
+Sending alerts and a check from outside (T064).
 
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
@@ -98,7 +98,7 @@ Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on priva
 
 ## Configuration
 Provide `.env.example` with names, never real secrets:
-`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` (API only), `EGRESS_PROXY_URL` (worker only), `ENCRYPTION_KEYS` (API and worker), token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `MAX_REQUEST_HEADER_COUNT`, `MAX_REQUEST_HEADER_BYTES`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`, `METRICS_PORT` (none by default).
+`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` (API only), `EGRESS_PROXY_URL` (worker only), `ENCRYPTION_KEYS` (API and worker), token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `MAX_REQUEST_HEADER_COUNT`, `MAX_REQUEST_HEADER_BYTES`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`, `METRICS_PORT` (none by default), `EVENT_RETENTION_DAYS` (sweeper only, 30 by default).
 
 Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`, `MIGRATION_APP_ROLE` (restricts the app role) `MIGRATION_DISPATCHER_ROLE` (grants the dispatcher its columns, ADR-024 and ADR-029) and `MIGRATION_WORKER_ROLE` (grants the worker its claim columns, ADR-025) `MIGRATION_SWEEPER_ROLE` (grants the sweeper its columns, ADR-027) and `MIGRATION_MONITOR_ROLE` (grants the monitor its columns, ADR-042). With `APP_ENV` set to `staging` or `production`, all five roles are required and the job stops without them (ADR-045): always pass it `APP_ENV`. Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
 
@@ -136,6 +136,7 @@ Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Aler
 | `OwnFailures` | `delivery_not_sent` in the worker's log; workers that are killed or run out of memory |
 | `NothingCanBeSent` | As for `OwnFailures`: the egress proxy or an encryption key |
 | `DeadEvents` | Which endpoints fail. One customer's destination can be enough. Dead events can be replayed |
+| `OldWebhooksNotDeleted` | The sweeper: `purge_failed` in its log. At ERROR, its role lacks a right. Deliveries go on, but the disk fills |
 | `NoWorkerConnected` | The worker's log: Redis unreachable, wrong password, or `worker_database_check_failed` |
 | `QueueUnreachable` | Redis: running, out of memory, password. Captures go on and wait in the outbox |
 | `ProcessNotReporting` | `docker compose ps`: the process named in the alert is down |
@@ -172,7 +173,7 @@ Events that were delivered after the backup was made are delivered again, with t
 If only the data is damaged: take a snapshot of the server at the provider, find the ID of a backup from before the damage (`scripts/restore.sh`), then `docker compose down`, `docker volume rm webhookguard_postgres-data`, `scripts/restore.sh <ID>` and `scripts/deploy.sh`. **The second command deletes the database for good.**
 
 ### Retention
-Webhooks, attempts and audit records are kept without limit until the periods are decided (T065). Deleted data stays in backups for about five weeks, and longer if versioning or object lock keeps old files at the provider.
+Webhooks are deleted 30 days after they were received, with their attempts (`EVENT_RETENTION_DAYS`, ADR-050). The sweeper logs `events_deleted`. **Shortening the period deletes older webhooks within minutes to hours, and for good.** Migration `0017` stops captures while its index is built. Audit records are kept without limit. Deleted data stays in backups for about five weeks, and longer if versioning or object lock keeps old files at the provider.
 
 ## Clock synchronisation
 Hosts running the API or the worker must keep their clocks synchronised (NTP). The worker's clock gives signed deliveries their timestamp (ADR-034): if it is wrong by more than the receivers' tolerance, they refuse those deliveries, which use up their attempts and end as `dead`. Stripe signature verification rejects timestamps more than 300 s from the API's clock, in either direction (ADR-021): endpoints that check Stripe signatures then refuse genuine events. Also, sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.

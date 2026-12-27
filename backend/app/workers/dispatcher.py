@@ -101,7 +101,9 @@ class DispatcherMetrics:
             "wg_outbox_publish_failures", "Failed tries to send a record", registry=registry
         )
         self.claims_lost = Counter(
-            "wg_outbox_claims_lost", "Records another dispatcher took over", registry=registry
+            "wg_outbox_claims_lost",
+            "Records another dispatcher took over, or deleted with their event",
+            registry=registry,
         )
 
 
@@ -208,7 +210,7 @@ class OutboxDispatcher:
             logger.warning("outbox_mark_failed", extra=_ids(record))
             self._release_best_effort(token, rest)
             raise
-        if not marked:  # lease expired and another dispatcher re-claimed it: a duplicate
+        if not marked:  # re-claimed after its lease (a duplicate), or deleted with its old event
             self._metrics.claims_lost.inc()
             logger.warning("outbox_claim_lost", extra=_ids(record))
         return marked

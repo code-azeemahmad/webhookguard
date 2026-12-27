@@ -26,15 +26,29 @@ DB_DOWN = OperationalError("SELECT 1", {}, Exception("password=pw-zz9"))
 class ScriptedSweeper(Sweeper):
     """Runs scripted passes, records waits, and stops after the last one."""
 
-    def __init__(self, passes: list[int | Exception], heartbeat_path: Path) -> None:
+    def __init__(
+        self,
+        passes: list[int | Exception],
+        heartbeat_path: Path,
+        purges: list[int | Exception] | None = None,
+    ) -> None:
         super().__init__(None, heartbeat_path=heartbeat_path)  # type: ignore[arg-type]
         self._passes = iter(passes)
         self._left = len(passes)
+        self._purges = iter(purges or [])
+        self.purge_calls = 0
         self.waits: list[float] = []
 
     def sweep_once(self) -> int:
         self._left -= 1
         outcome = next(self._passes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def purge(self) -> int:
+        self.purge_calls += 1
+        outcome = next(self._purges, 0)
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -90,6 +104,26 @@ def test_recovery_resets_the_backoff(tmp_path: Path) -> None:
     sweeper.run()
 
     assert sweeper.waits == [1, 2, POLL_INTERVAL_SECONDS, 1]
+
+
+def test_failing_deletion_delays_neither_retries_nor_the_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr("app.workers.sweeper.time.monotonic", lambda: clock[0])
+    sweeper = ScriptedSweeper([1, 1, 1], tmp_path / "beat", purges=[DB_DOWN])
+
+    sweeper.run()
+
+    assert sweeper.waits == [POLL_INTERVAL_SECONDS] * 3
+    assert (tmp_path / "beat").exists()
+    assert sweeper.purge_calls == 1  # not tried again in every round
+    assert [r.message for r in caplog.records] == ["purge_failed"]
+    assert "pw-zz9" not in caplog.text
+
+    clock[0] += module.PURGE_RETRY_SECONDS
+    sweeper.purge_if_due()
+    assert sweeper.purge_calls == 2
 
 
 def test_other_errors_are_not_swallowed(tmp_path: Path) -> None:
