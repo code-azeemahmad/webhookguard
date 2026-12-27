@@ -10,7 +10,9 @@ from sqlalchemy import (
     LargeBinary,
     String,
     UniqueConstraint,
+    text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.text import DISPLAY_NAME_MAX_LENGTH
@@ -24,6 +26,8 @@ MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS = 1, 30
 TOKEN_PREFIX_MAX_LENGTH = 16
 DEDUPE_HEADER_MAX_LENGTH = 64
 DEDUPE_STRATEGY_MAX_LENGTH = 16
+HIDDEN_FIELD_MAX_LENGTH = 100
+MAX_HIDDEN_FIELDS = 50
 
 
 class DedupeStrategy(StrEnum):
@@ -65,6 +69,9 @@ class WebhookEndpoint(TenantOwned, Base):
             "(dedupe_strategy = 'header') = (dedupe_header IS NOT NULL)",
             name="dedupe_header_iff_header_strategy",
         ),
+        CheckConstraint(
+            f"cardinality(hidden_fields) <= {MAX_HIDDEN_FIELDS}", name="hidden_fields_limit"
+        ),
     )
 
     # id and user_id (tenant owner) come from TenantOwned.
@@ -82,6 +89,10 @@ class WebhookEndpoint(TenantOwned, Base):
     # Lowercase header name; set only for the "header" strategy.
     dedupe_header: Mapped[str | None] = mapped_column(
         String(DEDUPE_HEADER_MAX_LENGTH), default=None
+    )
+    # Names the owner wants hidden when requests are shown (ADR-057).
+    hidden_fields: Mapped[list[str]] = mapped_column(
+        ARRAY(String(HIDDEN_FIELD_MAX_LENGTH)), default=list, server_default=text("'{}'")
     )
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

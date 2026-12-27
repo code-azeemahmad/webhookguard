@@ -2,12 +2,14 @@
 
 import json
 import time
+import unicodedata
 
 import pytest
 
 from app.common.logging import SENSITIVE_KEY_MARKERS
 from app.modules.security.redaction import (
     _SECRET_FIELDS,
+    plain_name,
     redact_body,
     redact_header,
     redact_query,
@@ -15,6 +17,7 @@ from app.modules.security.redaction import (
 
 JSON = "application/json"
 FORM = "application/x-www-form-urlencoded; charset=utf-8"
+CHOSEN = frozenset(map(plain_name, ("taxId", "Größe", "x-customer")))
 
 
 @pytest.mark.parametrize(
@@ -170,10 +173,56 @@ def test_credentials_in_the_address_of_a_header_are_hidden() -> None:
         '{"token":[' + "[" * 65_000,
         '"a"' + " " * 65_000,
         '"token":' + " " * 65_000,
+        '"taxId":[' * 7_000,
+        '"\\u00e4":0,' * 6_500,
+        "[" * 65_000 + "=1",
+        "a[b]=1&" * 9_000,
     ],
 )
 def test_the_work_grows_only_with_the_size(body: str) -> None:
     started = time.perf_counter()
-    redact_body(body, JSON)
+    redact_body(body, JSON, CHOSEN)
+    redact_body(body, FORM, CHOSEN)
 
-    assert time.perf_counter() - started < 1  # quadratic work would take many seconds
+    assert time.perf_counter() - started < 2  # quadratic work would take many seconds
+
+
+@pytest.mark.parametrize("name", ["taxId", "tax_id", "TAX-ID", "tax\\u0049d", "größe", "GRÖSSE"])
+@pytest.mark.parametrize("value", ['"zz9"', "19", "true", "null", '{"a":["zz9"]}'])
+def test_chosen_json_fields_are_hidden_whatever_they_hold(name: str, value: str) -> None:
+    shown = redact_body(f'{{"{name}":{value},"n":1}}', JSON, CHOSEN)
+    assert shown == f'{{"{name}":"[redacted]","n":1}}'
+
+
+def test_chosen_names_match_whole_names_only() -> None:
+    body = '{"taxIdType":"vat","tax":1,"note":"taxId"}'
+    assert redact_body(body, JSON, CHOSEN) == body
+
+
+def test_chosen_names_are_hidden_everywhere() -> None:
+    assert redact_query("tax_id=9&a=1", CHOSEN) == "tax_id=[redacted]&a=1"
+    assert redact_body("c[tax_id]=9&a=1", FORM, CHOSEN) == "c[tax_id]=[redacted]&a=1"
+    assert "9" not in redact_body("payload=%7B%22taxId%22%3A9%7D", FORM, CHOSEN)
+    assert redact_header("X-Customer", "zz9", CHOSEN) == "[redacted]"
+    assert redact_header("location", "https://a.example/?tax_id=9", CHOSEN).endswith(
+        "tax_id=[redacted]"
+    )
+
+
+def test_built_in_names_stay_hidden_with_chosen_ones() -> None:
+    assert redact_body('{"password":"zz9"}', JSON, CHOSEN) == '{"password":"[redacted]"}'
+
+
+@pytest.mark.parametrize(
+    "name", ["taxId[0]", "taxId[]", "tax_id[a][b]", "c[tax_id][0]", "c%5Btax_id%5D"]
+)
+def test_everything_inside_a_chosen_form_field_is_hidden(name: str) -> None:
+    assert redact_body(f"{name}=zz9&a=1", FORM, CHOSEN) == f"{name}=[redacted]&a=1"
+    assert redact_query(f"{name}=zz9&a=1", CHOSEN) == f"{name}=[redacted]&a=1"
+
+
+def test_chosen_names_are_found_in_every_spelling_of_their_letters() -> None:
+    body = '{"Größe":"zz9"}'
+    assert "zz9" not in redact_body(unicodedata.normalize("NFD", body), JSON, CHOSEN)
+    as_latin = body.encode().decode("latin-1")  # how a body with an invalid byte is read
+    assert "zz9" not in redact_body(as_latin, JSON, CHOSEN)

@@ -7,6 +7,7 @@ import { useForm, useWatch } from "react-hook-form";
 import { ErrorAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
+import { Lines } from "@/components/ui/lines";
 import { Select } from "@/components/ui/select";
 import { validationMessages } from "@/lib/api";
 import type { DedupeStrategy, Endpoint, EndpointSettings } from "@/lib/endpoints";
@@ -15,6 +16,7 @@ import {
   changesOnly,
   EMPTY,
   FIELDS,
+  mergeLines,
   type SettingsForm,
   settingsSchema,
   toForm,
@@ -53,8 +55,17 @@ export function SettingsFields({ endpoint, submitLabel, save, error }: Props) {
 
   /** Takes over the API's values, except in fields that no longer hold what they did in `before`. */
   const takeOver = (current: Endpoint, before: Partial<SettingsForm>) => {
-    const typed = form.getValues();
-    reset(toForm(current), { keepErrors: true });
+    const typed = { ...form.getValues() };
+    const latest = toForm(current);
+    if (typed.hidden_fields !== before.hidden_fields) {
+      // A name added elsewhere must not get lost: its values would be shown again.
+      typed.hidden_fields = mergeLines(
+        before.hidden_fields ?? "",
+        typed.hidden_fields,
+        latest.hidden_fields,
+      );
+    }
+    reset(latest, { keepErrors: true });
     for (const name of Object.keys(typed) as (keyof SettingsForm)[]) {
       if (typed[name] !== before[name]) form.setValue(name, typed[name], { shouldDirty: true });
     }
@@ -125,6 +136,12 @@ export function SettingsFields({ endpoint, submitLabel, save, error }: Props) {
           {...register("dedupe_header")}
         />
       )}
+      <Lines
+        label="Fields to hide"
+        hint="Their values are not shown in the dashboard, but still delivered. One name on each line, such as tax_id, without a path. Passwords, tokens and signatures are always hidden."
+        error={errors.hidden_fields?.message}
+        {...register("hidden_fields")}
+      />
       <div className="flex items-center gap-3">
         <Button type="submit" pending={isSubmitting} disabled={!isNew && !isDirty}>
           {submitLabel}

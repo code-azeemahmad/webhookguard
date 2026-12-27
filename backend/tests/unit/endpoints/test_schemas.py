@@ -102,6 +102,7 @@ def _endpoint(**overrides: object) -> WebhookEndpoint:
         "timeout_seconds": 10,
         "dedupe_strategy": "none",
         "dedupe_header": None,
+        "hidden_fields": [],
         "paused_at": None,
         "deleted_at": None,
         "created_at": now,
@@ -190,3 +191,30 @@ def test_update_switching_strategy_clears_the_header() -> None:
 def test_update_rejects_partial_or_null_dedupe_settings(fields: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         UpdateEndpointRequest.model_validate(fields)
+
+
+def test_hidden_fields_are_kept_as_written_once() -> None:
+    request = CreateEndpointRequest.model_validate(
+        {**CREATE, "hidden_fields": [" taxId ", "tax_id", "Größe", "x-customer"]}
+    )
+    assert request.hidden_fields == ["taxId", "Größe", "x-customer"]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [""],
+        ["--"],
+        ["x" * 101],
+        ["a\nb"],
+        ["a, b"],
+        ["a;b"],
+        [1],
+        "taxId",
+        [f"f{n}" for n in range(51)],
+    ],
+)
+def test_unusable_hidden_fields_are_rejected(names: object) -> None:
+    for schema, body in ((CreateEndpointRequest, CREATE), (UpdateEndpointRequest, {})):
+        with pytest.raises(ValidationError):
+            schema.model_validate({**body, "hidden_fields": names})

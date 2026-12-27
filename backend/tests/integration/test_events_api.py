@@ -461,6 +461,38 @@ async def test_secrets_echoed_by_the_destination_are_hidden(
     assert "zz9" not in response.text
 
 
+async def test_fields_chosen_by_the_owner_are_hidden(account: Account, engine: Engine) -> None:
+    endpoint = await account.endpoint()
+    path = f"/api/v1/endpoints/{endpoint['id']}"
+    event_id = await account.capture(endpoint, b'{"taxId":"zz9","n":1}')
+    other_id = await account.capture(await account.endpoint(), b'{"taxId":"zz9","n":1}')
+    _add_attempt(engine, event_id, 1, 1)
+    _execute(
+        engine,
+        "UPDATE delivery_attempts SET response_body_excerpt = :body, response_headers = "
+        """'[["content-type", "application/json"]]'""",
+        body='{"tax_id":"zz9"}',
+    )
+
+    async def shown(event: str) -> str:
+        detail = await account.session.get(f"{EVENTS}/{event}")
+        attempts = await account.session.get(f"{EVENTS}/{event}/attempts")
+        assert (detail.status_code, attempts.status_code) == (200, 200)
+        return detail.text + attempts.text
+
+    assert "zz9" in await shown(event_id)
+    changed = await account.session.patch(path, json={"hidden_fields": ["tax_id"]})
+    assert changed.json()["data"]["hidden_fields"] == ["tax_id"]
+    # Events from before the change, too, but not those of other endpoints.
+    assert "zz9" not in await shown(event_id)
+    assert "zz9" in await shown(other_id)
+
+    assert (await account.session.delete(path)).status_code == 200
+    assert "zz9" not in await shown(event_id)
+    [(stored,)] = _rows(engine, f"SELECT body FROM webhook_events WHERE id = '{event_id}'")  # noqa: S608
+    assert b"zz9" in stored
+
+
 async def test_event_without_attempts_and_unknown_event(account: Account) -> None:
     event_id = await account.capture(await account.endpoint())
 

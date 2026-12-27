@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Row, Select, func, inspect, select, tuple_
+from sqlalchemy import Row, Select, and_, func, inspect, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.tenancy import TenantMismatchError, TenantScopedRepository
+from app.modules.endpoints.models import WebhookEndpoint
 from app.modules.events.cursors import EventCursor
 from app.modules.events.models import EventStatus, WebhookEvent, has_status
 from app.modules.events.payloads import BODY_PREVIEW_BYTES
@@ -33,6 +34,11 @@ _PAYLOAD: tuple[Any, ...] = (
     WebhookEvent.headers,
     func.substring(WebhookEvent.body, 1, BODY_PREVIEW_BYTES).label("body_preview"),
     func.octet_length(WebhookEvent.body).label("body_size"),
+)
+
+_ITS_ENDPOINT = and_(
+    WebhookEndpoint.id == WebhookEvent.endpoint_id,
+    WebhookEndpoint.user_id == WebhookEvent.user_id,
 )
 
 
@@ -120,18 +126,21 @@ class EventRepository(TenantScopedRepository[WebhookEvent]):
 
     async def get_detail(self, event_id: uuid.UUID, *, with_payload: bool) -> Row[Any] | None:
         columns = (*_SUMMARY, WebhookEvent.method, WebhookEvent.content_type)
+        statement = select(*columns).where(self._owned(), WebhookEvent.id == event_id)
         if with_payload:
-            columns += _PAYLOAD
-        result = await self._session.execute(
-            select(*columns).where(self._owned(), WebhookEvent.id == event_id)
-        )
-        return result.one_or_none()
+            statement = statement.add_columns(*_PAYLOAD, WebhookEndpoint.hidden_fields).join(
+                WebhookEndpoint, _ITS_ENDPOINT
+            )
+        return (await self._session.execute(statement)).one_or_none()
 
-    async def exists(self, event_id: uuid.UUID) -> bool:
+    async def hidden_fields(self, event_id: uuid.UUID) -> list[str] | None:
+        """What the event's endpoint hides, also if it was deleted. None: no such event."""
         result = await self._session.execute(
-            select(WebhookEvent.id).where(self._owned(), WebhookEvent.id == event_id)
+            select(WebhookEndpoint.hidden_fields)
+            .join(WebhookEvent, _ITS_ENDPOINT)
+            .where(self._owned(), WebhookEvent.id == event_id)
         )
-        return result.first() is not None
+        return result.scalar_one_or_none()
 
     async def lock_state(self, event_id: uuid.UUID) -> DeliveryState | None:
         """Lock the event until the transaction ends, as a worker's claim does."""

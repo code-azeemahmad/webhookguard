@@ -5,6 +5,22 @@ import { DEDUPE_STRATEGIES, type Endpoint, type EndpointSettings } from "@/lib/e
 const MAX_NAME = 100;
 const MAX_ATTEMPTS = 20;
 const MAX_TIMEOUT_SECONDS = 30;
+const MAX_HIDDEN_FIELDS = 50;
+
+/** `typed` came from `before`, which has meanwhile become `current`: keeps both changes. */
+export function mergeLines(before: string, typed: string, current: string): string {
+  if (current === before) return typed;
+  const [old, mine, theirs] = [before, typed, current].map(linesOf);
+  const kept = theirs.filter((line) => mine.includes(line) || !old.includes(line));
+  const added = mine.filter((line) => !old.includes(line) && !theirs.includes(line));
+  return [...kept, ...added].join("\n");
+}
+
+const linesOf = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
 
 const wholeNumber = (max: number) => {
   const message = `Enter a whole number from 1 to ${max}.`;
@@ -33,6 +49,12 @@ export function settingsSchema(isNew: boolean) {
       timeout_seconds: number(MAX_TIMEOUT_SECONDS),
       dedupe_strategy: z.enum(DEDUPE_STRATEGIES),
       dedupe_header: z.string().trim(),
+      hidden_fields: z
+        .string()
+        .refine(
+          (text) => linesOf(text).length <= MAX_HIDDEN_FIELDS,
+          `Use at most ${MAX_HIDDEN_FIELDS} names.`,
+        ),
     })
     .refine((form) => form.dedupe_strategy !== "header" || form.dedupe_header !== "", {
       path: ["dedupe_header"],
@@ -48,6 +70,7 @@ export const FIELDS = [
   "max_attempts",
   "timeout_seconds",
   "dedupe_header",
+  "hidden_fields",
 ] as const satisfies readonly (keyof SettingsForm)[];
 
 export const EMPTY: SettingsForm = {
@@ -57,6 +80,7 @@ export const EMPTY: SettingsForm = {
   timeout_seconds: "",
   dedupe_strategy: "none",
   dedupe_header: "",
+  hidden_fields: "",
 };
 
 export function toForm(endpoint: Endpoint): SettingsForm {
@@ -67,6 +91,7 @@ export function toForm(endpoint: Endpoint): SettingsForm {
     timeout_seconds: String(endpoint.timeout_seconds),
     dedupe_strategy: endpoint.dedupe_strategy,
     dedupe_header: endpoint.dedupe_header ?? "",
+    hidden_fields: endpoint.hidden_fields.join("\n"),
   };
 }
 
@@ -79,6 +104,7 @@ export function toSettings(form: SettingsForm): EndpointSettings {
     ...(form.timeout_seconds && { timeout_seconds: Number(form.timeout_seconds) }),
     dedupe_strategy: form.dedupe_strategy,
     ...(form.dedupe_strategy === "header" && { dedupe_header: form.dedupe_header }),
+    hidden_fields: linesOf(form.hidden_fields),
   };
 }
 
@@ -96,5 +122,6 @@ export function changesOnly(
     // The API takes these two together.
     ...(dedupe && { dedupe_strategy: settings.dedupe_strategy }),
     ...(dedupe && settings.dedupe_header && { dedupe_header: settings.dedupe_header }),
+    ...(dirty.hidden_fields && { hidden_fields: settings.hidden_fields }),
   };
 }

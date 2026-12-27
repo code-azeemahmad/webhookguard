@@ -21,6 +21,7 @@ class EndpointSettings:
     timeout_seconds: int
     dedupe_strategy: str
     dedupe_header: str | None
+    hidden_fields: list[str]
 
     @classmethod
     def of(cls, endpoint: WebhookEndpoint) -> "EndpointSettings":
@@ -31,6 +32,7 @@ class EndpointSettings:
             timeout_seconds=endpoint.timeout_seconds,
             dedupe_strategy=endpoint.dedupe_strategy,
             dedupe_header=endpoint.dedupe_header,
+            hidden_fields=endpoint.hidden_fields,
         )
 
 
@@ -46,6 +48,7 @@ def created_details(settings: EndpointSettings) -> dict[str, Any]:
         "timeout_seconds": settings.timeout_seconds,
         "dedupe_strategy": settings.dedupe_strategy,
         "dedupe_header": settings.dedupe_header,
+        "hidden_fields": settings.hidden_fields,
     }
 
 
