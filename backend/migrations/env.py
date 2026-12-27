@@ -13,7 +13,7 @@ from app.common.logging import configure_logging
 from app.db.base import Base
 from app.db.engine import create_migration_engine
 from migrations.locking import acquire_migration_lock
-from migrations.roles import ROLE_GRANTS, configured_roles
+from migrations.roles import ROLE_GRANTS, configured_roles, deployed_env
 
 MIGRATION_URL_ENVS = ("MIGRATION_DATABASE_URL", "DATABASE_URL")
 
@@ -34,6 +34,9 @@ def _migration_url() -> str:
 
 
 def run_migrations_offline() -> None:
+    if deployed_env(os.environ):
+        # The roles' rights depend on the live database, so the script would silently lack them.
+        raise RuntimeError("--sql is not supported in staging and production")
     # Offline mode only renders SQL; it never needs (or sees) credentials.
     context.configure(
         dialect_name="postgresql",

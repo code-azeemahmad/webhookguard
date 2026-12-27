@@ -22,14 +22,20 @@ ROLE_GRANTS: Mapping[str, Callable[[Connection, str], None]] = {
 }
 
 
+def deployed_env(environ: Mapping[str, str]) -> str | None:
+    """``staging`` or ``production``; None in development, in tests and if APP_ENV is not set."""
+    name = environ.get("APP_ENV", "").strip().lower()
+    if name and name not in {env.value for env in AppEnv}:
+        raise RuntimeError("APP_ENV is not a known environment")
+    return name if name in {env.value for env in DEPLOYED_ENVS} else None
+
+
 def configured_roles(environ: Mapping[str, str]) -> dict[str, str]:
     """``{setting: role}``. In staging and production all of them must be set: otherwise the
     application could change its audit log, and nothing would say so."""
-    app_env = environ.get("APP_ENV", "").strip().lower()
-    if app_env and app_env not in {env.value for env in AppEnv}:
-        raise RuntimeError("APP_ENV is not a known environment")
+    deployed = deployed_env(environ)
     names = {setting: environ.get(setting, "").strip() for setting in ROLE_GRANTS}
     missing = [setting for setting, role in names.items() if not role]
-    if missing and app_env in {env.value for env in DEPLOYED_ENVS}:
-        raise RuntimeError(f"Missing required settings for {app_env}: {', '.join(missing)}")
+    if missing and deployed:
+        raise RuntimeError(f"Missing required settings for {deployed}: {', '.join(missing)}")
     return {setting: role for setting, role in names.items() if role}
