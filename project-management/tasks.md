@@ -55,7 +55,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T053 Build event list, filters, and cursor pagination. `done`
 - [x] T054 Build event details and attempt timeline. `done`
 - [x] T055 Build replay UX and API key management. `done`. Not included: cancelling an event, whose meaning is still undecided (`docs/decisions.md`, "Decisions requiring confirmation").
-- [ ] T056 Build analytics pages.
+- [x] T056 Build analytics pages. (ADR-053)
 
 ## Operations and release
 - [x] T060 Prometheus metrics, Grafana dashboard, alerts. `done` (ADR-042). Alerts are visible in Grafana only: sending them, and a check from outside, moved to T064.

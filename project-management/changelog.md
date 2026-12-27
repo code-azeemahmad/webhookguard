@@ -2,6 +2,15 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Analytics page (T056)
+### Added
+- The dashboard has an analytics page: webhooks received, failed and retried over time, delivery times, and a comparison of endpoints. `GET /analytics/report`, also for API keys. ADR-053.
+- `GET /analytics/overview` also returns `retried`.
+### Changed
+- Figures are counted many times faster: with a million webhooks, the overview takes under a second instead of failing after five.
+### Operations
+- Migration `0020` replaces an index of `webhook_events`. Captures wait while it is built: 11 seconds for a million webhooks on a development machine.
+
 ## 2026-12-27 — Overview page (T051)
 ### Added
 - The dashboard opens with an overview: success rate, delivery time, counts by state and the latest events, for the last 24 hours, 7 days or 30 days. `GET /analytics/overview`, also for API keys. ADR-052.

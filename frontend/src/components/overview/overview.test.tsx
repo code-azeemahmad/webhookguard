@@ -23,6 +23,7 @@ const FIGURES: Figures = {
   dead: 1,
   waiting: 2340,
   cancelled: 5,
+  retried: 40,
   success_rate: 0.9999,
   delivery_time_ms: { median: 840, p95: 185_000 },
 };

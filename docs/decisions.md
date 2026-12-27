@@ -1038,10 +1038,36 @@
 - **The overview is the first page after signing in.**
 
 **Limits:**
-- The time grows with the number of webhooks. A customer with a few million in 30 days gets no figures for that period, only for shorter ones, until figures are counted in advance (T056).
+- The time grows with the number of webhooks. A customer with a few million in 30 days gets no figures for that period, only for shorter ones, until figures are counted in advance (T056). (Eased by ADR-053.)
 - With `EVENT_RETENTION_DAYS` below 30, "Last 30 days" covers only what is still there.
 
 **Reason:** PRD section 5, ADR-017, ADR-032.
+
+### ADR-053: Analytics page, counted from an index
+**Decision (2026-12-27; T056; asked for by the product owner, details decided by Claude):**
+- **One index holds everything the figures are counted from:** `ix_webhook_events_figures (user_id, received_at) INCLUDE (endpoint_id, status, delivered_at, current_generation, attempt_count)`, in place of the index on the same two columns (migration `0020`). PostgreSQL then does not read the webhooks themselves, which are large.
+- **No figures counted in advance.** Webhooks change after they arrive (retries, replays, deletion), so stored sums would have to be corrected each time, and could be wrong without anyone noticing.
+- **One request for the whole page,** `GET /analytics/report`, instead of the three routes once planned: all charts and the comparison of endpoints come from a single read and always agree. It shares ADR-052's formulas, places and 5-second limit with the overview.
+- **Parts of equal length, counted back from now:** 24 of an hour, 28 of six hours, or 30 of a day. So the last part is complete, the sums equal the overview's, and no time zone has to be chosen.
+- **"Needed a retry":** more than one attempt since the last replay, or waiting for the second one.
+- **Charts are our own small SVG components,** not Recharts as planned: two simple forms need no further dependency, and they work with the strict Content Security Policy. Each can be read with the keyboard and a screen reader, and all values are in a table too.
+- **Charts have their own colours.** The colours of status texts are too alike for people with colour blindness when used as areas; the new ones were checked for every pair.
+
+**Measured** with a million webhooks of one customer in 30 days, on a busy development machine:
+
+| | Index before | Index now |
+|---|---|---|
+| Overview | 9 to 15 s | 0.6 s |
+| Analytics | 12 to 16 s | 2 s |
+| Analytics, one of 20 endpoints | 2 to 11 s | 0.3 s |
+
+**Limits:**
+- The first count after a pause can take several times as long (4.4 s once), until PostgreSQL has the index in memory.
+- A customer with more than roughly two million webhooks in the period can still get `PERIOD_TOO_LARGE`; one endpoint or a shorter period may work.
+- The index takes about 90 MB per million webhooks instead of 39 MB. Changing a webhook's status costs little more than before, because `status` was in an index already.
+- Webhooks received since PostgreSQL's last automatic vacuum are read one by one, which makes counting them slower.
+
+**Reason:** docs/design.md "Analytics", ADR-032, ADR-052.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

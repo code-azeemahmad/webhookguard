@@ -18,7 +18,7 @@
 | Styling/components | Tailwind CSS, shadcn/ui | Design system |
 | Data fetching | TanStack Query | Server state |
 | Forms | React Hook Form + Zod | Form state and validation |
-| Charts | Recharts | Analytics visualization |
+| Charts | Own SVG components (ADR-053) | Analytics visualization |
 | Containers | Docker, Docker Compose | Local and initial deployment |
 | Reverse proxy | Nginx | TLS termination/routing/body limits |
 | CI/CD | GitHub Actions | Quality gates and image build/deploy |
