@@ -290,3 +290,32 @@ async def test_two_logins_that_end_each_others_sessions_do_not_fail(
 
     assert (answer.status_code, answer.json()["error"]["code"]) == (503, "SERVICE_BUSY")
     assert (await other.get(ME)).status_code == 200  # still signed in
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        (END_OTHERS, None),
+        (
+            "/api/v1/auth/password",
+            {
+                "current_password": "correct horse battery staple",
+                "new_password": "another horse battery staple",
+            },
+        ),
+    ],
+)
+async def test_a_session_that_stays_locked_is_no_server_error(
+    browsers: Browsers, clean_database: str, path: str, body: dict[str, str] | None
+) -> None:
+    this, _ = [await browsers.sign_in() for _ in range(2)]
+    engine = create_migration_engine(clean_database)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1 FROM user_sessions FOR UPDATE"))
+            answer = await this.post(path, json=body)
+    finally:
+        engine.dispose()
+
+    assert (answer.status_code, answer.json()["error"]["code"]) == (503, "SERVICE_BUSY")
+    assert (await this.get(ME)).status_code == 200

@@ -171,11 +171,11 @@ class AuthService:
             user.password_hash = rehashed
         now = self._clock()
         # The presented session can be another account's, whose login may be ending ours.
-        async with self._busy_on_lock_conflict():
-            if presented_token:
+        if presented_token:
+            async with self._busy_on_lock_conflict():
                 await self._revoke(presented_token, now)
-            if end_others:
-                await self._revoke_all(user.id, now)
+        if end_others:
+            await self._revoke_all(user.id, now)
         token = self._start_session(user.id, now)
         await self._session.commit()
         return IssuedSession(user=user, token=token)
@@ -291,7 +291,8 @@ class AuthService:
         self, user_id: uuid.UUID, now: datetime, except_token_hash: bytes | None = None
     ) -> list[datetime]:
         """When each of them was last used."""
-        revoked = await self._sessions.revoke_all(user_id, now, except_token_hash)
+        async with self._busy_on_lock_conflict():
+            revoked = await self._sessions.revoke_all(user_id, now, except_token_hash)
         for session_id, _ in revoked:
             self._audit(user_id, AuditAction.SESSION_REVOKED, session_id, now)
         return [last_seen_at for _, last_seen_at in revoked]
