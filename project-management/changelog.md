@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Stopping during a backup, again
+### Changed
+- The backup container waits for restic when it is stopped, whatever else fails while stopping, and logs what failed (`stop_signal_failed`, `stop_wait_failed`). In one CI run it had still ended early, with exit code 1, and left a lock.
+
 ## 2026-12-27 — Overview page (T051)
 ### Added
 - The dashboard opens with an overview: success rate, delivery time, counts by state and the latest events, for the last 24 hours, 7 days or 30 days. `GET /analytics/overview`, also for API keys. ADR-052.
