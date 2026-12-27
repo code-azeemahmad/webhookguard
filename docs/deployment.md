@@ -38,6 +38,42 @@
 - **Metrics and alerts (ADR-042):** `docker compose --profile monitoring up --build --wait` adds `monitor`, `prometheus` and `grafana` (about 0.7 GB of memory). Grafana: http://127.0.0.1:3001 (not `localhost`, or the browser also sends it the dashboard's session cookie), user `admin`, password `WG_GRAFANA_ADMIN_PASSWORD`, on this computer only (`GRAFANA_PORT`). To stop them, name the profile again: `docker compose --profile monitoring stop monitor prometheus grafana`.
 - **Upgrading to T060:** on an existing volume, create the monitor's role by hand first, even without the profile: `migrate` fails without it. As described for the dispatcher above, with `WG_MONITOR_DB_USER`/`WG_MONITOR_DB_PASSWORD`. Compose also needs `WG_GRAFANA_ADMIN_PASSWORD` in `.env`. Migration `0016` stops writes, and so captures and deliveries, while its two indexes are built.
 
+## Production server
+One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.yml` plus `docker-compose.production.yml`. Only ports 80 and 443 are public. The certificate comes from Let's Encrypt and renews itself.
+
+**If this server fails, WebhookGuard is down until it is back, and webhooks sent meanwhile are lost unless the sender repeats them.** Before real customers use it: backups (T065), alerts that reach somebody, and the open points below.
+
+### Setting up
+1. A server with 4 processors, 8 GB of memory and a current Linux, at a provider with a firewall and snapshots, in a region near the customers. Automatic security updates and clock synchronisation on; SSH with keys only.
+2. Provider's firewall, incoming: TCP 80 and 443 from everywhere, SSH from your own address only, nothing else. Use the provider's firewall: Docker's published ports bypass `ufw`.
+3. DNS: an `A` record for the name, for example `app.example.com`. No `AAAA` record: the server answers over IPv4 only.
+4. Docker with Compose 2.24.4 or newer, `git`, and `gh` 2.68 or newer, signed in (`gh auth login`). Give it an account or token that can only read.
+5. `sudo sysctl vm.overcommit_memory=1`, and the same line in `/etc/sysctl.conf`: Redis needs it to save reliably.
+6. Clone the repository. `cp .env.example .env && chmod 600 .env`, then:
+   - replace every `change-me` with a value of its own (`openssl rand -hex 24`), and create `ENCRYPTION_KEYS` as described below;
+   - set `APP_ENV=production` (or `staging`), `WG_DOMAIN` and `WG_ACME_EMAIL`;
+   - for metrics, set `COMPOSE_PROFILES=monitoring`.
+7. Keep a copy of `.env` in a password manager. **Without `ENCRYPTION_KEYS`, a backup of the database cannot give the signing secrets back.**
+8. Deploy as below. The first run also gets the certificate.
+
+### Deploying a version
+1. `git fetch && git checkout <commit on main>`
+2. Copy both images with their digests from the summary of that commit's CI run into `.env` (`WG_BACKEND_IMAGE`, `WG_FRONTEND_IMAGE`).
+3. `scripts/deploy.sh`
+
+The script stops before changing anything if a setting is missing, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations, replaces what changed, and checks the address from outside the containers. Expect a short interruption, a matter of seconds, while the API or Nginx is replaced.
+
+**Going back:** check out the earlier commit, put its digests into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
+
+### Afterwards
+- Every other command needs both files: `docker compose -f docker-compose.yml -f docker-compose.production.yml ps` (or `logs`). Start containers with the script only.
+- Grafana listens on the server itself. From your computer: `ssh -L 3001:127.0.0.1:3001 <server>`, then http://127.0.0.1:3001.
+- Certificate: checked twice a day. `certificate renewal failed` in the log of `certbot` needs attention within 30 days. Nginx uses a new one within an hour.
+- Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
+
+### Still open
+Sending alerts and a check from outside; limiting outgoing connections; DNS servers for the egress proxy that know public names only; secrets in files; regular scans of the deployed images (T064). Backups (T065).
+
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
 

@@ -2,6 +2,12 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Production server (T064, second part)
+### Added
+- `docker-compose.production.yml` and `scripts/deploy.sh`: one server with HTTPS and a certificate that renews itself. ADR-046, `docs/deployment.md`.
+### Fixed
+- Nginx kept sending requests to the API's old address if the API got a new one.
+
 ## 2026-12-27 — Safer settings when deployed (T064, first part)
 ### Changed
 - With `APP_ENV` set to `staging` or `production`, migrations need all five `MIGRATION_*_ROLE` settings. ADR-045.

@@ -1,0 +1,108 @@
+# One server with HTTPS (ADR-046). Used together with the stack for development:
+#   docker compose -f docker-compose.yml -f docker-compose.production.yml ...
+# scripts/deploy.sh does that. Setting up a server: docs/deployment.md, "Production server".
+# Needs Docker Compose 2.24.4 or newer (!override, !reset).
+x-logging: &logging
+  # Without a limit, logs fill the disk, and then PostgreSQL stops.
+  logging:
+    driver: json-file
+    options: {max-size: 20m, max-file: "5"}
+
+# Files from infrastructure/ are mounted, and Compose does not notice when their content changes.
+# scripts/deploy.sh sets this to their version, so that a change replaces the container.
+x-settings: &settings
+  <<: *logging
+  labels:
+    webhookguard.settings: ${WG_SETTINGS_VERSION:-}
+
+x-backend: &backend
+  <<: *logging
+  image: ${WG_BACKEND_IMAGE:?the backend image with its digest}
+
+x-env: &env
+  APP_ENV: ${APP_ENV:?staging or production}
+  PUBLIC_BASE_URL: https://${WG_DOMAIN:?the name of this server}
+
+services:
+  postgres:
+    <<: *logging
+    # Finishes what it is doing instead of being killed after 10 seconds.
+    stop_grace_period: 60s
+  redis: *settings
+  egress-proxy: *settings
+  prometheus: *settings
+  grafana: *settings
+
+  migrate:
+    <<: *backend
+    build: !reset null
+    environment: *env
+  api:
+    <<: *backend
+    environment: *env
+  worker:
+    <<: *backend
+    environment: *env
+  dispatcher:
+    <<: *backend
+    environment: *env
+  sweeper:
+    <<: *backend
+    environment: *env
+  monitor:
+    <<: *backend
+    environment: *env
+
+  frontend:
+    <<: *logging
+    build: !reset null
+    image: ${WG_FRONTEND_IMAGE:?the frontend image with its digest}
+
+  nginx:
+    <<: *settings
+    environment:
+      WG_SERVER_NAMES: ${WG_DOMAIN:?}
+      WG_CERTIFICATE_CHECK_SECONDS: ${WG_CERTIFICATE_CHECK_SECONDS:-3600}
+    volumes:
+      # Replaces the templates for development.
+      - ./infrastructure/nginx/tls:/etc/nginx/templates:ro
+      - ./infrastructure/nginx/reload-on-new-certificate.sh:/docker-entrypoint.d/40-reload-on-new-certificate.sh:ro
+      - certificates:/certs:ro
+      - acme-webroot:/var/www/acme:ro
+    # IPv4 only: over IPv6 Docker can hide who is asking, and all visitors would share one limit.
+    ports: !override
+      - "0.0.0.0:${WG_HTTP_PORT:-80}:8080"
+      - "0.0.0.0:${WG_HTTPS_PORT:-443}:8443"
+
+  # Gets and renews the certificate from Let's Encrypt.
+  certbot:
+    <<: *settings
+    image: certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    command: ["renew"]
+    environment:
+      WG_DOMAIN: ${WG_DOMAIN:?}
+      WG_ACME_EMAIL: ${WG_ACME_EMAIL:?for warnings from Let's Encrypt}
+    volumes:
+      - ./infrastructure/certbot/entrypoint.sh:/entrypoint.sh:ro
+      - ./infrastructure/certbot/copy-certificate.sh:/copy-certificate.sh:ro
+      - letsencrypt:/etc/letsencrypt
+      - certificates:/certs
+      - acme-webroot:/var/www/acme
+    read_only: true
+    tmpfs: ["/tmp:size=16m", "/var/lib/letsencrypt:size=16m", "/var/log/letsencrypt:size=16m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    # Hand the files to Nginx; replace files that belong to it; port 80 for the first certificate.
+    cap_add: [CHOWN, DAC_OVERRIDE, NET_BIND_SERVICE]
+    mem_limit: 192m
+    networks: [acme]
+    restart: unless-stopped
+
+networks:
+  acme: {}
+
+volumes:
+  letsencrypt:
+  certificates:
+  acme-webroot:
