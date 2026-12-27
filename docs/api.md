@@ -80,7 +80,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
 | `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
 | `RATE_LIMITED` | 429 | Too many requests; wait for `Retry-After` seconds (see Rate limits) |
-| `SERVICE_BUSY` | 503 | Password-hashing capacity exhausted; retry shortly |
+| `SERVICE_BUSY` | 503 | Too many requests at once: no database connection became free in time (`Retry-After: 5`), or password-hashing capacity is exhausted |
 
 ## Rate limits
 Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` with `Retry-After` in seconds, and nothing is changed.
@@ -170,6 +170,7 @@ Use database aggregation and bounded date ranges.
 - `404 CAPTURE_NOT_FOUND`: unknown, malformed, rotated or deleted token, or an endpoint whose owner is deactivated. All of these get the same response.
 - `503 ENDPOINT_PAUSED` with `Retry-After: 60`: the endpoint is paused.
 - `503 ENDPOINT_BUSY` with `Retry-After: 5`: an endpoint change held its lock for over 2 s.
+- `503 SERVICE_BUSY` with `Retry-After: 5`: no database connection became free within `DB_POOL_TIMEOUT` (10 s). Nothing is stored (T062).
 - `413 PAYLOAD_TOO_LARGE` (body > `MAX_REQUEST_SIZE`), `431 HEADERS_TOO_LARGE` (> `MAX_REQUEST_HEADER_COUNT` headers or > `MAX_REQUEST_HEADER_BYTES` in total), `414 QUERY_STRING_TOO_LONG` (> 8 KiB), `400` for a malformed query string, header or body length.
 - Stored: method, raw query string, filtered headers, content type, exact body bytes, receipt time. Credentials, hop-by-hop and proxy headers, and the path are not stored.
 - Behind Nginx, bodies over `MAX_REQUEST_SIZE` and over-long header lines are rejected at the edge with Nginx's own (non-JSON) responses.

@@ -7,6 +7,7 @@ from http import HTTPStatus
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -19,6 +20,7 @@ GENERIC_HTTP_ERROR_MESSAGE = "Request failed."
 FALLBACK_ERROR_CODE = "HTTP_ERROR"
 UNMATCHED_ROUTE = "unmatched"
 MIN_ERROR_STATUS = 400
+OVERLOADED_RETRY_AFTER_SECONDS = 5
 
 # Explicit, part of the public API contract; independent of Python's HTTPStatus member names.
 ERROR_CODES: dict[int, str] = {
@@ -90,6 +92,17 @@ async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def _no_free_connection_handler(request: Request, _: Exception) -> JSONResponse:
+    """More requests than the database pool serves within DB_POOL_TIMEOUT (T062)."""
+    # Without the traceback: this happens to every request while the overload lasts.
+    logger.warning("database_connections_exhausted", extra={"route": route_template(request.scope)})
+    return JSONResponse(
+        failure("SERVICE_BUSY", "Server is busy; retry shortly."),
+        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(OVERLOADED_RETRY_AFTER_SECONDS)},
+    )
+
+
 async def _http_exception_handler(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, StarletteHTTPException)  # noqa: S101
     message = exc.detail if isinstance(exc.detail, str) else _default_message(exc.status_code)
@@ -156,6 +169,7 @@ class UnhandledErrorMiddleware:
 def register_exception_handlers(app: FastAPI) -> None:
     """Register handlers. Call before adding any other middleware (keeps this one innermost)."""
     app.add_exception_handler(AppError, _app_error_handler)
+    app.add_exception_handler(PoolTimeoutError, _no_free_connection_handler)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
     app.add_middleware(UnhandledErrorMiddleware)

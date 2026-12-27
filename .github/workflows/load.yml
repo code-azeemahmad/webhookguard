@@ -33,7 +33,7 @@ jobs:
           {
             echo "$(nproc) processors ($(lscpu | sed -n 's/^Model name: *//p')), $(free -g | awk '/^Mem/ {print $2}') GB of memory"
             echo
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run the load test
         run: |
           status=0

@@ -3,6 +3,7 @@ import logging
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.common.config import AppEnv, Settings
 from app.common.errors import AppError
@@ -149,3 +150,22 @@ async def test_method_not_allowed_envelope(client: httpx.AsyncClient) -> None:
 
     assert response.status_code == 405
     assert response.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
+
+
+async def test_no_free_database_connection_asks_the_sender_to_come_back(
+    app: FastAPI, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    @app.get("/test/overloaded")
+    async def overloaded() -> None:
+        raise PoolTimeoutError("QueuePool limit of size 5 overflow 5 reached")
+
+    with caplog.at_level(logging.WARNING):
+        response = await client.get("/test/overloaded")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert response.json()["error"]["code"] == "SERVICE_BUSY"
+    assert "QueuePool" not in response.text
+    # One line, without a traceback: there is one for every request while it lasts.
+    [record] = [r for r in caplog.records if r.name == "app.common.errors"]
+    assert (record.message, record.exc_info) == ("database_connections_exhausted", None)

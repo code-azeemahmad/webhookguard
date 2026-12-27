@@ -43,7 +43,7 @@ cleanup() {
   dc --profile load down --volumes --remove-orphans >/dev/null 2>&1 || true
   docker image rm "webhookguard-backend:$PROJECT" >/dev/null 2>&1 || true
   rm -f "${WORK:?}/.env" "${WORK:?}/cert.pem" "${WORK:?}/key.pem" "${WORK:?}/tokens.json" \
-    "${WORK:?}/k6.log" "${WORK:?}/report.md"
+    "${WORK:?}/k6.log" "${WORK:?}/cpu" "${WORK:?}/report.md"
   rmdir "${WORK:?}" || true
   exit "$status"
 }
@@ -76,14 +76,21 @@ dc exec -T api python - "$CUSTOMERS" < "$ROOT/tests/load/seed.py" > "$WORK/token
 dc stop worker dispatcher sweeper >/dev/null 2>&1
 say "### Captures (one API process, straight to the API, no deliveries)"
 say ""
-say "| Senders | Requests/s | Median | 95% | 99% | Slowest | Failed |"
-say "|---|---|---|---|---|---|---|"
+say "| Senders | Requests/s | Median | 95% | 99% | Slowest | Told to come back (503) | Processor: API / database |"
+say "|---|---|---|---|---|---|---|---|"
 total=0
 for senders in $SENDERS; do
   echo "captures: $senders senders" >&2
+  # In the middle of the run. 100% is one processor.
+  ( sleep $(( ${DURATION%s} / 2 ))
+    docker stats --no-stream --format '{{.CPUPerc}}' "$PROJECT-api-1" "$PROJECT-postgres-1" | paste -sd/ ) > "$WORK/cpu" &
+  sampler=$!
   result="$(k6 TARGET=http://api:8000 VUS="$senders" DURATION=$DURATION)"
+  wait "$sampler" || fail "docker stats"
+  [ "$(field "$result" failed)" = "0" ] \
+    || { sort "$WORK/k6.log" | uniq -c | sort -rn | head -5 >&2; fail "an overloaded API must answer 503 and nothing else: $result"; }
   total=$(( total + $(field "$result" accepted) ))
-  say "| $senders | $(field "$result" per_second) | $(field "$result" median_ms) ms | $(field "$result" p95_ms) ms | $(field "$result" p99_ms) ms | $(field "$result" max_ms) ms | $(field "$result" failed) |"
+  say "| $senders | $(field "$result" per_second) | $(field "$result" median_ms) ms | $(field "$result" p95_ms) ms | $(field "$result" p99_ms) ms | $(field "$result" max_ms) ms | $(field "$result" busy) | $(sed "s,/, / ," "$WORK/cpu") |"
 done
 [ "$total" -gt 0 ] || fail "no capture was accepted"
 stored="$(sql 'SELECT count(*) FROM webhook_events')"

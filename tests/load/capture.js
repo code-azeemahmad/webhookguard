@@ -11,6 +11,7 @@ const { TARGET, VUS, DURATION, RATE, COUNT } = __ENV;
 const body = JSON.stringify({ id: "evt_load", type: "invoice.paid", data: "x".repeat(2000) });
 const accepted = new Counter("accepted");
 const limited = new Counter("limited");
+const busy = new Counter("busy");
 const failed = new Counter("failed");
 
 function scenario() {
@@ -43,7 +44,12 @@ export default function () {
   });
   if (answer.status === 202) accepted.add(1);
   else if (answer.status === 429) limited.add(1);
-  else failed.add(1);
+  else if (answer.status === 503) busy.add(1);
+  else {
+    failed.add(1);
+    // run.sh shows these if the test fails. Not the address, which holds a token.
+    console.error(`status ${answer.status}, error code ${answer.error_code}`);
+  }
 }
 
 export function handleSummary(data) {
@@ -53,6 +59,7 @@ export function handleSummary(data) {
   const result = {
     accepted: count("accepted"),
     limited: count("limited"),
+    busy: count("busy"),
     failed: count("failed"),
     per_second: Math.round(m.http_reqs.values.rate),
     median_ms: Math.round(time.med),
