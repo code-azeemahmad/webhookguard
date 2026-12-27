@@ -22,7 +22,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - ~~Should HTTP destinations be prohibited, or allowed only by explicit opt-in?~~ Resolved: HTTPS only (ADR-018).
 - What are payload, attempt, audit, and log retention periods?
 - Are request payloads encrypted at rest beyond database/disk encryption?
-- What are numeric availability, latency, throughput, and recovery objectives?
+- What are numeric availability, latency, throughput, and recovery objectives? Measured numbers to start from: `docs/load-baseline.md`.
 - ~~What are per-tenant rate limits?~~ Resolved: ADR-033. Still open: daily event and storage quotas per customer.
 - ~~What is the authentication/session model and frontend token storage strategy?~~ Resolved: ADR-015 (server-side sessions, no refresh, no email recovery in MVP). Still open: final session idle/absolute lifetimes.
 - Which cloud/VPS, secrets manager, email/notification provider, and domain will be used?

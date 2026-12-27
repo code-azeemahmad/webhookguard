@@ -81,4 +81,4 @@ Metrics (ADR-042): `tests/integration/test_monitoring_state.py` checks what the 
 Hostile DNS answers (ADR-037) are covered by `tests/integration/test_hostile_dns.py`: the deployed proxy image and policy, a DNS server whose answers change or mix public and internal addresses (`tests/hostile_world.py`), and an internal server that must never be contacted. The tests create a Docker network with the public range `11.99.99.0/24` and remove it afterwards. `tests/integration/test_egress_proxy.py` covers fixed addresses.
 
 ## Load scenarios
-The source plan suggests 100, 500, and 1,000 concurrent request scenarios plus sustained traffic and failure injection. These are test scenarios, not guaranteed throughput. Establish and record numeric SLOs after a baseline.
+The source plan suggests 100, 500, and 1,000 concurrent request scenarios plus sustained traffic and failure injection. These are test scenarios, not guaranteed throughput. `tests/load/run.sh` runs them, and `docs/load-baseline.md` has the measured numbers and what they leave out. Numeric SLOs are still to be decided.

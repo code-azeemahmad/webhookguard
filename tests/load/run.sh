@@ -102,13 +102,13 @@ say "All $total accepted webhooks were stored and queued, and no refused one. Th
 
 # --- 2. The limit per address -----------------------------------------------------------------
 echo "limit in nginx" >&2
-result="$(k6 TARGET=http://nginx:8080 RATE=300 DURATION=10s)"
+result="$(k6 TARGET=http://nginx:8080 RATE=300 DURATION=20s)"
 [ "$(field "$result" failed)$(field "$result" busy)" = "00" ] || fail "beyond the limit, Nginx must answer 429 and nothing else: $result"
 [ "$(field "$result" limited)" -gt 0 ] || fail "300 a second from one address must be limited: $result"
 say ""
 say "### Limit in Nginx"
 say ""
-say "Up to 300 a second from one address for 10 s, over fewer than 50 connections: $(field "$result" accepted) accepted, $(field "$result" limited) refused with 429, nothing else."
+say "Up to 300 a second from one address for 20 s, over fewer than 50 connections: $(field "$result" accepted) accepted, $(field "$result" limited) refused with 429, nothing else."
 
 # --- 3. Deliveries, and 4. retries that are all due at once -------------------------------------
 say ""
