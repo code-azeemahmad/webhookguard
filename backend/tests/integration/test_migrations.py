@@ -192,6 +192,34 @@ def test_migrations_reject_invalid_app_role_name(
         command.upgrade(config, "head")
 
 
+def test_deployed_migration_without_every_role_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("MIGRATION_APP_ROLE", "app")
+
+    with pytest.raises(RuntimeError, match="MIGRATION_WORKER_ROLE"):
+        command.upgrade(config, "head")
+
+    engine = create_migration_engine(scratch_database_url)
+    try:
+        assert inspect(engine).get_table_names() == []
+    finally:
+        engine.dispose()
+
+
+def test_deployed_migrations_cannot_be_exported_as_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _config(monkeypatch, "postgresql://u:p@db/wg")
+    config.output_buffer = io.StringIO()
+    monkeypatch.setenv("APP_ENV", "staging")
+
+    with pytest.raises(RuntimeError, match="--sql"):
+        command.upgrade(config, "head", sql=True)
+
+    assert config.output_buffer.getvalue() == ""
+
+
 def test_outbox_claim_columns_backfill_existing_records(
     monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
 ) -> None:

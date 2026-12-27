@@ -114,6 +114,7 @@ services:
     image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
     command: ["alembic", "upgrade", "head"]
     environment:
+      APP_ENV: ${APP_ENV:-dev}  # staging and production need every role below
       MIGRATION_DATABASE_URL: postgresql://${WG_OWNER_DB_USER:?}:${WG_OWNER_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
       MIGRATION_APP_ROLE: ${WG_APP_DB_USER:?}
       MIGRATION_DISPATCHER_ROLE: ${WG_DISPATCHER_DB_USER:?}

@@ -123,10 +123,6 @@ class Settings(BaseSettings):
     )
 
     @property
-    def is_production(self) -> bool:
-        return self.app_env is AppEnv.PRODUCTION
-
-    @property
     def is_deployed(self) -> bool:
         return self.app_env in DEPLOYED_ENVS
 

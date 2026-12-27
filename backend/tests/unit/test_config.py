@@ -30,7 +30,7 @@ def test_defaults_are_safe_for_local_development() -> None:
     assert settings.max_request_size == 1_048_576
     assert settings.default_retry_limit > 0
     assert settings.default_delivery_timeout > 0
-    assert settings.is_production is False
+    assert settings.is_deployed is False
 
 
 def test_settings_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -64,7 +64,7 @@ def test_production_rejects_short_secret_key() -> None:
 def test_production_accepts_complete_configuration() -> None:
     settings = Settings(app_env=AppEnv.PRODUCTION, **PRODUCTION_REQUIRED)
 
-    assert settings.is_production is True
+    assert settings.is_deployed is True
 
 
 def test_secrets_are_not_exposed_in_repr() -> None:

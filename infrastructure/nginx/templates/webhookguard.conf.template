@@ -73,7 +73,7 @@ server {
         include /etc/nginx/wg_proxy_headers.conf;
     }
 
-    # The rest of the API. /docs and /openapi.json exist outside production only (ADR-011).
+    # The rest of the API. /docs and /openapi.json exist in development only (ADR-045).
     location ~ ^/(api/|webhooks/|health$|docs|openapi\.json$) {
         limit_req zone=wg_general burst=100 nodelay;
         proxy_pass http://wg_api;
