@@ -45,6 +45,17 @@ class LoginRequest(_EmailRequest):
     _normalize = field_validator("password", mode="before")(_normalize_password)
 
 
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+    _normalize = field_validator("current_password", "new_password", mode="before")(
+        _normalize_password
+    )
+
+
 class SessionOut(BaseModel):
     created_at: datetime
     last_seen_at: datetime  # up to a minute old

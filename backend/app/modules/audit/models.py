@@ -41,6 +41,7 @@ class AuditAction(StrEnum):
     SESSION_REVOKED = (
         "session.revoked"  # logout, replaced by a new login, or ended from another session
     )
+    USER_PASSWORD_CHANGED = "user.password_changed"  # noqa: S105 - action name
 
     @property
     def resource_type(self) -> str:

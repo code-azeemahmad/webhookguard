@@ -48,6 +48,9 @@ REPLAYS = RateLimit("replays", (Window(60, _MINUTE), Window(2_000, _DAY)))
 EVENT_READS = RateLimit("event_reads", (Window(300, _MINUTE),))
 # Endpoints and API keys. Every change leaves an audit record, and deletes are soft.
 CHANGES = RateLimit("changes", (Window(30, _MINUTE), Window(300, _DAY)))
+# Wrong current passwords count too. No limit for the day: whoever stole a session could use it up,
+# and the owner could not change the password until the next one.
+PASSWORD_CHANGES = RateLimit("password_changes", (Window(5, 15 * _MINUTE),))
 
 
 class RateLimiter:

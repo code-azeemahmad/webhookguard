@@ -6,13 +6,21 @@ from typing import Any
 from fastapi import APIRouter, Depends, Response
 
 from app.api.dependencies import AppSettings
-from app.api.principal import CurrentUser, SessionUser, not_authenticated
+from app.api.principal import CurrentUser, SessionUser, not_authenticated, require_session_user
+from app.api.rate_limits import limited
 from app.common.config import Settings
 from app.common.envelope import success
+from app.common.rate_limits import PASSWORD_CHANGES
 from app.modules.auth.csrf import verify_same_origin
 from app.modules.auth.dependencies import AuthServiceDep, SessionToken, no_store
 from app.modules.auth.models import User
-from app.modules.auth.schemas import LoginRequest, RegisterRequest, SessionOut, UserOut
+from app.modules.auth.schemas import (
+    ChangePasswordRequest,
+    LoginRequest,
+    RegisterRequest,
+    SessionOut,
+    UserOut,
+)
 from app.modules.auth.tokens import hash_token
 
 # verify_same_origin runs before the handler and before body *validation*, so a cross-site
@@ -27,9 +35,7 @@ router = APIRouter(
 
 # For signed-in users only: SessionUser makes the same check, but only of requests with a cookie, so
 # that an API key is told what is wrong.
-sessions_router = APIRouter(
-    prefix="/auth/sessions", tags=["auth"], dependencies=[Depends(no_store)]
-)
+signed_in_router = APIRouter(prefix="/auth", tags=["auth"], dependencies=[Depends(no_store)])
 
 
 def _user_body(user: User) -> dict[str, Any]:
@@ -44,6 +50,12 @@ def _cookie_options(settings: Settings) -> dict[str, Any]:
         "httponly": True,
         "samesite": "lax",
     }
+
+
+def _set_cookie(response: Response, settings: Settings, token: str) -> None:
+    response.set_cookie(
+        value=token, max_age=settings.session_absolute_timeout_seconds, **_cookie_options(settings)
+    )
 
 
 @router.post("/register", status_code=HTTPStatus.CREATED)
@@ -62,11 +74,7 @@ async def login(
     issued = await service.login(
         body.email, body.password, presented, end_others=body.end_other_sessions
     )
-    response.set_cookie(
-        value=issued.token,
-        max_age=settings.session_absolute_timeout_seconds,
-        **_cookie_options(settings),
-    )
+    _set_cookie(response, settings, issued.token)
     return _user_body(issued.user)
 
 
@@ -84,7 +92,7 @@ async def me(user: CurrentUser) -> dict[str, Any]:
     return _user_body(user)
 
 
-@sessions_router.get("")
+@signed_in_router.get("/sessions")
 async def sessions(
     user: SessionUser, service: AuthServiceDep, token: SessionToken
 ) -> dict[str, Any]:
@@ -103,7 +111,7 @@ async def sessions(
     )
 
 
-@sessions_router.post("/end-others")
+@signed_in_router.post("/sessions/end-others")
 async def end_other_sessions(
     user: SessionUser, service: AuthServiceDep, token: SessionToken
 ) -> dict[str, Any]:
@@ -112,3 +120,26 @@ async def end_other_sessions(
     if ended is None:
         raise not_authenticated()
     return success({"ended": ended})
+
+
+# The session is checked first: an API key must not use the attempts up.
+@signed_in_router.post(
+    "/password", dependencies=[Depends(require_session_user), Depends(limited(PASSWORD_CHANGES))]
+)
+async def change_password(
+    body: ChangePasswordRequest,
+    response: Response,
+    user: SessionUser,
+    service: AuthServiceDep,
+    settings: AppSettings,
+    token: SessionToken,
+) -> dict[str, Any]:
+    issued = (
+        None
+        if token is None
+        else await service.change_password(user, token, body.current_password, body.new_password)
+    )
+    if issued is None:
+        raise not_authenticated()
+    _set_cookie(response, settings, issued.token)
+    return success(None)

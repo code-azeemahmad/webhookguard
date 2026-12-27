@@ -17,7 +17,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T013 Implement endpoint model, capture token generation/hash lookup. `done` (ADR-018; domain layer only, routes in T014)
 - [x] T014 Implement endpoint CRUD, pause/resume, audit records. `done` (ADR-018, ADR-019)
 - [x] T015 Ended sessions and revoked API keys are deleted (ADR-051); users can see their open sessions and end all others (ADR-054).
-- [ ] T070 Let signed-in users change their password. Whoever knows it can sign in again after "sign out everywhere else". Needs the current password, a limit on attempts, and an end to all other sessions.
+- [x] T070 Signed-in users can change their password, which ends all sessions. `done` (ADR-055)
 
 ## Ingestion and asynchronous processing
 - [x] T020 Implement bounded raw request capture and metadata preservation. `done` (ADR-020; merged with T023, migration `0006`) Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question). Re-read the endpoint `FOR SHARE` (token hash, `deleted_at IS NULL`) inside the ingestion transaction so a rotation or delete that commits first always wins; test the interleaving (ADR-018).

@@ -62,6 +62,11 @@ def invalid_credentials() -> AppError:
     return AppError("INVALID_CREDENTIALS", "Invalid email or password.", HTTPStatus.UNAUTHORIZED)
 
 
+def wrong_password() -> AppError:
+    # Not 401: the session is valid, only the change is refused.
+    return AppError("WRONG_PASSWORD", "The current password is wrong.", HTTPStatus.FORBIDDEN)
+
+
 def _login_failed(reason: str, user_id: uuid.UUID | None = None) -> AppError:
     """Logged, not stored (ADR-040): anyone can cause these, and a database write only for
     accounts that exist would show in the response time. Never log the email: people type
@@ -148,32 +153,42 @@ class AuthService:
             raise _login_failed("wrong_password", user.id)
         if not user.is_active:
             raise _login_failed("inactive", user.id)
-        if passwords.needs_rehash(user.password_hash):
-            # Adds one hash to this (already authenticated) login; accepted timing difference.
-            user.password_hash = await passwords.hash_password(password)
+        # Adds one hash to this (already authenticated) login; accepted timing difference.
+        rehashed = (
+            await passwords.hash_password(password)
+            if passwords.needs_rehash(user.password_hash)
+            else None
+        )
 
-        if end_others:
-            await self._lock_account(user.id)  # before any session, as in end_other_sessions
+        # Before any session is locked, as everywhere.
+        if not await self._lock_with_password(user, password):
+            raise _login_failed("wrong_password", user.id)
+        if rehashed is not None:
+            user.password_hash = rehashed
         now = self._clock()
         if presented_token:
             await self._revoke(presented_token, now)
         if end_others:
             await self._revoke_all(user.id, now)
+        token = self._start_session(user.id, now)
+        await self._session.commit()
+        return IssuedSession(user=user, token=token)
+
+    def _start_session(self, user_id: uuid.UUID, now: datetime) -> str:
         session_id = uuid.uuid4()
         token = tokens.generate_token()
         self._sessions.add(
             UserSession(
                 id=session_id,
-                user_id=user.id,
+                user_id=user_id,
                 token_hash=tokens.hash_token(token),
                 created_at=now,
                 last_seen_at=now,
                 expires_at=now + self._policy.absolute_lifetime,
             )
         )
-        self._audit(user.id, AuditAction.SESSION_CREATED, session_id, now)
-        await self._session.commit()
-        return IssuedSession(user=user, token=token)
+        self._audit(user_id, AuditAction.SESSION_CREATED, session_id, now)
+        return token
 
     async def authenticate(self, token: str) -> User | None:
         found = await self._sessions.get_with_user(tokens.hash_token(token))
@@ -220,9 +235,42 @@ class AuthService:
         await self._session.commit()
         return sum(last_seen_at > seen_after for last_seen_at in last_uses)
 
-    async def _lock_account(self, user_id: uuid.UUID) -> None:
+    async def change_password(
+        self, user: User, token: str, current: str, new: str
+    ) -> IssuedSession | None:
+        """Ends every session, this one too: a thief may have a copy of its cookie. The answer
+        carries a new one. None if this session has been ended in the meantime."""
+        if not await passwords.verify_password(user.password_hash, current):
+            logger.warning("password_change_refused", extra={"user_id": str(user.id)})
+            raise wrong_password()
+        new_hash = await passwords.hash_password(new)
+
+        still_right = await self._lock_with_password(user, current)
+        now = self._clock()
+        seen_after = now - self._policy.idle_timeout
+        if not await self._sessions.is_open(user.id, tokens.hash_token(token), now, seen_after):
+            return None
+        if not still_right:
+            raise wrong_password()
+        user.password_hash = new_hash
+        self._audit(user.id, AuditAction.USER_PASSWORD_CHANGED, user.id, now)
+        await self._revoke_all(user.id, now)
+        issued = IssuedSession(user=user, token=self._start_session(user.id, now))
+        await self._session.commit()
+        return issued
+
+    async def _lock_with_password(self, user: User, password: str) -> bool:
+        """Locks the account. False if the password, checked before, has been changed since:
+        otherwise a login could slip in while the password changes, and outlast it."""
+        stored_hash = await self._lock_account(user.id)
+        # A login at the same moment may have hashed the same password anew.
+        return stored_hash == user.password_hash or await passwords.verify_password(
+            stored_hash, password
+        )
+
+    async def _lock_account(self, user_id: uuid.UUID) -> str:
         try:
-            await self._users.lock(user_id, ACCOUNT_LOCK_TIMEOUT_MS)
+            return await self._users.lock(user_id, ACCOUNT_LOCK_TIMEOUT_MS)
         except DBAPIError as exc:
             if _sqlstate(exc) != LOCK_NOT_AVAILABLE:
                 raise

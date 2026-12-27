@@ -1082,9 +1082,23 @@
 - **No limit on sessions per user.** They end after 30 minutes without use, logins are rate limited, and the list is cut at 100.
 - **Nothing to do on deactivation:** no part of the product deactivates accounts yet, and requests of an inactive account are refused anyway. Whoever builds deactivation should end the sessions too, or a very recent one would work again after a quick reactivation.
 
-**Limit:** whoever knows the password can sign in again. Customers cannot change their password yet (T070).
+**Limits:** whoever knows the password can sign in again, until it is changed (ADR-055). The button on the account page does not end a stolen copy of the current browser's own cookie; signing in with the option, or changing the password, does.
 
 **Reason:** ADR-015, ADR-016, ADR-040.
+
+### ADR-055: Changing the password
+**Decision (2026-12-27; T070, details decided by Claude, to be reviewed):**
+- **The current password is needed.** A stolen session alone must not be enough to take an account over.
+- **All sessions end, also the one that asks.** Its browser gets a new one with the answer. A thief may have copied the cookie of this very browser, which "sign out everywhere else" on the account page (ADR-054) does not end.
+- **API keys keep working,** because programs depend on them. The page says so.
+- **5 attempts in 15 minutes for each account,** right or wrong, so that a stolen session cannot be used to guess the password. No limit for the day, because a thief could use it up to stop the owner. The owner gets rid of the thief by signing in with "sign out everywhere else", and waits 15 minutes at most.
+- **A wrong password is `403 WRONG_PASSWORD`, not `401`:** the session is still valid.
+- **Every login locks the user row for a moment and looks at the password again.** Otherwise a login with the old password that was checked just before the change could start its session just after it.
+- **Recorded in the audit log** as `user.password_changed`. Refused attempts are only logged, like failed logins (ADR-040).
+
+**Limit:** a forgotten password cannot be reset, because the product sends no email (ADR-015).
+
+**Reason:** ADR-015, ADR-033, ADR-054.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

@@ -24,15 +24,18 @@ const signInSchema = z.object({
 const characters = (password: string) => [...password.normalize("NFKC")].length;
 
 // The API has the last word; these save a round trip.
+export const newPassword = z
+  .string()
+  .refine((text) => characters(text) >= MIN_PASSWORD, `Use at least ${MIN_PASSWORD} characters.`)
+  .refine((text) => characters(text) <= MAX_PASSWORD, `Use at most ${MAX_PASSWORD} characters.`);
+export const NEW_PASSWORD_HINT = `At least ${MIN_PASSWORD} characters.`;
+
 const registerSchema = z.object({
   email: z
     .string()
     .trim()
     .regex(/^[^\s@]+@[^\s@]+$/, "Enter an email address, such as ada@example.com."),
-  password: z
-    .string()
-    .refine((text) => characters(text) >= MIN_PASSWORD, `Use at least ${MIN_PASSWORD} characters.`)
-    .refine((text) => characters(text) <= MAX_PASSWORD, `Use at most ${MAX_PASSWORD} characters.`),
+  password: newPassword,
 });
 
 const FIELDS = ["email", "password"] as const;
@@ -88,7 +91,7 @@ export function CredentialsForm<Result extends User | null>({
         label="Password"
         type="password"
         autoComplete={registering ? "new-password" : "current-password"}
-        hint={registering ? `At least ${MIN_PASSWORD} characters.` : undefined}
+        hint={registering ? NEW_PASSWORD_HINT : undefined}
         error={errors.password?.message}
         {...register("password")}
       />
