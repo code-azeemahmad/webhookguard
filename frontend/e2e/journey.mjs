@@ -1,8 +1,10 @@
 // What a customer does in the dashboard, from the account to signing out, in a real browser
 // against the real stack (T066, docs/testing.md). Started by scripts/journey.sh, which passes
-// the address as JOURNEY_URL. The destination is a stand-in that answers every request with 200.
+// the address as JOURNEY_URL, and compares what the destination got with the hash that this
+// writes to the file JOURNEY_SENT. The destination is a stand-in that answers every request with 200.
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 
 import { chromium } from "playwright-core";
 
@@ -17,12 +19,20 @@ const page = await (await browser.newContext()).newPage();
 page.setDefaultTimeout(15_000);
 
 // A browser reports a script or style that the content security policy blocks as an error, too.
-// Refused requests are part of the journey: before signing in, /auth/me answers 401.
 const problems = [];
 page.on("pageerror", (error) => problems.push(error.message));
 page.on("console", (message) => {
   const expected = message.text().startsWith("Failed to load resource");
   if (message.type() === "error" && !expected) problems.push(message.text());
+});
+
+// Only this may fail: it is how the dashboard learns that nobody is signed in.
+const isNobody = (status, path) => status === 401 && path === "/api/v1/auth/me";
+page.on("response", (response) => {
+  const { pathname } = new URL(response.url());
+  if (response.status() >= 400 && !isNobody(response.status(), pathname)) {
+    problems.push(`${response.status()} ${pathname}`);
+  }
 });
 
 const button = (name, within = page) => within.getByRole("button", { name, exact: true });
@@ -51,12 +61,18 @@ async function send(address, body, headers = {}) {
   return { status: answer.status, body: await answer.json() };
 }
 
+const started = new Date().toISOString().slice(0, 10);
 let capture;
 let endpointPage;
 
 async function journey() {
   await step("create an account", async () => {
-    await open("/register");
+    // By way of the sign-in page: that it appears shows that the page's scripts run. A form that
+    // is filled before would lose its values.
+    await open("/endpoints");
+    await page.waitForURL("**/login*");
+    await page.getByRole("link", { name: "Create an account" }).click();
+    await heading("Create an account");
     await field("Email").fill(EMAIL);
     await field("Password").fill(PASSWORD);
     await button("Create account").click();
@@ -77,10 +93,9 @@ async function journey() {
 
   let event;
   await step("see a webhook delivered, without its secrets", async () => {
-    const sent = await send(
-      `${capture}?token=${HIDDEN}`,
-      JSON.stringify({ order: 7, password: HIDDEN, taxId: HIDDEN }),
-    );
+    const original = JSON.stringify({ order: 7, password: HIDDEN, taxId: HIDDEN });
+    writeFileSync(process.env.JOURNEY_SENT, createHash("sha256").update(original).digest("hex"));
+    const sent = await send(`${capture}?token=${HIDDEN}`, original);
     assert.equal(sent.status, 202);
     event = sent.body.data.event_id;
     await open("/events");
@@ -140,7 +155,9 @@ async function journey() {
 
   await step("see what is used today", async () => {
     await open("/overview");
-    await page.getByText("3 of 10,000").waitFor();
+    // Fewer if it has just been midnight UTC.
+    const sameDay = new Date().toISOString().slice(0, 10) === started;
+    await page.getByText(sameDay ? "3 of 10,000" : /^[0-3] of 10,000$/).waitFor();
   });
 
   await step("delete the endpoint", async () => {

@@ -14,7 +14,7 @@ BUILD=(--build)
 OCTET=$(( (RANDOM % 200) + 20 ))
 WORK="$(mktemp -d)"
 [ -d "$WORK" ] || exit 1
-export LOAD_DIR="$WORK"
+export LOAD_DIR="$WORK" RECEIVER_LOG=1
 
 # Every placeholder gets a value of its own; the encryption key has a format.
 while IFS= read -r line; do
@@ -42,7 +42,7 @@ cleanup() {
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
   [ -n "${JOURNEY_IMAGE_TAG:-}" ] \
     || docker image rm "webhookguard-backend:$IMAGE_TAG" "webhookguard-frontend:$IMAGE_TAG" >/dev/null 2>&1 || true
-  rm -f "${WORK:?}/.env" "${WORK:?}/cert.pem" "${WORK:?}/key.pem"
+  rm -f "${WORK:?}/.env" "${WORK:?}/cert.pem" "${WORK:?}/key.pem" "${WORK:?}/sent"
   rmdir "${WORK:?}" || true
   exit "$status"
 }
@@ -52,4 +52,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=journey" -addext "s
   -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>/dev/null
 chmod 644 "$WORK/key.pem"  # throwaway; the receiver runs as another user
 dc up "${BUILD[@]}" --detach --wait --wait-timeout 180 nginx frontend worker dispatcher sweeper receiver >/dev/null
-JOURNEY_URL="http://localhost:$PORT" timeout 240 node "$ROOT/frontend/e2e/journey.mjs"
+JOURNEY_URL="http://localhost:$PORT" JOURNEY_SENT="$WORK/sent" timeout 240 node "$ROOT/frontend/e2e/journey.mjs"
+got="$(dc logs --no-color receiver | grep -c "$(cat "$WORK/sent")" || true)"
+[ "$got" = "2" ] || { echo "FAIL  the destination got the original webhook $got times, not 2" >&2; exit 1; }
+echo "ok  the destination got the original webhook, and its replay"

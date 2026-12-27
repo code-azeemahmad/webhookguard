@@ -1,4 +1,5 @@
-# Added to docker-compose.yml by tests/load/run.sh (T062). Not for any other use: it makes the
+# Added to docker-compose.yml by tests/load/run.sh (T062) and scripts/journey.sh (T066, which CI
+# needs before it publishes). Not for any other use: it makes the
 # worker trust a throwaway certificate.
 services:
   worker:
@@ -13,6 +14,7 @@ services:
     command: ["python", "/receiver.py"]
     environment:
       RECEIVER_DELAY_SECONDS: "0.05"
+      RECEIVER_LOG: ${RECEIVER_LOG:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 443), 2)"]
       interval: 2s
