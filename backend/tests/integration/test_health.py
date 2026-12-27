@@ -1,4 +1,5 @@
 import httpx
+import pytest
 
 from app.common.config import AppEnv, Settings
 from app.main import create_app
@@ -18,16 +19,17 @@ async def test_versioned_api_prefix_is_mounted(client: httpx.AsyncClient) -> Non
     assert response.json()["success"] is False
 
 
-async def test_openapi_docs_available_outside_production(client: httpx.AsyncClient) -> None:
+async def test_openapi_docs_available_in_development(client: httpx.AsyncClient) -> None:
     response = await client.get("/openapi.json")
 
     assert response.status_code == 200
 
 
-async def test_openapi_docs_disabled_in_production() -> None:
+@pytest.mark.parametrize("app_env", [AppEnv.STAGING, AppEnv.PRODUCTION])
+async def test_openapi_docs_disabled_when_deployed(app_env: AppEnv) -> None:
     app = create_app(
         Settings(
-            app_env=AppEnv.PRODUCTION,
+            app_env=app_env,
             database_url="postgresql://u:p@db/wg",
             redis_url="redis://wg_api:pw@redis:6379/0",
             secret_key="x" * 48,

@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Safer settings when deployed (T064, first part)
+### Changed
+- With `APP_ENV` set to `staging` or `production`, migrations need all five `MIGRATION_*_ROLE` settings. ADR-045.
+- `/docs` and `/openapi.json` are off in staging too.
+
 ## 2026-12-27 — Published images (T063)
 ### Added
 - CI scans both images for known vulnerabilities and, on `main`, publishes them to `ghcr.io` with signed attestations. ADR-044, `docs/deployment.md`.

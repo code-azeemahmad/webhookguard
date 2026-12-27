@@ -214,7 +214,7 @@
   - Append-only applies to `audit_logs` itself. The application role can still delete a user, which cascades that user's audit history (a consequence of the cascade decision above), and it can insert records with any timestamp or actor. Protecting history from a compromised application needs an external log sink (T061/T064).
   - `destination_host` is stored, so a secret placed in a hostname label would be kept; the owner chose host-level detail knowingly.
   - An API key revoked while one of its requests is in flight can complete that request; revocation applies to requests that authenticate afterwards.
-  - The restriction is applied only when `MIGRATION_APP_ROLE` is set; failing closed in deployed environments is tracked in T064, and the Compose smoke test asserts the privileges.
+  - The restriction is applied only when `MIGRATION_APP_ROLE` is set, which deployed environments require since ADR-045, and the Compose smoke test asserts the privileges.
 
 **Reason:** FR-23, security.md ("audit endpoint changes, pause/resume, replay, and key revocation"), ADR-017 (tenant ownership), and the rule that secret-bearing data is never logged.
 
@@ -856,7 +856,7 @@
 
 **Rejected:** reading the session in Next.js (a second place that handles credentials, and a new path to the API); a static export (no nonce per request, so a weaker policy); tokens in browser storage (ADR-015).
 
-**Limits:** outside production, `/docs` loads its scripts from a public CDN, on the same origin as the dashboard. Before staging holds real accounts, serve them ourselves or turn the page off (T064).
+**Limits:** outside production, `/docs` loads its scripts from a public CDN, on the same origin as the dashboard. Since ADR-045 the page exists in development only.
 
 **Reason:** FR-01, ADR-013, ADR-015, docs/design.md, docs/security.md.
 
@@ -916,6 +916,14 @@
 - Smoke tests on a staging server wait for the choice of hosting (T064).
 
 **Reason:** ADR-014, `docs/security.md`.
+
+### ADR-045: Deployed environments refuse to start half configured
+**Decision (2026-12-27, first part of T064):**
+- **Migrations need all five database roles** (`MIGRATION_APP_ROLE`, `…_DISPATCHER_ROLE`, `…_WORKER_ROLE`, `…_SWEEPER_ROLE`, `…_MONITOR_ROLE`) if `APP_ENV` is `staging` or `production`. They stop before changing anything. Without them, the application could change its audit log, and nothing would say so.
+- **An unknown `APP_ENV` is refused.** If it is missing, the roles stay optional: the migrations cannot tell a developer's database from a deployed one. `docker-compose.yml` always passes it.
+- **`/docs` and `/openapi.json` exist in development only**, no longer in staging (changes ADR-011). The page loads scripts from a public CDN on the dashboard's origin, where they could act as whoever is signed in.
+
+**Reason:** ADR-019, ADR-041.
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

@@ -47,8 +47,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
 
     # Logging is configured by the process entry point (app/asgi.py), not here, so the
-    # factory has no process-wide side effects. Docs stay available in staging (ADR-011).
-    docs_enabled = not settings.is_production
+    # factory has no process-wide side effects. No docs in staging: the page loads
+    # its scripts from elsewhere, on the origin of the dashboard (ADR-045).
+    docs_enabled = not settings.is_deployed
     app = FastAPI(
         title="WebhookGuard",
         version="0.1.0",

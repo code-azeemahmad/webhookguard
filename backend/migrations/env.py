@@ -13,20 +13,9 @@ from app.common.logging import configure_logging
 from app.db.base import Base
 from app.db.engine import create_migration_engine
 from migrations.locking import acquire_migration_lock
-from migrations.privileges import (
-    grant_dispatcher_role,
-    grant_monitor_role,
-    grant_sweeper_role,
-    grant_worker_role,
-    restrict_app_role,
-)
+from migrations.roles import ROLE_GRANTS, configured_roles
 
 MIGRATION_URL_ENVS = ("MIGRATION_DATABASE_URL", "DATABASE_URL")
-APP_ROLE_ENV = "MIGRATION_APP_ROLE"
-DISPATCHER_ROLE_ENV = "MIGRATION_DISPATCHER_ROLE"
-WORKER_ROLE_ENV = "MIGRATION_WORKER_ROLE"
-SWEEPER_ROLE_ENV = "MIGRATION_SWEEPER_ROLE"
-MONITOR_ROLE_ENV = "MIGRATION_MONITOR_ROLE"
 
 config = context.config
 target_metadata = Base.metadata
@@ -58,6 +47,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    roles = configured_roles(os.environ)  # before anything is changed
     engine = create_migration_engine(_migration_url())
     try:
         with engine.connect() as connection:
@@ -70,21 +60,8 @@ def run_migrations_online() -> None:
             with context.begin_transaction():
                 acquire_migration_lock(connection)
                 context.run_migrations()
-                app_role = os.environ.get(APP_ROLE_ENV, "").strip()
-                if app_role:
-                    restrict_app_role(connection, app_role)
-                dispatcher_role = os.environ.get(DISPATCHER_ROLE_ENV, "").strip()
-                if dispatcher_role:
-                    grant_dispatcher_role(connection, dispatcher_role)
-                worker_role = os.environ.get(WORKER_ROLE_ENV, "").strip()
-                if worker_role:
-                    grant_worker_role(connection, worker_role)
-                sweeper_role = os.environ.get(SWEEPER_ROLE_ENV, "").strip()
-                if sweeper_role:
-                    grant_sweeper_role(connection, sweeper_role)
-                monitor_role = os.environ.get(MONITOR_ROLE_ENV, "").strip()
-                if monitor_role:
-                    grant_monitor_role(connection, monitor_role)
+                for setting, role in roles.items():
+                    ROLE_GRANTS[setting](connection, role)
     finally:
         engine.dispose()
 
