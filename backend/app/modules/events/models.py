@@ -101,7 +101,19 @@ class WebhookEvent(TenantOwned, Base):
             unique=True,
             postgresql_where="dedupe_key IS NOT NULL",
         ),
-        Index("ix_webhook_events_user_id_received_at", "user_id", "received_at"),
+        # Holds all that the figures are counted from, so that the webhooks are not read (ADR-053).
+        Index(
+            "ix_webhook_events_figures",
+            "user_id",
+            "received_at",
+            postgresql_include=[
+                "endpoint_id",
+                "status",
+                "delivered_at",
+                "current_generation",
+                "attempt_count",
+            ],
+        ),
         Index("ix_webhook_events_endpoint_id_received_at", "endpoint_id", "received_at"),
         # The oldest of all tenants, for deleting them (ADR-050).
         Index("ix_webhook_events_received_at", "received_at"),
