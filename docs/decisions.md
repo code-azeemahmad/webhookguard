@@ -965,6 +965,7 @@
 ### ADR-048: Rights of database roles, secrets and API processes on one server
 **Decision (2026-12-27, T064):**
 - **A lost right fails CI.** Each migration run takes a role's rights away and grants the current list, while the previous version may still need an old one. `scripts/check-role-rights.py` migrates a scratch database with the previous version, then with the new one, and compares. A right goes away in two releases, like a column: first stop using it, then list it in `GIVEN_UP` and remove it.
+- **Pull requests are compared with `main`.** Until now, a second push to a pull request was compared with the first, so a failed check could turn green.
 - **Before deploying several changes at once,** run `scripts/check-old-app.sh <deployed commit>`: CI compares with the commit before only.
 - **Secrets stay in `.env` and in the containers' environment,** not in separate files. On one server, whoever controls Docker reads both. Compose also refuses to put secrets from `.env` into containers with a read-only filesystem, which ours have. Look at this again with a secrets manager or a second server.
 - **One API process.** It stores 130 to 200 webhooks a second (`docs/load-baseline.md`), far more than the first customers send. More of them need the multiprocess mode of `prometheus-client` (ADR-042) or several containers.

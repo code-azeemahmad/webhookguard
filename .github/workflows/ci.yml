@@ -147,8 +147,9 @@ jobs:
       - name: Run its tests, if the migrations have changed
         working-directory: .
         env:
-          # A push may bring several commits. Empty for a pull request, which is a merge commit.
-          PREVIOUS: ${{ github.event.before }}
+          # A push may bring several commits. A pull request is a merge commit, compared with main;
+          # its own "before" is only its previous state, which may be the one that failed.
+          PREVIOUS: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: scripts/check-old-app.sh "${PREVIOUS:-HEAD^1}"
 
   security:
