@@ -1,0 +1,6 @@
+# Vulnerability scan of our images (scripts/scan-images.sh, ADR-044).
+fail-on-severity: high
+# Without a fix there is nothing to update to. Such findings would only stop the work.
+only-fixed: true
+# Every exception needs a reason, and a date on which to look at it again.
+ignore: []

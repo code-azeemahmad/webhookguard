@@ -897,6 +897,26 @@
 
 **Reason:** NFR-06, `docs/testing.md`.
 
+### ADR-044: Publishing images
+**Decision (2026-12-27, T063):**
+- **Build once.** CI builds both images, scans them and runs the smoke test on them. On `main`, the `publish` job pushes those same files to `ghcr.io`. Their checksums travel apart from the files, as an output of the job that scanned them.
+- **Only `publish` can write** (packages, attestations). It runs on pushes to `main` only and executes nothing from the repository. Pull requests never get such a token.
+- **Attestations** signed by GitHub state which workflow and commit an image comes from, and what it contains (SBOM, SPDX). They are public, as the repository is.
+- **Grype and Syft** run as containers pinned by digest, on a file, without access to Docker. The scan fails on high and critical vulnerabilities that have a fix; one without a fix leaves nothing to do but wait.
+- **Both images install the distribution's security updates** while they are built, and contain no package managers of Node or Python. The first scan found OpenSSL, the C library, BusyBox and npm's `tar`, partly without a fixed base image. Two builds of one commit can therefore differ, which is one more reason to build once and deploy by digest.
+- **The previous version's tests run on the new schema** when the migrations change, and a test upgrades a database that has a row in every table.
+
+**Rejected:** building again in `publish` (it would publish something nobody tested); a tag such as `latest` (a deployment would not know what it gets); scanner actions (more third-party code with access to the runner).
+
+**Limits:**
+- The tag of a commit moves if its CI run is repeated. Deploy by digest.
+- Lost rights of database roles are not noticed (`docs/deployment.md`).
+- Published images are not scanned again later (T064).
+- Dependabot does not see the versions in `scripts/scan-images.sh`.
+- Smoke tests on a staging server wait for the choice of hosting (T064).
+
+**Reason:** ADR-014, `docs/security.md`.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption and retention defaults.

@@ -3,6 +3,7 @@
 # Starts an isolated project (own image tag, subnet, port, random secrets), verifies
 # security properties, and always tears everything down.
 # Usage: scripts/compose-smoke.sh   (requires Docker with Compose v2)
+# With SMOKE_IMAGE_TAG it tests the existing images with that tag, and keeps them (T063).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,7 +13,9 @@ GRAFANA_PORT="${SMOKE_GRAFANA_PORT:-13001}"
 OCTET=$(( (RANDOM % 200) + 20 ))
 SUBNET="10.243.${OCTET}.0/24"
 NGINX_IP="10.243.${OCTET}.10"
-IMAGE_TAG="smoke-$$"
+IMAGE_TAG="${SMOKE_IMAGE_TAG:-smoke-$$}"
+BUILD=(--build)
+[ -z "${SMOKE_IMAGE_TAG:-}" ] || BUILD=(--no-build)
 WORK="$(mktemp -d)"
 ENV_FILE="$WORK/.env"
 BASE="http://127.0.0.1:${PORT}"
@@ -57,7 +60,8 @@ cleanup() {
     dc logs --no-color --tail 40 >&2 || true
   fi
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
-  docker image rm "webhookguard-backend:${IMAGE_TAG}" "webhookguard-frontend:${IMAGE_TAG}" >/dev/null 2>&1 || true
+  [ -n "${SMOKE_IMAGE_TAG:-}" ] \
+    || docker image rm "webhookguard-backend:${IMAGE_TAG}" "webhookguard-frontend:${IMAGE_TAG}" >/dev/null 2>&1 || true
   rm -rf "$WORK"
   exit "$status"
 }
@@ -70,7 +74,7 @@ http_status() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
 contains() { grep -qF -- "$2" <<<"$1"; }
 
 echo "Starting stack (project $PROJECT, port $PORT, subnet $SUBNET)..."
-dc up --build --detach --wait --wait-timeout 180 >/dev/null
+dc up "${BUILD[@]}" --detach --wait --wait-timeout 180 >/dev/null
 
 # --- HTTP edge -------------------------------------------------------------------------
 body="$(curl -sf "$BASE/health")" || fail "GET /health via nginx"
