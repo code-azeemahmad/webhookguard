@@ -4,7 +4,14 @@ import unicodedata
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    ValidationInfo,
+    field_validator,
+)
 
 from app.modules.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 
@@ -43,6 +50,25 @@ class LoginRequest(_EmailRequest):
     end_other_sessions: bool = False
 
     _normalize = field_validator("password", mode="before")(_normalize_password)
+
+
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+    _normalize = field_validator("current_password", "new_password", mode="before")(
+        _normalize_password
+    )
+
+    @field_validator("new_password", mode="after")
+    @classmethod
+    def _differs(cls, value: str, info: ValidationInfo) -> str:
+        # Otherwise somebody whose password has leaked could be told that it was changed.
+        if value == info.data.get("current_password"):
+            raise ValueError("use a password that differs from the current one.")
+        return value
 
 
 class SessionOut(BaseModel):

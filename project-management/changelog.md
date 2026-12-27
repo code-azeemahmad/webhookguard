@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Changing the password (T070)
+### Added
+- The account page can change the password. This signs out all other browsers. `POST /auth/password`, 5 attempts in 15 minutes. ADR-055.
+
 ## 2026-12-27 — Signing out other sessions (T015)
 ### Added
 - An account page, behind the email address at the top of the dashboard: it lists the open sessions and can sign out all others. `GET /auth/sessions`, `POST /auth/sessions/end-others`. ADR-054.

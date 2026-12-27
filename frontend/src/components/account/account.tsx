@@ -12,6 +12,8 @@ import { Time } from "@/components/ui/time";
 import { useSession } from "@/lib/session";
 import { MAX_LISTED, type OpenSession, useEndOtherSessions, useSessions } from "@/lib/sessions";
 
+import { ChangePassword } from "./change-password";
+
 export function Account() {
   const user = useSession().data;
   return (
@@ -19,6 +21,7 @@ export function Account() {
       <h1 className="text-2xl font-semibold">Account</h1>
       <p className="mt-2 mb-6">Signed in as {user?.email}</p>
       <Sessions />
+      {user && <ChangePassword email={user.email} />}
     </>
   );
 }

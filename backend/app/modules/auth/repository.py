@@ -28,13 +28,15 @@ class UserRepository:
         result = await self._session.execute(select(User).where(User.email == email))
         return result.scalar_one_or_none()
 
-    async def lock(self, user_id: uuid.UUID, timeout_ms: int) -> None:
-        """Until the end of the transaction. Captures and ordinary logins do not wait for it."""
+    async def lock(self, user_id: uuid.UUID, timeout_ms: int) -> str:
+        """Until the end of the transaction; captures do not wait for it. Returns the password hash,
+        which cannot change from now on."""
         # An int from a constant, so not a bind parameter (SET does not accept them).
         await self._session.execute(text(f"SET LOCAL lock_timeout = {timeout_ms:d}"))
-        await self._session.execute(
-            select(User.id).where(User.id == user_id).with_for_update(key_share=True)
+        result = await self._session.execute(
+            select(User.password_hash).where(User.id == user_id).with_for_update(key_share=True)
         )
+        return result.scalar_one()
 
     def add(self, user: User) -> None:
         self._session.add(user)

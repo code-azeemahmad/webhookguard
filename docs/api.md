@@ -11,6 +11,7 @@ Every answer from the API has an `X-Request-ID` header. Quote it when you ask fo
 | POST | `/auth/login` | Authenticate |
 | POST | `/auth/logout` | Revoke session |
 | GET | `/auth/me` | Current user |
+| POST | `/auth/password` | Change the password |
 | GET | `/auth/sessions` | Open sessions of the account |
 | POST | `/auth/sessions/end-others` | End all sessions but this one |
 | POST | `/api-keys` | Generate key (show plaintext once) |
@@ -56,6 +57,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 - `GET /auth/me` → `200` user object, or `401 NOT_AUTHENTICATED`.
 - `GET /auth/sessions` → `200` list, the most recently used first, at most 100: `{"created_at","last_seen_at","current"}` (ADR-054). `last_seen_at` can be a minute old. Session only (`403 SESSION_REQUIRED` for an API key). No limit per account.
 - `POST /auth/sessions/end-others` → `200` `{"ended": 2}`. Ends every open session of the account but the one that asks; API keys keep working. No limit per account. Session only. `401` if this session was ended in the meantime; `503 SERVICE_BUSY` after waiting 2 s for other such requests of the account.
+- `POST /auth/password` `{"current_password","new_password"}` → `200` `data: null` and a new `Set-Cookie`. Ends all sessions of the account, also the one that asks, which the new cookie replaces; API keys keep working. The new password must differ from the current one (`422`). `403 WRONG_PASSWORD`; `401` if this session was ended in the meantime; `429 RATE_LIMITED` after 5 attempts in 15 minutes, right or wrong; `503 SERVICE_BUSY`. Session only. ADR-055.
 - All `/auth/*` responses send `Cache-Control: no-store`.
 - Every state-changing `/api/v1` operation authenticated by cookie (or not authenticated) requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations. Requests with an `Authorization` header are exempt (see API keys).
 
@@ -65,7 +67,8 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
 | `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
-| `SESSION_REQUIRED` | 403 | API key used for key management, to change an endpoint's destination, to issue a new capture token, to create, replace or remove a signing secret, to change the checking of signatures, or to list or end sessions |
+| `WRONG_PASSWORD` | 403 | The current password given to change it is wrong |
+| `SESSION_REQUIRED` | 403 | API key used for key management, to change an endpoint's destination, to issue a new capture token, to create, replace or remove a signing secret, to change the checking of signatures, to list or end sessions, or to change the password |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
 | `INVALID_CURSOR` | 422 | The `cursor` is not one this list returned |
 | `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |
@@ -84,7 +87,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
 | `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
 | `RATE_LIMITED` | 429 | Too many requests; wait for `Retry-After` seconds (see Rate limits) |
-| `SERVICE_BUSY` | 503 | Too many requests at once: no database connection became free in time (`Retry-After: 5`), password-hashing capacity is exhausted, or too many requests to end the sessions of one account (`Retry-After: 1`) |
+| `SERVICE_BUSY` | 503 | Too many requests at once: no database connection became free in time (`Retry-After: 5`), password-hashing capacity is exhausted, or too many logins, password changes or requests to end sessions for one account (`Retry-After: 1`) |
 
 ## Rate limits
 Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` with `Retry-After` in seconds, and nothing is changed.
@@ -94,7 +97,8 @@ Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` wit
 | Replays | 60 a minute and 2,000 a day per account |
 | `GET /events`, `/events/{id}`, `/events/{id}/attempts` | 300 a minute per account |
 | Creating, changing, pausing, resuming, rotating and deleting endpoints and their secrets; creating API keys (revoking them is not limited) | 30 a minute and 300 a day per account |
-| Login | 10 a minute per client address, with short bursts of 10 |
+| Changing the password | 5 in 15 minutes per account, right or wrong |
+| Login and changing the password, together | 10 a minute per client address, with short bursts of 10 |
 | Registration | 1 a minute per client address, with short bursts of 5 |
 | Captures | 20 a second per URL, bursts of 200; 100 a second per client address, bursts of 500 |
 | Everything else | 50 a second per client address, bursts of 100 |

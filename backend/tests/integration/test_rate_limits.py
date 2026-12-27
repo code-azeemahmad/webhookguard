@@ -134,6 +134,7 @@ async def _owner(app: FastAPI, email: str) -> AsyncIterator[httpx.AsyncClient]:
 E = f"/api/v1/endpoints/{UNKNOWN}"
 V = f"/api/v1/events/{UNKNOWN}"
 LIMITED = [
+    ("password_changes", "POST", "/api/v1/auth/password"),
     ("replays", "POST", f"{V}/replay"),
     ("event_reads", "GET", "/api/v1/events"),
     ("event_reads", "GET", V),
