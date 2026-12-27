@@ -9,7 +9,7 @@ All notable project changes should be recorded here. Use date and concise Added/
 ### Changed
 - Figures are counted many times faster: with a million webhooks, the overview takes under a second instead of failing after five.
 ### Operations
-- Migration `0020` replaces an index of `webhook_events`. Captures wait while it is built: 11 seconds for a million webhooks on a development machine.
+- Migration `0020` replaces an index of `webhook_events`. Captures, deliveries and event pages wait while it is built: 11 seconds for a million webhooks on a development machine.
 
 ## 2026-12-27 — Overview page (T051)
 ### Added

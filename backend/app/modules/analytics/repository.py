@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, Integer, Subquery, and_, case, func, or_, select
+from sqlalchemy import ColumnElement, Integer, Select, Subquery, and_, case, func, or_, select
 from sqlalchemy.dialects.postgresql import array
 
 from app.db.tenancy import TenantScopedRepository
@@ -43,8 +43,8 @@ class DeliveryFiguresRepository(TenantScopedRepository[WebhookEvent]):
 
     async def since(self, received_from: datetime) -> DeliveryFigures:
         """Counts by current state, and the time from receipt to delivery."""
-        events = self.events_since(received_from)
-        return _figures((await self._session.execute(select(*_columns(events)))).one())
+        statement = select(*_columns(self._events_since(received_from)))
+        return _figures((await self._session.execute(statement)).one())
 
     async def report(
         self,
@@ -53,15 +53,9 @@ class DeliveryFiguresRepository(TenantScopedRepository[WebhookEvent]):
         bucket_count: int,
         endpoint_id: uuid.UUID | None,
     ) -> Report:
-        """The same figures for each part of the period and for each endpoint, read only once."""
-        events = self.events_since(received_from, endpoint_id)
-        position = func.floor(events.c.age / bucket.total_seconds()).cast(Integer)
-        # A webhook that arrived after the period was calculated belongs to the last part.
-        split = select(events, func.least(position, bucket_count - 1).label("position")).subquery()
+        """The same figures for each part of the period and for each endpoint."""
         rows = await self._session.execute(
-            select(split.c.position, split.c.endpoint_id, *_columns(split)).group_by(
-                func.grouping_sets(split.c.position, split.c.endpoint_id)
-            )
+            self.report_statement(received_from, bucket, bucket_count, endpoint_id)
         )
         buckets, endpoints = {}, {}
         for in_position, of_endpoint, *values in rows:
@@ -71,7 +65,23 @@ class DeliveryFiguresRepository(TenantScopedRepository[WebhookEvent]):
                 endpoints[of_endpoint] = _figures(values)
         return Report(buckets, endpoints)
 
-    def events_since(
+    def report_statement(
+        self,
+        received_from: datetime,
+        bucket: timedelta,
+        bucket_count: int,
+        endpoint_id: uuid.UUID | None,
+    ) -> Select[Any]:
+        """Reads the events once for both groupings."""
+        events = self._events_since(received_from, endpoint_id)
+        position = func.floor(events.c.age / bucket.total_seconds()).cast(Integer)
+        # A webhook that arrived after the period was calculated belongs to the last part.
+        split = select(events, func.least(position, bucket_count - 1).label("position")).subquery()
+        return select(split.c.position, split.c.endpoint_id, *_columns(split)).group_by(
+            func.grouping_sets(split.c.position, split.c.endpoint_id)
+        )
+
+    def _events_since(
         self, received_from: datetime, endpoint_id: uuid.UUID | None = None
     ) -> Subquery:
         """Reads only columns of the index ix_webhook_events_figures, so not the webhooks."""
@@ -80,12 +90,14 @@ class DeliveryFiguresRepository(TenantScopedRepository[WebhookEvent]):
         timed = and_(event.status == EventStatus.DELIVERED, event.current_generation == 1)
         # Never negative, although two clocks are involved: the API's and the database's.
         took = func.greatest(_seconds(event.delivered_at, event.received_at), 0.0)
+        # Without an attempt it was only held back by us, for example for a busy host (ADR-033).
+        waits_for_second = and_(
+            event.status == EventStatus.RETRY_SCHEDULED, event.attempt_count == 1
+        )
         statement = select(
             event.endpoint_id,
             event.status,
-            or_(event.attempt_count > 1, event.status == EventStatus.RETRY_SCHEDULED).label(
-                "retried"
-            ),
+            or_(event.attempt_count > 1, waits_for_second).label("retried"),
             _seconds(event.received_at, received_from).label("age"),
             case((timed, took)).label("took"),
         ).where(self._owned(), event.received_at >= received_from)

@@ -18,13 +18,16 @@ import { BucketTable, EndpointTable } from "./tables";
 
 const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
 const COMPACT_FROM = 10_000;
-const MOMENT = new Intl.DateTimeFormat("en", {
+const MOMENT_PARTS = {
   month: "short",
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
   hourCycle: "h23",
-});
+} as const;
+const MOMENT = new Intl.DateTimeFormat("en", MOMENT_PARTS);
+// For periods in which the clocks change: an hour may come twice.
+const ZONED = new Intl.DateTimeFormat("en", { ...MOMENT_PARTS, timeZoneName: "short" });
 const CLOCK = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const DATE = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
 /** How the time axis is labelled: every how many parts, and how. */
@@ -69,6 +72,7 @@ export function Analytics() {
       </div>
       <div className="mt-6 space-y-4">
         <ErrorAlert error={report.error} onRetry={() => void report.refetch()} />
+        <ErrorAlert error={endpoints.error} onRetry={() => void endpoints.refetch()} />
         {report.isPending && <p role="status">Loading figures…</p>}
         {report.data && (
           <>
@@ -102,13 +106,17 @@ function Results({ report, nameOf }: { report: Report; nameOf: (id: string) => s
   const { buckets, endpoints } = report;
   if (!endpoints.length) return <p>No webhooks were received in this period.</p>;
 
-  const parts = buckets.map(({ starts_at }) => {
-    const start = new Date(starts_at);
-    return MOMENT.formatRange(start, new Date(start.getTime() + report.bucket_seconds * 1000));
+  const starts = buckets.map(({ starts_at }) => new Date(starts_at));
+  const clocksChange = new Set(starts.map((start) => start.getTimezoneOffset())).size > 1;
+  const parts = starts.map((start) => {
+    return (clocksChange ? ZONED : MOMENT).formatRange(start, new Date(start.getTime() + report.bucket_seconds * 1000));
   });
   return (
     <>
       <Charts report={report} parts={parts} />
+      <p className="text-sm text-muted">
+        Times are in your time zone, {Intl.DateTimeFormat().resolvedOptions().timeZone}.
+      </p>
       <details>
         <summary className="w-fit cursor-pointer py-2 text-sm text-action underline">
           Values of the charts as a table

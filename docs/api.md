@@ -161,7 +161,7 @@ With an API key, `request` and `response` are always `null`: only a dashboard se
 - `success_rate` is `delivered / (delivered + dead)`, from 0 to 1, or `null` if there are none.
 - `delivery_time_ms` is the time from receipt to successful delivery, retries included, or `null`. Replayed webhooks are left out.
 - `waiting` is `pending`, `processing` and `retry_scheduled` together.
-- `retried` counts those that needed more than one attempt, or wait for the second one. They are in the other counts too.
+- `retried` counts those that needed more than one attempt since their last replay, or wait for the second one. They are in the other counts too.
 - Errors: `503 OVERVIEW_BUSY` with `Retry-After` while your figures, or those of several other customers, are being counted; `422 PERIOD_TOO_LARGE` if counting takes over 5 seconds.
 
 **`GET /analytics/report`** (implemented, ADR-053) returns the same figures for each part of the period and for each endpoint. It takes `period` as above and, optionally, `endpoint_id`, which applies to everything in the answer:

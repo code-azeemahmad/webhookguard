@@ -1049,7 +1049,7 @@
 - **No figures counted in advance.** Webhooks change after they arrive (retries, replays, deletion), so stored sums would have to be corrected each time, and could be wrong without anyone noticing.
 - **One request for the whole page,** `GET /analytics/report`, instead of the three routes once planned: all charts and the comparison of endpoints come from a single read and always agree. It shares ADR-052's formulas, places and 5-second limit with the overview.
 - **Parts of equal length, counted back from now:** 24 of an hour, 28 of six hours, or 30 of a day. So the last part is complete, the sums equal the overview's, and no time zone has to be chosen.
-- **"Needed a retry":** more than one attempt since the last replay, or waiting for the second one.
+- **"Needed a retry":** more than one attempt since the last replay, or waiting for the second one. Webhooks that WebhookGuard itself held back before any attempt (ADR-033) do not count.
 - **Charts are our own small SVG components,** not Recharts as planned: two simple forms need no further dependency, and they work with the strict Content Security Policy. Each can be read with the keyboard and a screen reader, and all values are in a table too.
 - **Charts have their own colours.** The colours of status texts are too alike for people with colour blindness when used as areas; the new ones were checked for every pair.
 

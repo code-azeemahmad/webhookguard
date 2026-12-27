@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.config import AppEnv, Settings
@@ -242,7 +242,8 @@ async def test_report_splits_the_period_into_equal_parts_up_to_now(
     app: FastAPI, engine: Engine, period: str, count: int, hours: int
 ) -> None:
     async with _signed_in(app, "a@example.com") as (client, endpoint):
-        _event(engine, endpoint, "delivered", hours_ago=0)  # as new as can be
+        # Arrives while the request is being answered.
+        _event(engine, endpoint, "delivered", hours_ago=-0.01)
         _event(engine, endpoint, "dead", hours_ago=hours * 1.5)
         _event(engine, endpoint, "delivered", hours_ago=hours * (count - 0.5))
         _event(engine, endpoint, "delivered", hours_ago=hours * (count + 0.5))  # too old
@@ -309,6 +310,8 @@ async def test_counts_webhooks_that_needed_a_retry(app: FastAPI, engine: Engine)
         _event(engine, endpoint, "dead", attempts=1)  # given up at once
         _event(engine, endpoint, "retry_scheduled", attempts=1)  # its first one failed
         _event(engine, endpoint, "processing", attempts=1)
+        # Held back by us before any attempt (ADR-033): the destination did nothing wrong.
+        _event(engine, endpoint, "retry_scheduled", attempts=0)
 
         data = await _report(client)
 
@@ -352,11 +355,12 @@ async def test_report_and_overview_share_the_one_count_per_customer(
 def test_counting_reads_the_index_only(engine: Engine) -> None:
     """Webhooks are large; reading them all to count them took five times as long (ADR-053)."""
     repository = DeliveryFiguresRepository(AsyncSession(), TenantContext(uuid.uuid4()))
-    events = select(repository.events_since(datetime.now(UTC)))
+    report = repository.report_statement(datetime.now(UTC), timedelta(days=1), 30, None)
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         conn.execute(text("VACUUM webhook_events"))
         for other in ("seqscan", "bitmapscan"):  # the table is empty
             conn.execute(text(f"SET enable_{other} = off"))
-        sql = events.compile(conn, compile_kwargs={"literal_binds": True})
+        sql = report.compile(conn, compile_kwargs={"literal_binds": True})
         plan = "\n".join(conn.exec_driver_sql(f"EXPLAIN {sql}".replace("%", "%%")).scalars())
     assert "Index Only Scan using ix_webhook_events_figures" in plan, plan
+    assert plan.count("Scan") == 1, plan

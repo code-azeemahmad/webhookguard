@@ -108,7 +108,10 @@ test("compares endpoints, leads to their events, and has all values in a table",
 
   await userEvent.click(screen.getByText("Values of the charts as a table"));
   const values = screen.getByRole("columnheader", { name: "Received between" }).closest("table")!;
-  expect(within(values).getAllByRole("rowheader")).toHaveLength(24);
+  const rows = within(values).getAllByRole("rowheader");
+  expect(rows).toHaveLength(24);
+  // Also what waits or was cancelled: received, delivered, failed, waiting, cancelled, …
+  expect(rows[23]!.closest("tr")).toHaveTextContent(/2,0001,99712099\.9%30 \(1\.5%\)840 ms3 min 5 s$/);
 });
 
 test("says so where there is nothing to draw", async () => {
@@ -171,4 +174,62 @@ test("too many webhooks: says what to do", async () => {
   });
   render(<Analytics />, { wrapper: Providers });
   expect(await screen.findByText("Choose a shorter one.")).toBeVisible();
+});
+
+test("a tap shows the tapped part, also after the finger has left", async () => {
+  fakeApi({ ...ENDPOINTS, [DAY]: report() });
+  render(<Analytics />, { wrapper: Providers });
+  const received = await chart("Received, by state now");
+
+  // What a browser sends for a tap, in this order.
+  fireEvent.pointerDown(received, { pointerType: "touch", clientX: 100 });
+  fireEvent.pointerLeave(received, { pointerType: "touch" });
+  fireEvent.focus(received);
+  expect(received).toHaveAttribute("aria-valuenow", "2");
+  fireEvent.blur(received);
+  expect(within(received).queryByText("Delivered")).not.toBeInTheDocument();
+});
+
+test("leaves the browser's shortcuts alone", async () => {
+  fakeApi({ ...ENDPOINTS, [DAY]: report() });
+  render(<Analytics />, { wrapper: Providers });
+  const received = await chart("Received, by state now");
+  expect(fireEvent.keyDown(received, { key: "ArrowLeft", altKey: true })).toBe(true);
+  expect(fireEvent.keyDown(received, { key: "ArrowLeft" })).toBe(false);
+});
+
+test("one waiting and one failed webhook among thousands do not cover each other", async () => {
+  fakeApi({ ...ENDPOINTS, [DAY]: report() });
+  render(<Analytics />, { wrapper: Providers });
+  const received = await chart("Received, by state now");
+  // Each path starts at its bottom, goes up v + the rounding, and has a gap to the next.
+  const segments = [...received.querySelectorAll("path")].map((path) => {
+    const [, bottom, up, round] = /^M\S+ (\S+)v(\S+)q0 (\S+)/.exec(path.getAttribute("d")!)!.map(Number);
+    return { bottom: bottom!, top: bottom! + up! + round! };
+  });
+  expect(segments).toHaveLength(3);
+  for (const [index, { bottom, top }] of segments.entries()) {
+    expect(bottom - top).toBeGreaterThanOrEqual(2);
+    if (index) expect(segments[index - 1]!.top - bottom).toBeCloseTo(2);
+  }
+});
+
+test("says so when the names of the endpoints cannot be loaded", async () => {
+  fakeApi({ "GET /endpoints": refused(403, "NO", "No names today."), [DAY]: report() });
+  render(<Analytics />, { wrapper: Providers });
+  expect(await screen.findByText("No names today.")).toBeVisible();
+});
+
+test("a failed new period does not show the old figures", async () => {
+  fakeApi({
+    ...ENDPOINTS,
+    [DAY]: report(),
+    "GET /analytics/report?period=30d": refused(422, "PERIOD_TOO_LARGE", "Choose a shorter one."),
+  });
+  const { rerender } = render(<Analytics />, { wrapper: Providers });
+  await chart("Failed");
+  address = "period=30d";
+  rerender(<Analytics />);
+  expect(await screen.findByText("Choose a shorter one.")).toBeVisible();
+  expect(screen.queryByRole("slider")).not.toBeInTheDocument();
 });

@@ -78,8 +78,9 @@ export function Chart(props: Props) {
 function Plot(props: Props & { labelledBy: string }) {
   const { kind, series, scale, parts, labels, format, formatTick = format, labelledBy } = props;
   const [frame, width] = useWidth();
-  const [active, setActive] = useState<number | null>(null);
+  const [chosen, setActive] = useState<number | null>(null);
   const last = parts.length - 1;
+  const active = chosen === null ? null : Math.min(chosen, last); // a shorter period may follow
   const band = Math.max(1, width - EDGE.left - EDGE.right) / parts.length;
   const middleOf = (index: number) => EDGE.left + (index + 0.5) * band;
   const heightOf = (value: number) => scale.at(value) * PLOT_HEIGHT;
@@ -94,7 +95,13 @@ function Plot(props: Props & { labelledBy: string }) {
     const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
     setActive(Math.min(last, Math.max(0, Math.floor((x - EDGE.left) / band))));
   };
+  const leave = (event: PointerEvent<HTMLDivElement>) => {
+    // A finger leaves after every tap. What has the focus keeps its values until it loses it.
+    const focused = document.activeElement === event.currentTarget;
+    if (event.pointerType !== "touch" && !focused) setActive(null);
+  };
   const move = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return; // the browser's own shortcuts
     const at = active ?? last;
     const target = {
       ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: last,
@@ -120,8 +127,8 @@ function Plot(props: Props & { labelledBy: string }) {
       onBlur={() => setActive(null)}
       onPointerDown={follow}
       onPointerMove={follow}
-      onPointerLeave={() => setActive(null)}
-      className="relative mt-3"
+      onPointerLeave={leave}
+      className="relative mt-3 touch-pan-y"
     >
       <svg aria-hidden width={width} height={HEIGHT} className="block max-w-full text-xs">
         {active !== null && kind === "columns" && (
@@ -236,10 +243,13 @@ type Segment = { colour: string; height: number };
 function Column({ middle, width, segments }: { middle: number; width: number; segments: Segment[] }) {
   const shown = segments.filter(({ height }) => height > 0);
   const left = middle - width / 2;
-  return shown.map(({ colour, height }, index) => {
-    const below = shown.slice(0, index).reduce((sum, segment) => sum + segment.height, 0);
-    const bottom = BASE - below - (index ? GAP : 0);
-    const tall = Math.max(LEAST_HEIGHT, height - (index ? GAP : 0)); // one webhook stays visible
+  // One webhook stays visible, so a segment can be drawn taller than it is: the next starts there.
+  const drawn = shown.map(({ height }, index) =>
+    Math.max(LEAST_HEIGHT, height - (index ? GAP : 0)),
+  );
+  return shown.map(({ colour }, index) => {
+    const tall = drawn[index]!;
+    const bottom = BASE - drawn.slice(0, index).reduce((sum, below) => sum + below + GAP, 0);
     const round = index === shown.length - 1 ? Math.min(ROUNDING, tall, width / 2) : 0;
     return (
       <path

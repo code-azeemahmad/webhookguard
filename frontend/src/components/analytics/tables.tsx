@@ -3,16 +3,19 @@ import type { ReactNode } from "react";
 
 import { addressOf } from "@/components/events/filters";
 import { duration } from "@/components/events/wording";
-import { COUNT, percent, successRate } from "@/components/overview/numbers";
+import { COUNT, share, successRate } from "@/components/overview/numbers";
 import type { Bucket, EndpointFigures } from "@/lib/analytics";
 import type { Figures } from "@/lib/overview";
 
 const CELL = "px-3 py-2.5";
 const NUMBER = `${CELL} text-right tabular-nums whitespace-nowrap`;
 const LINK = "underline decoration-line underline-offset-4 hover:decoration-ink";
-const COLUMNS = ["Received", "Delivered", "Failed", "Success rate", "Needed a retry", "Median time", "95% within"];
+const COUNTS = ["Received", "Delivered", "Failed"];
+const OUTCOME = ["Success rate", "Needed a retry", "Median time", "95% within"];
 
-function Table({ first, children }: { first: string; children: ReactNode }) {
+type TableProps = { first: string; counts: string[]; children: ReactNode };
+
+function Table({ first, counts, children }: TableProps) {
   return (
     <div className="overflow-x-auto rounded border border-line bg-paper">
       <table className="w-full text-left text-sm">
@@ -21,7 +24,7 @@ function Table({ first, children }: { first: string; children: ReactNode }) {
             <th scope="col" className={`${CELL} font-medium`}>
               {first}
             </th>
-            {COLUMNS.map((name) => (
+            {[...counts, ...OUTCOME].map((name) => (
               <th key={name} scope="col" className={`${NUMBER} font-medium`}>
                 {name}
               </th>
@@ -41,7 +44,7 @@ function Outcome({ figures }: { figures: Figures }) {
       <td className={NUMBER}>{successRate(figures)}</td>
       <td className={NUMBER}>
         {COUNT.format(retried)}
-        {retried > 0 && <span className="text-muted"> ({percent(retried, received)})</span>}
+        {retried > 0 && <span className="text-muted"> ({share(retried, received)})</span>}
       </td>
       <td className={NUMBER}>{time ? duration(time.median) : "–"}</td>
       <td className={NUMBER}>{time ? duration(time.p95) : "–"}</td>
@@ -57,7 +60,7 @@ type EndpointTableProps = {
 
 export function EndpointTable({ rows, since, nameOf }: EndpointTableProps) {
   return (
-    <Table first="Endpoint">
+    <Table first="Endpoint" counts={COUNTS}>
       {rows.map((row) => {
         const events = { received_from: since, endpoint_id: row.endpoint_id };
         return (
@@ -87,7 +90,7 @@ export function EndpointTable({ rows, since, nameOf }: EndpointTableProps) {
 /** The values of the charts. */
 export function BucketTable({ rows, parts }: { rows: Bucket[]; parts: string[] }) {
   return (
-    <Table first="Received between">
+    <Table first="Received between" counts={[...COUNTS, "Waiting", "Cancelled"]}>
       {rows.map((row, index) => (
         <tr key={row.starts_at}>
           <th scope="row" className={`${CELL} font-normal whitespace-nowrap tabular-nums`}>
@@ -96,6 +99,8 @@ export function BucketTable({ rows, parts }: { rows: Bucket[]; parts: string[] }
           <td className={NUMBER}>{COUNT.format(row.received)}</td>
           <td className={NUMBER}>{COUNT.format(row.delivered)}</td>
           <td className={NUMBER}>{COUNT.format(row.dead)}</td>
+          <td className={NUMBER}>{COUNT.format(row.waiting)}</td>
+          <td className={NUMBER}>{COUNT.format(row.cancelled)}</td>
           <Outcome figures={row} />
         </tr>
       ))}
