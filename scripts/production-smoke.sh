@@ -167,8 +167,9 @@ pass "changed settings reach the containers"
 # A deployment can give the API a new address.
 api="$(dc ps --quiet api)"
 docker network disconnect "${PROJECT}_proxy" "$api"
+sleep 7  # long enough for Nginx to look the name up and find nothing
 docker network connect --alias api --ip "10.246.${OCTET}.77" "${PROJECT}_proxy" "$api"
-for _ in $(seq 1 15); do
+for _ in $(seq 1 10); do
   if https --fail -o /dev/null "https://$DOMAIN:$HTTPS/health"; then moved=yes; break; fi
   sleep 1
 done
