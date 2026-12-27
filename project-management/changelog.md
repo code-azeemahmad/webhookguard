@@ -6,6 +6,11 @@ All notable project changes should be recorded here. Use date and concise Added/
 
 - CI goes through the dashboard as a customer, in a real browser against the whole stack (`scripts/journey.sh`). New development dependency `playwright-core`, ADR-058.
 
+## 2026-12-28 — Python version, crossed logins (T068)
+
+- Tests and image use the same exact Python version, and CI checks it.
+- Two logins at the same moment that end each other's sessions no longer give an error 500: one gets `503 SERVICE_BUSY` and can be repeated.
+
 ## 2026-12-27 — Fields to hide (T049)
 
 - Each endpoint has a list of field names whose values are not shown, in addition to passwords, tokens and signatures. Only the view changes; deliveries send the original. `hidden_fields` in the endpoints API, migration `0022`, ADR-057.

@@ -36,7 +36,8 @@
 
 ### ADR-009: uv and Python 3.12
 **Decision:** Manage backend dependencies with uv (`pyproject.toml` + committed `uv.lock`); target CPython 3.12.  
-**Reason:** Single tool for environment, locking, and execution; 3.12 has broad support across asyncpg, Celery, and argon2-cffi. Confirmed 2026-12-08.
+**Reason:** Single tool for environment, locking, and execution; 3.12 has broad support across asyncpg, Celery, and argon2-cffi. Confirmed 2026-12-08.  
+**Exact version (T068, 2026-12-28):** `backend/.python-version`, which uv uses in CI and for development. CI fails if the image has another one: when an update of the base image changes it, change the file too, so that the tests run with what is deployed.
 
 ### ADR-010: Async API, sync worker
 **Decision:** FastAPI and API-side repositories use async SQLAlchemy (asyncpg). Celery worker, dispatcher, and sweeper use sync SQLAlchemy (psycopg) and sync HTTPX. ORM models are shared; repositories are written per execution mode (claim/attempt repositories are worker-side sync code).  

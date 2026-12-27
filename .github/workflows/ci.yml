@@ -221,6 +221,12 @@ jobs:
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               "$part"
           done
+      # The tests ran with the version in this file (ADR-009).
+      - name: Check that the image has the tested Python version
+        run: |
+          tested="Python $(cat backend/.python-version)"
+          image="$(docker run --rm "webhookguard-backend:$GITHUB_SHA" python -V)"
+          [ "$image" = "$tested" ] || { echo "::error::The image has $image, tested was $tested: change backend/.python-version"; exit 1; }
       - name: Scan the images for known vulnerabilities
         run: >-
           scripts/scan-images.sh "$RUNNER_TEMP/images"

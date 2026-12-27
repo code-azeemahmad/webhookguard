@@ -147,6 +147,19 @@ async def test_sessions_that_end_each_other_leave_exactly_one(browsers: Browsers
     assert [c for c in clients if (await c.get(ME)).status_code == 200] == [winner]
 
 
+async def _until_it_waits(
+    task: "asyncio.Task[httpx.Response]", holder: Connection, watcher: Connection
+) -> None:
+    """Until something waits for a lock of ``holder``."""
+    pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+    waiting = text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))")
+    async with asyncio.timeout(10):
+        while not watcher.execute(waiting, {"pid": pid}).scalar_one():
+            watcher.rollback()  # a transaction sees one state of pg_stat_activity
+            assert not task.done(), "it did not wait"
+            await asyncio.sleep(0.02)
+
+
 @asynccontextmanager
 async def _behind_account_lock(
     database_url: str, request: Coroutine[Any, Any, httpx.Response]
@@ -157,15 +170,7 @@ async def _behind_account_lock(
     try:
         with engine.connect() as conn, engine.connect() as watcher:
             conn.execute(text("SELECT 1 FROM users FOR NO KEY UPDATE"))
-            pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
-            waiting = text(
-                "SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"
-            )
-            async with asyncio.timeout(10):
-                while not watcher.execute(waiting, {"pid": pid}).scalar_one():
-                    watcher.rollback()  # a transaction sees one state of pg_stat_activity
-                    assert not task.done(), "it did not wait"
-                    await asyncio.sleep(0.02)
+            await _until_it_waits(task, conn, watcher)
             yield conn, task
     finally:
         task.cancel()
@@ -253,3 +258,64 @@ async def test_another_site_cannot_end_sessions(browsers: Browsers) -> None:
     answer = await this.post(END_OTHERS, headers={"Origin": "https://evil.example"})
     assert answer.status_code == 403
     assert (await other.get(ME)).status_code == 200
+
+
+async def test_two_logins_that_end_each_others_sessions_do_not_fail(
+    browsers: Browsers, clean_database: str
+) -> None:
+    """Signing in to A with a cookie of B, while a login does the opposite."""
+    other = await browsers.sign_in("b@example.com")
+    await browsers.sign_in("a@example.com")
+    body = {
+        "email": "a@example.com",
+        "password": "correct horse battery staple",
+        "end_other_sessions": True,
+    }
+    lock_session = text(
+        "SELECT 1 FROM user_sessions WHERE user_id = (SELECT id FROM users WHERE email = :email)"
+        " FOR UPDATE"
+    )
+    engine = create_migration_engine(clean_database)
+    try:
+        with engine.connect() as conn, engine.connect() as watcher:
+            # The login gives up: it detects the deadlock, or its wait ends.
+            conn.execute(text("SET LOCAL deadlock_timeout = '60s'"))
+            conn.execute(lock_session, {"email": "a@example.com"})
+            login = asyncio.create_task(other.post("/api/v1/auth/login", json=body))
+            await _until_it_waits(login, conn, watcher)
+            await asyncio.to_thread(conn.execute, lock_session, {"email": "b@example.com"})
+            answer = await login
+    finally:
+        engine.dispose()
+
+    assert (answer.status_code, answer.json()["error"]["code"]) == (503, "SERVICE_BUSY")
+    assert (await other.get(ME)).status_code == 200  # still signed in
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        (END_OTHERS, None),
+        (
+            "/api/v1/auth/password",
+            {
+                "current_password": "correct horse battery staple",
+                "new_password": "another horse battery staple",
+            },
+        ),
+    ],
+)
+async def test_a_session_that_stays_locked_is_no_server_error(
+    browsers: Browsers, clean_database: str, path: str, body: dict[str, str] | None
+) -> None:
+    this, _ = [await browsers.sign_in() for _ in range(2)]
+    engine = create_migration_engine(clean_database)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1 FROM user_sessions FOR UPDATE"))
+            answer = await this.post(path, json=body)
+    finally:
+        engine.dispose()
+
+    assert (answer.status_code, answer.json()["error"]["code"]) == (503, "SERVICE_BUSY")
+    assert (await this.get(ME)).status_code == 200
