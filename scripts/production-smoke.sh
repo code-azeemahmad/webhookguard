@@ -209,7 +209,7 @@ dc stop backup >/dev/null 2>&1
 dc exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qAtc \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '"'%pg_sleep(50)%'"' AND pid <> pg_backend_pid()"' >/dev/null
 [ -z "$(dc run --rm --no-deps -T --entrypoint ls backup /backups/smoke/locks 2>/dev/null)" ] \
-  || fail "stopping during a backup must leave no lock"
+  || fail "stopping during a backup must leave no lock ($(dc ps --all --format '{{.Status}}' backup))"
 dc up --detach --wait --wait-timeout 60 --no-deps backup >/dev/null 2>&1 || fail "the backup service does not start again"
 drill="$(dc exec -T backup sh /backup.sh drill)" || fail "restore drill"
 grep -q 'backup_drill_done schema=[0-9]* users=1 ' <<<"$drill" || fail "restore drill: $drill"
