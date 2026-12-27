@@ -1126,7 +1126,7 @@
 ### ADR-057: Fields to hide, chosen by customers
 **Decision (Claude, to be reviewed):** every endpoint has a list `hidden_fields`. Fields with these names are hidden when its requests and the destination's answers are shown, in addition to the built-in names (ADR-038).
 - **For each endpoint,** because field names depend on the provider. The list also applies to events from before the change and to those of deleted endpoints.
-- **Whole names, whatever the case and separators:** `tax_id` also hides `taxId` and `Tax-ID`, but not `tax_id_type`. A part of a name would hide too much.
+- **Whole names, whatever the case and separators:** `tax_id` also hides `taxId` and `Tax-ID`, but not `tax_id_type`. A part of a name would hide too much. A name with a comma is refused, because it is probably a list. In forms, everything inside a chosen field (`phone[0]`, `customer[name]`) is hidden, as in JSON.
 - **In headers, query strings, JSON and form bodies.** Unlike with the built-in names, `true`, `false` and `null` are hidden too: for a field someone chose, they can be the secret.
 - **Only the view changes** (ADR-038). Deliveries, replays and the database keep the values. The limits of ADR-038 apply, such as XML and JSON inside a JSON string.
 - **At most 50 names of 100 characters.** Changes are in the audit log, with the names.

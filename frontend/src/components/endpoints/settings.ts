@@ -7,6 +7,15 @@ const MAX_ATTEMPTS = 20;
 const MAX_TIMEOUT_SECONDS = 30;
 const MAX_HIDDEN_FIELDS = 50;
 
+/** `typed` came from `before`, which has meanwhile become `current`: keeps both changes. */
+export function mergeLines(before: string, typed: string, current: string): string {
+  if (current === before) return typed;
+  const [old, mine, theirs] = [before, typed, current].map(linesOf);
+  const kept = theirs.filter((line) => mine.includes(line) || !old.includes(line));
+  const added = mine.filter((line) => !old.includes(line) && !theirs.includes(line));
+  return [...kept, ...added].join("\n");
+}
+
 const linesOf = (text: string) =>
   text
     .split("\n")

@@ -370,6 +370,25 @@ test("shows a change made elsewhere, but keeps what is being typed", async () =>
   expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
 });
 
+test("keeps names to hide that were added elsewhere", async () => {
+  const { client, calls } = await showDetail(
+    { ...ENDPOINT, hidden_fields: ["phone", "fax"] },
+    { "PATCH /endpoints/e1": ok(ENDPOINT) },
+  );
+  const field = screen.getByLabelText("Fields to hide");
+  await userEvent.clear(field);
+  await userEvent.type(field, "phone{Enter}tax_id");
+
+  act(() => {
+    const changed = { ...ENDPOINT, hidden_fields: ["phone", "fax", "ssn"] };
+    client.setQueryData(["endpoints", "e1"], changed);
+  });
+
+  await waitFor(() => expect(field).toHaveValue("phone\nssn\ntax_id"));
+  await click("Save changes");
+  await waitFor(() => expect(calls[1]?.body).toEqual({ hidden_fields: ["phone", "ssn", "tax_id"] }));
+});
+
 test("keeps what is typed while a save is on its way", async () => {
   const { handlers } = await showDetail(ENDPOINT);
   let answer: (response: Response) => void = () => {};

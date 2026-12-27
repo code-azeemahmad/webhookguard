@@ -18,6 +18,9 @@ def validate_hidden_fields(names: Iterable[str]) -> list[str]:
             raise InvalidHiddenFieldsError(
                 f"A hidden field must have at most {HIDDEN_FIELD_MAX_LENGTH} printable characters."
             )
+        # Otherwise "tax_id, phone" would be one name, and hide neither.
+        if "," in name or ";" in name:
+            raise InvalidHiddenFieldsError("Enter each hidden field on its own, without commas.")
         plain = plain_name(name)
         if not plain:
             raise InvalidHiddenFieldsError("A hidden field must contain a letter or a digit.")

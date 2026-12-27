@@ -201,7 +201,18 @@ def test_hidden_fields_are_kept_as_written_once() -> None:
 
 
 @pytest.mark.parametrize(
-    "names", [[""], ["--"], ["x" * 101], ["a\nb"], [1], "taxId", [f"f{n}" for n in range(51)]]
+    "names",
+    [
+        [""],
+        ["--"],
+        ["x" * 101],
+        ["a\nb"],
+        ["a, b"],
+        ["a;b"],
+        [1],
+        "taxId",
+        [f"f{n}" for n in range(51)],
+    ],
 )
 def test_unusable_hidden_fields_are_rejected(names: object) -> None:
     for schema, body in ((CreateEndpointRequest, CREATE), (UpdateEndpointRequest, {})):

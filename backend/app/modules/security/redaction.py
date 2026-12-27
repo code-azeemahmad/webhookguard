@@ -8,6 +8,7 @@ as it was received. What is stored and delivered never changes.
 
 import json
 import re
+import unicodedata
 from collections.abc import Set as AbstractSet
 from urllib.parse import quote_plus, unquote_plus
 
@@ -50,7 +51,21 @@ NONE_CHOSEN: frozenset[str] = frozenset()
 
 def plain_name(name: str) -> str:
     """Only the letters and digits: ``taxId``, ``tax_id`` and ``Tax-ID`` are the same field."""
-    return _NOT_LETTERS.sub("", name).casefold()
+    return _NOT_LETTERS.sub("", unicodedata.normalize("NFC", name)).casefold()
+
+
+def _is_chosen(name: str, chosen: AbstractSet[str]) -> bool:
+    if not chosen:
+        return False
+    if plain_name(name) in chosen:
+        return True
+    if name.isascii():
+        return False
+    # Headers, and bodies with an invalid byte, are read as Latin-1, whatever they are.
+    try:
+        return plain_name(name.encode("latin-1").decode("utf-8")) in chosen
+    except UnicodeError:
+        return False
 
 
 def _has_secret_part(key: str) -> bool:
@@ -75,7 +90,7 @@ def _is_secret_parameter(name: str) -> bool:
 
 
 def redact_header(name: str, value: str, chosen: AbstractSet[str] = NONE_CHOSEN) -> str:
-    if _is_secret_header(name) or plain_name(name) in chosen:
+    if _is_secret_header(name) or _is_chosen(name, chosen):
         return HIDDEN_VALUE
     if header_key(name) in _ADDRESS_HEADERS:
         value = _USER_INFO.sub(rf"\1{HIDDEN_VALUE}@", value)
@@ -108,7 +123,9 @@ def _redact_pair(pair: str, chosen: AbstractSet[str], *, in_body: bool) -> str:
     if (
         is_secret(own_name)
         or is_sensitive_key(full_name)
-        or not chosen.isdisjoint((plain_name(own_name), plain_name(full_name)))
+        or _is_chosen(full_name, chosen)
+        # All of customer[name] and phone[0] belongs to the field, as in JSON.
+        or (chosen and any(_is_chosen(part.rstrip("]"), chosen) for part in full_name.split("[")))
     ):
         return f"{name}={HIDDEN_VALUE}"
     if in_body and value.startswith(("{", "[", "%7B", "%7b", "%5B", "%5b")):
@@ -125,7 +142,7 @@ def _redact_json(text: str, chosen: AbstractSet[str]) -> str:
         name, colon = match.groups()
         if colon is None or match.start() < copied:
             continue
-        is_chosen = bool(chosen) and plain_name(_unquoted(name)) in chosen
+        is_chosen = _is_chosen(_unquoted(name), chosen)
         if not is_chosen and not (_MAYBE_SECRET.search(name) and _is_secret_field(_unquoted(name))):
             continue
         start = match.end()
