@@ -1,0 +1,27 @@
+# Temporary: finds out why the backup container's stop handler ends early on this machine.
+name: Backup stop (temporary)
+on:
+  push:
+    branches: [fix/backup-stop-handler]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: uname -r; docker version --format '{{.Server.Version}}'; docker build -q -t wgstop:local infrastructure/backup
+      - name: Does signalling all processes fail?
+        run: |
+          docker run --rm --network none --entrypoint sh wgstop:local -c '
+          for j in 1 2 3; do (while :; do /bin/true; done) & done
+          i=0; bad=0; end=$(( $(date +%s) + 40 ))
+          while [ $(date +%s) -lt $end ]; do i=$((i+1)); kill -CONT -1 2>/tmp/e || { bad=$((bad+1)); cp /tmp/e /tmp/kept; }; done
+          echo "$bad of $i calls reported an error"; cat /tmp/kept 2>/dev/null || true'
+      - name: Stops, before and after
+        run: |
+          export S="$PWD/tmp-backup-stop"
+          for k in 1 2 3; do bash "$S/rounds.sh" "$S/old.sh" 25 & bash "$S/rounds.sh" "$S/new.sh" 25 & done; wait
