@@ -70,6 +70,8 @@ def _issued_out(issued: IssuedEndpoint, secrets: SecretsInfo) -> dict[str, Any]:
 
 
 # Principal parameters come first: credentials are checked before the service is built.
+# Changes read the secrets' info first. After the commit it would need a connection again; if none
+# were free, the answer would be an error, and a new capture token, shown only once, lost.
 @router.post("", status_code=HTTPStatus.CREATED, dependencies=CHANGE_LIMIT)
 async def create_endpoint(
     body: CreateEndpointRequest,
@@ -120,8 +122,9 @@ async def update_endpoint(
 ) -> dict[str, Any]:
     fields = body.model_dump(exclude_unset=True, exclude={"dedupe_strategy", "dedupe_header"})
     update = EndpointUpdate(**fields, dedupe=body.dedupe)
+    info = await secrets.one(tenant, endpoint_id)  # before the commit, see above
     endpoint = await service.update(tenant, actor, endpoint_id, update)
-    return success(_out(endpoint, await secrets.one(tenant, endpoint_id)))
+    return success(_out(endpoint, info))
 
 
 @router.delete("/{endpoint_id}", dependencies=CHANGE_LIMIT)
@@ -143,8 +146,9 @@ async def pause_endpoint(
     service: EndpointServiceDep,
     secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
+    info = await secrets.one(tenant, endpoint_id)  # before the commit, see above
     endpoint = await service.pause(tenant, actor, endpoint_id)
-    return success(_out(endpoint, await secrets.one(tenant, endpoint_id)))
+    return success(_out(endpoint, info))
 
 
 @router.post("/{endpoint_id}/resume", dependencies=CHANGE_LIMIT)
@@ -155,8 +159,9 @@ async def resume_endpoint(
     service: EndpointServiceDep,
     secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
+    info = await secrets.one(tenant, endpoint_id)  # before the commit, see above
     endpoint = await service.resume(tenant, actor, endpoint_id)
-    return success(_out(endpoint, await secrets.one(tenant, endpoint_id)))
+    return success(_out(endpoint, info))
 
 
 # A session only (ADR-035): with a new capture URL, a leaked key could have its own events
@@ -169,8 +174,9 @@ async def rotate_capture_token(
     service: EndpointServiceDep,
     secrets: SecretsInfoDep,
 ) -> dict[str, Any]:
+    info = await secrets.one(tenant, endpoint_id)  # before the commit, see above
     issued = await service.rotate_token(tenant, actor, endpoint_id)
-    return success(_issued_out(issued, await secrets.one(tenant, endpoint_id)))
+    return success(_issued_out(issued, info))
 
 
 # A session only (ADR-034): with a new secret, a leaked key could forge requests to the receiver.

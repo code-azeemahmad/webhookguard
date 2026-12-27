@@ -3,7 +3,7 @@
 //   RATE + DURATION: that many per second, however long the answers take, or
 //   COUNT: exactly that many.
 import http from "k6/http";
-import { Counter } from "k6/metrics";
+import { Counter, Trend } from "k6/metrics";
 
 const tokens = JSON.parse(open("/tokens.json"));
 const { TARGET, VUS, DURATION, RATE, COUNT } = __ENV;
@@ -13,6 +13,8 @@ const accepted = new Counter("accepted");
 const limited = new Counter("limited");
 const busy = new Counter("busy");
 const failed = new Counter("failed");
+// Only of accepted webhooks: a refusal says nothing about how long storing one takes.
+const duration = new Trend("accepted_duration", true);
 
 function scenario() {
   if (COUNT) {
@@ -23,8 +25,9 @@ function scenario() {
       executor: "constant-arrival-rate",
       rate: Number(RATE),
       duration: DURATION,
-      preAllocatedVUs: 100,
-      maxVUs: 200,
+      // Below the 50 connections Nginx allows one address: only the rate is to be limited.
+      preAllocatedVUs: 40,
+      maxVUs: 40,
     };
   }
   return { executor: "constant-vus", vus: Number(VUS), duration: DURATION, gracefulStop: "35s" };
@@ -42,8 +45,10 @@ export default function () {
     tags: { name: "capture" }, // the address holds a token
     timeout: "30s",
   });
-  if (answer.status === 202) accepted.add(1);
-  else if (answer.status === 429) limited.add(1);
+  if (answer.status === 202) {
+    accepted.add(1);
+    duration.add(answer.timings.duration);
+  } else if (answer.status === 429) limited.add(1);
   else if (answer.status === 503) busy.add(1);
   else {
     failed.add(1);
@@ -55,13 +60,14 @@ export default function () {
 export function handleSummary(data) {
   const m = data.metrics;
   const count = (name) => (m[name] ? m[name].values.count : 0);
-  const time = m.http_req_duration.values;
+  const time = m.accepted_duration ? m.accepted_duration.values : {};
   const result = {
     accepted: count("accepted"),
     limited: count("limited"),
     busy: count("busy"),
     failed: count("failed"),
-    per_second: Math.round(m.http_reqs.values.rate),
+    // Until the last answer, some seconds after the last request.
+    accepted_per_second: Math.round((count("accepted") * 1000) / data.state.testRunDurationMs),
     median_ms: Math.round(time.med),
     p95_ms: Math.round(time["p(95)"]),
     p99_ms: Math.round(time["p(99)"]),

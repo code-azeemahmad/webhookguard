@@ -21,7 +21,8 @@ services:
       net.ipv4.ip_unprivileged_port_start: 0
     volumes:
       - ./tests/load/receiver.py:/receiver.py:ro
-      - ${LOAD_DIR:?}:/tls:ro
+      - ${LOAD_DIR:?}/cert.pem:/tls/cert.pem:ro
+      - ${LOAD_DIR:?}/key.pem:/tls/key.pem:ro
     networks:
       egress:
         aliases:

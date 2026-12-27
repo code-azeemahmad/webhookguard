@@ -15,7 +15,6 @@ else
 fi
 WORK="$(mktemp -d)"
 [ -d "$WORK" ] || exit 1
-chmod 755 "$WORK"
 export LOAD_DIR="$WORK"
 OCTET=$(( (RANDOM % 200) + 20 ))
 
@@ -58,7 +57,7 @@ k6() {  # NAME=value...: prints one line of JSON
   local arguments=() pair
   for pair in "$@"; do arguments+=(-e "$pair"); done
   dc run --rm --no-deps -T k6 run --quiet --no-usage-report "${arguments[@]}" /capture.js 2>"$WORK/k6.log" \
-    || { cat "$WORK/k6.log" >&2; fail "k6"; }
+    || { sed -E 's#/webhooks/in/[^" ]+#/webhooks/in/[REDACTED]#g' "$WORK/k6.log" >&2; fail "k6"; }
 }
 say() { echo "$1" >> "$WORK/report.md"; }
 
@@ -76,7 +75,7 @@ dc exec -T api python - "$CUSTOMERS" < "$ROOT/tests/load/seed.py" > "$WORK/token
 dc stop worker dispatcher sweeper >/dev/null 2>&1
 say "### Captures (one API process, straight to the API, no deliveries)"
 say ""
-say "| Senders | Requests/s | Median | 95% | 99% | Slowest | Told to come back (503) | Processor: API / database |"
+say "| Senders | Stored/s | Median | 95% | 99% | Slowest | Refused (503) | Processor: API / database |"
 say "|---|---|---|---|---|---|---|---|"
 total=0
 for senders in $SENDERS; do
@@ -88,28 +87,28 @@ for senders in $SENDERS; do
   result="$(k6 TARGET=http://api:8000 VUS="$senders" DURATION=$DURATION)"
   wait "$sampler" || fail "docker stats"
   [ "$(field "$result" failed)" = "0" ] \
-    || { sort "$WORK/k6.log" | uniq -c | sort -rn | head -5 >&2; fail "an overloaded API must answer 503 and nothing else: $result"; }
+    || { grep -oE 'status [0-9]+, error code [0-9]+' "$WORK/k6.log" | sort | uniq -c >&2 || true; fail "an overloaded API must answer 503 and nothing else: $result"; }
+  [ "$(field "$result" accepted)" -gt 0 ] || fail "no capture was accepted from $senders senders"
   total=$(( total + $(field "$result" accepted) ))
-  say "| $senders | $(field "$result" per_second) | $(field "$result" median_ms) ms | $(field "$result" p95_ms) ms | $(field "$result" p99_ms) ms | $(field "$result" max_ms) ms | $(field "$result" busy) | $(sed "s,/, / ," "$WORK/cpu") |"
+  say "| $senders | $(field "$result" accepted_per_second) | $(field "$result" median_ms) ms | $(field "$result" p95_ms) ms | $(field "$result" p99_ms) ms | $(field "$result" max_ms) ms | $(field "$result" busy) | $(sed "s,/, / ," "$WORK/cpu") |"
 done
-[ "$total" -gt 0 ] || fail "no capture was accepted"
 stored="$(sql 'SELECT count(*) FROM webhook_events')"
 queued="$(sql 'SELECT count(DISTINCT event_id) FROM outbox')"
-# More is possible: a sender that gave up waiting does not know that its event was stored.
-[ "$stored" -ge "$total" ] || fail "$total captures were accepted, but only $stored are stored"
+# Not more either: a refused webhook must not be stored.
+[ "$stored" = "$total" ] || fail "$total captures were accepted, but $stored are stored"
 [ "$stored" = "$queued" ] || fail "$stored events, but $queued are queued for delivery"
 say ""
-say "All $total accepted webhooks were stored and queued ($stored stored)."
+say "All $total accepted webhooks were stored and queued, and no refused one. The times are those of accepted webhooks."
 
 # --- 2. The limit per address -----------------------------------------------------------------
 echo "limit in nginx" >&2
 result="$(k6 TARGET=http://nginx:8080 RATE=300 DURATION=10s)"
-[ "$(field "$result" failed)" = "0" ] || fail "beyond the limit, Nginx must answer 429 and nothing else: $result"
+[ "$(field "$result" failed)$(field "$result" busy)" = "00" ] || fail "beyond the limit, Nginx must answer 429 and nothing else: $result"
 [ "$(field "$result" limited)" -gt 0 ] || fail "300 a second from one address must be limited: $result"
 say ""
 say "### Limit in Nginx"
 say ""
-say "300 a second from one address for 10 s: $(field "$result" accepted) accepted, $(field "$result" limited) refused with 429, none failed."
+say "Up to 300 a second from one address for 10 s, over fewer than 50 connections: $(field "$result" accepted) accepted, $(field "$result" limited) refused with 429, nothing else."
 
 # --- 3. Deliveries, and 4. retries that are all due at once -------------------------------------
 say ""
@@ -146,9 +145,11 @@ for processes in 2 8; do
   sql "UPDATE webhook_events SET status = 'retry_scheduled', next_attempt_at = now(), delivered_at = NULL" >/dev/null
   speed="$(drained "$since")"
   say "| $processes | overdue retries | $speed |"
+  failures="$(sql "SELECT count(*) FROM delivery_attempts WHERE status <> 'succeeded'")"
+  [ "$failures" = "0" ] || fail "$failures attempts failed against a healthy receiver"
 done
-failures="$(sql "SELECT count(*) FROM delivery_attempts WHERE status <> 'succeeded'")"
-[ "$failures" = "0" ] || fail "$failures attempts failed against a healthy receiver"
+say ""
+say "Overdue retries cannot be much faster than 40 a second: the sweeper queues at most 200 every 5 s."
 
 cat "$WORK/report.md" >> "$REPORT"
 echo "Load test finished." >&2
