@@ -200,6 +200,7 @@ async def test_every_other_unsafe_route_is_known_to_have_no_limit(app: FastAPI) 
         ("POST", "/api/v1/auth/register"),
         ("POST", "/api/v1/auth/login"),
         ("POST", "/api/v1/auth/logout"),
+        ("POST", "/api/v1/auth/sessions/end-others"),
         ("DELETE", f"/api/v1/api-keys/{UNKNOWN}"),
         ("POST", "/webhooks/in/{token}"),
     }

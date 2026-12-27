@@ -1069,6 +1069,20 @@
 
 **Reason:** docs/design.md "Analytics", ADR-032, ADR-052.
 
+### ADR-054: Ending the other sessions of an account
+**Decision (2026-12-27; rest of T015, decided by Claude, to be reviewed):**
+- **The account page lists the open sessions and can end all but the current one.** Each ended session is recorded in the audit log, like a logout.
+- **All others at once, not one by one.** They can only be told apart by their times, because neither the address nor the browser of a login is stored. Storing them is a question of privacy that the product owner would have to decide.
+- **One request at a time for each user.** If two sessions end each other at the same moment, the first one wins and the other gets `401`.
+- **Dashboard sessions only, and without a rate limit:** a leaked API key must not sign its owner out, and whoever stole a session must not be able to use a limit up to protect it.
+- **API keys keep working,** because programs depend on them. The page says so.
+- **No limit on sessions per user.** They end after 30 minutes without use, logins are rate limited, and the list is cut at 100.
+- **Nothing to do on deactivation:** no part of the product deactivates accounts yet, and requests of an inactive account are refused anyway. Whoever builds deactivation should end the sessions too, or a very recent one would work again after a quick reactivation.
+
+**Limit:** whoever knows the password can sign in again. Customers cannot change their password yet (T070).
+
+**Reason:** ADR-015, ADR-016, ADR-040.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption.

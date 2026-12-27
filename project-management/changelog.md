@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Signing out other sessions (T015)
+### Added
+- An account page, behind the email address at the top of the dashboard: it lists the open sessions and can sign out all others. `GET /auth/sessions`, `POST /auth/sessions/end-others`. ADR-054.
+
 ## 2026-12-27 — Analytics page (T056)
 ### Added
 - The dashboard has an analytics page: webhooks received, failed and retried over time, delivery times, and a comparison of endpoints. `GET /analytics/report`, also for API keys. ADR-053.

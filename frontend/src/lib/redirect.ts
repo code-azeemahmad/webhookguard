@@ -1,6 +1,6 @@
 const HOME = "/overview";
 /** The dashboard's sections. A new one has to be added here. */
-const PAGE = /^\/(overview|analytics|endpoints|events|api-keys)([/?]|$)/;
+const PAGE = /^\/(account|overview|analytics|endpoints|events|api-keys)([/?]|$)/;
 
 /** Where to go after signing in. Only a page of the dashboard: `next` comes from the address bar. */
 export function safeNext(next: string | null): string {

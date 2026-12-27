@@ -11,6 +11,8 @@ Every answer from the API has an `X-Request-ID` header. Quote it when you ask fo
 | POST | `/auth/login` | Authenticate |
 | POST | `/auth/logout` | Revoke session |
 | GET | `/auth/me` | Current user |
+| GET | `/auth/sessions` | Open sessions of the account |
+| POST | `/auth/sessions/end-others` | End all sessions but this one |
 | POST | `/api-keys` | Generate key (show plaintext once) |
 | GET | `/api-keys` | List keys, never reveal secret |
 | DELETE | `/api-keys/{key_id}` | Revoke key |
@@ -52,6 +54,8 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 - `POST /auth/login` `{"email","password"}` → `200` user object and `Set-Cookie: <name>=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute lifetime>` (+ `Secure`, name `__Host-wg_session` in staging/production; `wg_session` in dev/test). Any session presented with the request is revoked.
 - `POST /auth/logout` → `200` `data: null`; revokes the presented session server-side and clears the cookie. Idempotent without a session.
 - `GET /auth/me` → `200` user object, or `401 NOT_AUTHENTICATED`.
+- `GET /auth/sessions` → `200` list, the most recently used first, at most 100: `{"created_at","last_seen_at","current"}` (ADR-054). `last_seen_at` can be a minute old. Session only (`403 SESSION_REQUIRED` for an API key).
+- `POST /auth/sessions/end-others` → `200` `{"ended": 2}`. Ends every open session of the account but the one that asks; API keys keep working. Not rate limited. Session only.
 - All `/auth/*` responses send `Cache-Control: no-store`.
 - Every state-changing `/api/v1` operation authenticated by cookie (or not authenticated) requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations. Requests with an `Authorization` header are exempt (see API keys).
 

@@ -73,7 +73,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             ))}
           </nav>
           <div className="ml-auto flex min-w-0 items-center gap-3 text-sm">
-            <span className="truncate text-muted">{session.data.email}</span>
+            <Link
+              href="/account"
+              aria-label={`Account: ${session.data.email}`}
+              aria-current={pathname.startsWith("/account") ? "page" : undefined}
+              className="truncate rounded px-3 py-2 text-muted hover:bg-wash aria-[current=page]:bg-wash"
+            >
+              {session.data.email}
+            </Link>
             <button
               type="button"
               disabled={signOut.isPending}

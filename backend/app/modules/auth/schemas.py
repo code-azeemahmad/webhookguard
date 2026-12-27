@@ -44,6 +44,12 @@ class LoginRequest(_EmailRequest):
     _normalize = field_validator("password", mode="before")(_normalize_password)
 
 
+class SessionOut(BaseModel):
+    created_at: datetime
+    last_seen_at: datetime  # up to a minute old
+    current: bool
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

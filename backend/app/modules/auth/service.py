@@ -20,7 +20,7 @@ from app.modules.audit.models import AuditAction
 from app.modules.audit.trail import Actor, AuditTrail
 from app.modules.auth import passwords, tokens
 from app.modules.auth.models import User, UserSession
-from app.modules.auth.repository import SessionRepository, UserRepository
+from app.modules.auth.repository import OpenSession, SessionRepository, UserRepository
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,28 @@ class AuthService:
         if token:
             await self._revoke(token, self._clock())
             await self._session.commit()
+
+    async def open_sessions(self, user_id: uuid.UUID) -> list[OpenSession]:
+        now = self._clock()
+        return await self._sessions.list_open(user_id, now, now - self._policy.idle_timeout)
+
+    async def end_other_sessions(self, user_id: uuid.UUID, token: str) -> int | None:
+        """How many it ended. None if this one has been ended in the meantime.
+
+        One at a time for each user: two sessions that end each other would otherwise both end,
+        or wait for each other forever.
+        """
+        await self._users.lock(user_id)
+        now = self._clock()
+        seen_after = now - self._policy.idle_timeout
+        token_hash = tokens.hash_token(token)
+        if not await self._sessions.is_open(user_id, token_hash, now, seen_after):
+            return None
+        ended = await self._sessions.revoke_others(user_id, token_hash, now, seen_after)
+        for session_id in ended:
+            self._audit(user_id, AuditAction.SESSION_REVOKED, session_id, now)
+        await self._session.commit()
+        return len(ended)
 
     async def _revoke(self, token: str, now: datetime) -> None:
         revoked = await self._sessions.revoke(tokens.hash_token(token), now)
