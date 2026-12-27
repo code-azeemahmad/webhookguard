@@ -1,4 +1,4 @@
-"""Old webhooks are deleted with everything that belongs to them (T065, ADR-050)."""
+"""Old webhooks, audit records and ended sessions are deleted (ADR-050, ADR-051)."""
 
 import json
 import time
@@ -215,3 +215,86 @@ def test_uses_the_index_and_not_the_whole_table(engine: Engine, clean_database: 
         compiled = statement.compile(engine, compile_kwargs={"literal_binds": True})
         plan = "\n".join(session.execute(text(f"EXPLAIN {compiled}")).scalars())
     assert "ix_webhook_events_received_at" in plan
+
+
+def _user(engine: Engine) -> uuid.UUID:
+    with engine.begin() as conn:
+        user_id: uuid.UUID = conn.execute(
+            text(
+                "INSERT INTO users (id, email, password_hash, created_at) VALUES"
+                " (gen_random_uuid(), gen_random_uuid() || '@example.com', 'x', now())"
+                " RETURNING id"
+            )
+        ).scalar_one()
+    return user_id
+
+
+def _audit_record(engine: Engine, user_id: uuid.UUID, age: str) -> uuid.UUID:
+    with engine.begin() as conn:
+        record_id: uuid.UUID = conn.execute(
+            text(
+                "INSERT INTO audit_logs (id, user_id, action, resource_type, resource_id,"
+                " actor_type, details, created_at) VALUES (gen_random_uuid(), :u,"
+                " 'endpoint.created', 'endpoint', gen_random_uuid(), 'session', '{}',"
+                " now() - CAST(:age AS interval)) RETURNING id"
+            ),
+            {"u": user_id, "age": age},
+        ).scalar_one()
+    return record_id
+
+
+def _session(engine: Engine, user_id: uuid.UUID, ended: str, revoked: str = "NULL") -> uuid.UUID:
+    with engine.begin() as conn:
+        session_id: uuid.UUID = conn.execute(
+            text(
+                "INSERT INTO user_sessions (id, user_id, token_hash, created_at, last_seen_at,"  # noqa: S608
+                " expires_at, revoked_at) VALUES (gen_random_uuid(), :u,"
+                " sha256(gen_random_uuid()::text::bytea), now() - interval '30 days', now(),"
+                f" now() - CAST(:ended AS interval), {revoked}) RETURNING id"
+            ),
+            {"u": user_id, "ended": ended},
+        ).scalar_one()
+    return session_id
+
+
+def test_audit_records_are_kept_for_one_year(engine: Engine, tmp_path: Path) -> None:
+    user_id = _user(engine)
+    _audit_record(engine, user_id, "1 year 1 hour")
+    kept = {
+        _audit_record(engine, user_id, "1 year -1 hour"),
+        _audit_record(engine, user_id, "0 days"),
+    }
+
+    Sweeper(sessionmaker(engine), heartbeat_path=tmp_path / "beat").clean_up()
+
+    assert _left(engine, "audit_logs") == kept
+
+
+def test_sessions_are_deleted_a_day_after_they_expired(
+    engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    user_id = _user(engine)
+    _session(engine, user_id, "25 hours")
+    _session(engine, user_id, "25 hours", revoked="now()")
+    kept = {
+        _session(engine, user_id, "23 hours"),
+        _session(engine, user_id, "-1 hour"),  # still in use
+        _session(engine, user_id, "-1 hour", revoked="now()"),
+    }
+
+    with caplog.at_level("INFO"):
+        Sweeper(sessionmaker(engine), heartbeat_path=tmp_path / "beat").clean_up()
+
+    assert _left(engine, "user_sessions") == kept
+    [record] = [r for r in caplog.records if r.message == "old_records_deleted"]
+    assert (record.kind, record.count) == ("sessions", 2)  # type: ignore[attr-defined]
+
+
+def test_audit_records_are_deleted_in_batches_the_oldest_first(engine: Engine) -> None:
+    user_id = _user(engine)
+    newest, *_older = [_audit_record(engine, user_id, f"{years} years") for years in (2, 3, 4)]
+
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT delete_old_audit_logs(2)")).scalar_one() == 2
+
+    assert _left(engine, "audit_logs") == {newest}

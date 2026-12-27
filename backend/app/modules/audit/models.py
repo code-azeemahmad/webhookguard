@@ -59,6 +59,7 @@ class AuditLog(TenantOwned, Base):
             name="api_key_actor_has_key",
         ),
         Index("ix_audit_logs_user_id_created_at", "user_id", "created_at"),
+        Index("ix_audit_logs_created_at", "created_at"),  # to delete old records (ADR-051)
     )
 
     # id and user_id (tenant owner) come from TenantOwned.

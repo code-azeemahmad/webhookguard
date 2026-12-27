@@ -51,13 +51,13 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: '{{ $value | printf "%.0f" }} more events were given up than an hour ago.'
-      - alert: OldWebhooksNotDeleted
+      - alert: OldDataNotDeleted
         # Tried once a minute after a failure.
         expr: sum(increase(wg_event_purge_failures_total[15m])) > 5
         for: 15m
         labels: {severity: warning}
         annotations:
-          summary: Deleting webhooks past their retention period keeps failing.
+          summary: Deleting old webhooks, audit records or sessions keeps failing.
 
   - name: processes
     rules:

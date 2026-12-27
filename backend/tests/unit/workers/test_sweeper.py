@@ -37,6 +37,7 @@ class ScriptedSweeper(Sweeper):
         self._left = len(passes)
         self._purges = iter(purges or [])
         self.purge_calls = 0
+        self.clean_ups = 0
         self.waits: list[float] = []
 
     def sweep_once(self) -> int:
@@ -52,6 +53,9 @@ class ScriptedSweeper(Sweeper):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
+
+    def clean_up(self) -> None:
+        self.clean_ups += 1
 
     def wait(self, seconds: float) -> None:
         self.waits.append(seconds)
@@ -123,7 +127,7 @@ def test_failing_deletion_delays_neither_retries_nor_the_heartbeat(
 
     clock[0] += module.PURGE_RETRY_SECONDS
     sweeper.purge_if_due()
-    assert sweeper.purge_calls == 2
+    assert (sweeper.purge_calls, sweeper.clean_ups) == (2, 1)
 
 
 def test_other_errors_are_not_swallowed(tmp_path: Path) -> None:

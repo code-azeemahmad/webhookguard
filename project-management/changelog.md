@@ -2,6 +2,12 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Audit records are deleted after one year
+### Added
+- The sweeper deletes audit records after one year and sessions a day after they expired. ADR-051. Migration `0018` stops logins for a moment.
+### Changed
+- The alert `OldWebhooksNotDeleted` is now `OldDataNotDeleted`.
+
 ## 2026-12-27 — Webhooks are deleted after 30 days (T065, second part)
 ### Added
 - The sweeper deletes webhooks 30 days after they were received, with their delivery attempts (`EVENT_RETENTION_DAYS`). ADR-050. Migration `0017` (index). The alert `OldWebhooksNotDeleted` reports when that keeps failing.

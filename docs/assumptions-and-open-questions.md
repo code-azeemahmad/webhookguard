@@ -20,7 +20,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - How does an owner release a dedupe key that was claimed by a forged or wrong request (purge the event, or release the key alone)? On endpoints that do not check signatures, anyone holding the capture URL can claim a key first (ADR-022). Decide with retention/replay work (T034).
 - What is the policy for unsigned providers? (Missing provider event IDs: stored as new, ADR-022.) ~~Should a missing, invalid or expired signature reject the capture or store it flagged?~~ Resolved: reject with `401` (ADR-036).
 - ~~Should HTTP destinations be prohibited, or allowed only by explicit opt-in?~~ Resolved: HTTPS only (ADR-018).
-- ~~How long are webhooks and attempts kept?~~ Resolved: 30 days (ADR-050). Still open: audit records.
+- ~~How long are webhooks and attempts kept?~~ Resolved: 30 days (ADR-050); audit records one year (ADR-051).
 - Are request payloads encrypted at rest beyond database/disk encryption?
 - What are numeric availability, latency, throughput, and recovery objectives? Measured numbers to start from: `docs/load-baseline.md`.
 - ~~What are per-tenant rate limits?~~ Resolved: ADR-033. Still open: daily event and storage quotas per customer.

@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     LargeBinary,
     String,
     func,
@@ -45,6 +46,7 @@ class UserSession(Base):
     __table_args__ = (
         CheckConstraint(f"octet_length(token_hash) = {TOKEN_HASH_BYTES}", name="token_hash_sha256"),
         CheckConstraint("expires_at > created_at", name="expires_after_created"),
+        Index("ix_user_sessions_expires_at", "expires_at"),  # to delete ended ones (ADR-051)
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

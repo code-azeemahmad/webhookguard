@@ -1000,17 +1000,33 @@
 **Limits:**
 - Backups keep deleted events for about five more weeks (ADR-049).
 - A replay does not extend the period: an event replayed on its last day may be deleted before all its retries are over.
-- A failed deletion is tried again after a minute and never holds up retries (alert `OldWebhooksNotDeleted`). `DeadEvents` counts deleted dead events, so that they do not hide new ones.
+- A failed deletion is tried again after a minute and never holds up retries (alert `OldDataNotDeleted`). `DeadEvents` counts deleted dead events, so that they do not hide new ones.
 - PostgreSQL reuses the space for new events, but does not give it back to the disk.
-- Audit records are kept without limit: their period is not decided. So are sessions and revoked API keys (T015).
+- Audit records are kept for one year (ADR-051).
 - The dashboard does not mention the period yet.
 
 **Rejected:** a table partition per day, which is faster to delete but makes foreign keys and deduplication harder (look at it again if deleting cannot keep up); a separate process and role (one more to operate for one statement).
 
 **Reason:** NFR-10, FR-22, ADR-022, ADR-024, ADR-027.
 
+### ADR-051: Audit records are deleted after one year, ended sessions after a day
+**Decision (one year decided by the product owner, 2026-12-27; T015):**
+- **An audit record is deleted one year after it was written.**
+- **A session is deleted one day after its absolute lifetime ended,** also if it was revoked before. It has been useless since then, and the audit log keeps the login.
+- **The sweeper calls two database functions** (`delete_old_audit_logs`, `delete_ended_sessions`, migration `0018`), which run with the schema owner's rights and contain the periods. Its role has no rights on either table. A compromised process can therefore neither erase recent audit records nor end sessions in use, and the audit log stays append-only for every service (ADR-019).
+- **The periods are not settings.** Changing one takes a migration, so that nobody shortens the audit log by editing a file on the server.
+
+**Limits:**
+- Backups keep deleted records for about five more weeks (ADR-049).
+- Logging out with a session that was already deleted is not recorded.
+- Revoked API keys are kept without limit.
+
+**Rejected:** `DELETE` on the tables for the sweeper (simpler, but it could erase its own traces).
+
+**Reason:** FR-23, NFR-10, ADR-015, ADR-019, ADR-050.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
-- Payload encryption; how long audit records are kept.
+- Payload encryption; how long revoked API keys are kept.
 - Numeric SLOs, daily event and storage quotas, and pricing.
 - Provider, region, domain, alert address, and secrets manager. Whether losing up to an hour is acceptable (ADR-049).

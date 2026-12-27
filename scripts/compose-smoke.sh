@@ -802,4 +802,9 @@ contains "$nginx_logs" "$capture_token" && fail "issued capture token leaked to 
 contains "$nginx_logs" "$payload_secret" && fail "webhook payload leaked to nginx logs"
 pass "capture token and query string absent from nginx access+error logs (incl. 413/5xx)"
 
+# At WARNING it is only an interruption of PostgreSQL, which this test causes itself.
+grep -q '"level": "ERROR".*"purge_failed"' <<<"$(dc logs --no-color sweeper 2>&1)" \
+  && fail "the sweeper's role may not delete old data"
+pass "the sweeper deletes old data with its own database role"
+
 echo "All smoke checks passed."
