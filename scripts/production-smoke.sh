@@ -78,7 +78,12 @@ roll_out migrate >/dev/null 2>&1 || fail "the stack does not start"
 pass "the stack starts with APP_ENV=production"
 
 [ "$(https "https://$DOMAIN:$HTTPS/health")" = '{"success":true,"data":{"status":"ok"}}' ] || fail "GET /health over HTTPS"
-https -D "$WORK/headers" -o /dev/null "https://$DOMAIN:$HTTPS/login"
+# The dashboard starts last, and Nginx looks its address up every 5 seconds.
+for _ in $(seq 1 15); do
+  https -D "$WORK/headers" -o /dev/null "https://$DOMAIN:$HTTPS/login"
+  ! grep -q '^HTTP/2 502' "$WORK/headers" || { sleep 1; continue; }
+  break
+done
 grep -qi '^strict-transport-security: max-age=31536000' "$WORK/headers" || fail "no HSTS header"
 grep -q '^HTTP/2 200' "$WORK/headers" || fail "the dashboard over HTTP/2: $(head -1 "$WORK/headers")"
 for path in /docs /openapi.json; do
