@@ -40,8 +40,15 @@ class RegisterRequest(_EmailRequest):
 class LoginRequest(_EmailRequest):
     # No strength policy at login: it would leak policy details and lock out legacy users.
     password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    end_other_sessions: bool = False
 
     _normalize = field_validator("password", mode="before")(_normalize_password)
+
+
+class SessionOut(BaseModel):
+    created_at: datetime
+    last_seen_at: datetime  # up to a minute old
+    current: bool
 
 
 class UserOut(BaseModel):

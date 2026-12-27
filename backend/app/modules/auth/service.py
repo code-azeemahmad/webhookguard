@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http import HTTPStatus
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.clock import Clock, utc_now
@@ -20,12 +20,15 @@ from app.modules.audit.models import AuditAction
 from app.modules.audit.trail import Actor, AuditTrail
 from app.modules.auth import passwords, tokens
 from app.modules.auth.models import User, UserSession
-from app.modules.auth.repository import SessionRepository, UserRepository
+from app.modules.auth.repository import OpenSession, SessionRepository, UserRepository
 
 logger = logging.getLogger(__name__)
 
 UNIQUE_VIOLATION = "23505"
 CHECK_VIOLATION = "23514"
+LOCK_NOT_AVAILABLE = "55P03"
+# A waiting request holds a database connection, which captures need too.
+ACCOUNT_LOCK_TIMEOUT_MS = 2000
 # Write last_seen_at at most this often (avoids a DB write on every request). Capped at a
 # quarter of the idle timeout so activity always refreshes the session before it idles out.
 LAST_SEEN_WRITE_INTERVAL = timedelta(seconds=60)
@@ -82,7 +85,16 @@ def invalid_email() -> AppError:
     )
 
 
-def _sqlstate(exc: IntegrityError) -> str | None:
+def account_busy() -> AppError:
+    return AppError(
+        "SERVICE_BUSY",
+        "Server is busy; retry shortly.",
+        HTTPStatus.SERVICE_UNAVAILABLE,
+        {"Retry-After": "1"},
+    )
+
+
+def _sqlstate(exc: DBAPIError) -> str | None:
     orig = exc.orig
     state = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
     return state if isinstance(state, str) else None
@@ -117,7 +129,16 @@ class AuthService:
             raise
         return user
 
-    async def login(self, email: str, password: str, presented_token: str | None) -> IssuedSession:
+    async def login(
+        self,
+        email: str,
+        password: str,
+        presented_token: str | None,
+        *,
+        end_others: bool = False,
+    ) -> IssuedSession:
+        """With ``end_others``, the new session is the only one left. Whoever holds a stolen session
+        can end the owner's again and again, but cannot stop this (ADR-054)."""
         user = await self._users.get_by_email(email)
         if user is None:
             await passwords.burn_dummy_verification(password)
@@ -131,9 +152,13 @@ class AuthService:
             # Adds one hash to this (already authenticated) login; accepted timing difference.
             user.password_hash = await passwords.hash_password(password)
 
+        if end_others:
+            await self._lock_account(user.id)  # before any session, as in end_other_sessions
         now = self._clock()
         if presented_token:
             await self._revoke(presented_token, now)
+        if end_others:
+            await self._revoke_all(user.id, now)
         session_id = uuid.uuid4()
         token = tokens.generate_token()
         self._sessions.add(
@@ -174,6 +199,44 @@ class AuthService:
         if token:
             await self._revoke(token, self._clock())
             await self._session.commit()
+
+    async def open_sessions(self, user_id: uuid.UUID) -> list[OpenSession]:
+        now = self._clock()
+        return await self._sessions.list_open(user_id, now, now - self._policy.idle_timeout)
+
+    async def end_other_sessions(self, user_id: uuid.UUID, token: str) -> int | None:
+        """How many open ones it ended. None if this one has been ended in the meantime.
+
+        One at a time for each user: two sessions that end each other would otherwise both end,
+        or wait for each other forever.
+        """
+        await self._lock_account(user_id)
+        now = self._clock()
+        seen_after = now - self._policy.idle_timeout
+        token_hash = tokens.hash_token(token)
+        if not await self._sessions.is_open(user_id, token_hash, now, seen_after):
+            return None
+        last_uses = await self._revoke_all(user_id, now, except_token_hash=token_hash)
+        await self._session.commit()
+        return sum(last_seen_at > seen_after for last_seen_at in last_uses)
+
+    async def _lock_account(self, user_id: uuid.UUID) -> None:
+        try:
+            await self._users.lock(user_id, ACCOUNT_LOCK_TIMEOUT_MS)
+        except DBAPIError as exc:
+            if _sqlstate(exc) != LOCK_NOT_AVAILABLE:
+                raise
+            await self._session.rollback()
+            raise account_busy() from None
+
+    async def _revoke_all(
+        self, user_id: uuid.UUID, now: datetime, except_token_hash: bytes | None = None
+    ) -> list[datetime]:
+        """When each of them was last used."""
+        revoked = await self._sessions.revoke_all(user_id, now, except_token_hash)
+        for session_id, _ in revoked:
+            self._audit(user_id, AuditAction.SESSION_REVOKED, session_id, now)
+        return [last_seen_at for _, last_seen_at in revoked]
 
     async def _revoke(self, token: str, now: datetime) -> None:
         revoked = await self._sessions.revoke(tokens.hash_token(token), now)

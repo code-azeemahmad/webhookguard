@@ -12,7 +12,7 @@ Customer payloads, authorization headers, capture tokens, API keys, passwords, s
 - Generate high-entropy API/capture keys; store only cryptographic hashes.
 - Show API key/capture secret material only when created, where applicable.
 - Use server-side sessions in `HttpOnly` cookies with idle and absolute expiry, stored only as hashes; CSRF defended by `SameSite=Lax` plus `Origin` verification (ADR-015).
-- Rate-limit registration/login and revoke sessions/keys.
+- Rate-limit registration/login and revoke sessions/keys. Users can end all their other sessions (ADR-054); they cannot change their password yet (T070).
 
 ### Tenant isolation
 - Scope every query and mutation by authenticated tenant.

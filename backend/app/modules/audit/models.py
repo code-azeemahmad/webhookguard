@@ -38,7 +38,9 @@ class AuditAction(StrEnum):
     API_KEY_REVOKED = "api_key.revoked"
     EVENT_REPLAYED = "event.replayed"
     SESSION_CREATED = "session.created"  # login
-    SESSION_REVOKED = "session.revoked"  # logout, or replaced by a new login
+    SESSION_REVOKED = (
+        "session.revoked"  # logout, replaced by a new login, or ended from another session
+    )
 
     @property
     def resource_type(self) -> str:

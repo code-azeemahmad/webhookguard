@@ -109,10 +109,10 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 async def require_session_user(principal: CurrentPrincipal) -> User:
-    """For operations a leaked API key must not perform (key management, ADR-016).
+    """For operations a leaked API key must not perform (key management, ADR-016; the sessions of
+    the account, ADR-054).
 
-    Future account-level actions (password change, account deletion, session listing)
-    belong here too.
+    Future account-level actions (password change, account deletion) belong here too.
     """
     if principal.credential is not Credential.SESSION:
         raise session_required()

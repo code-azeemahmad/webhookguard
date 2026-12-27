@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { ErrorAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
 import { validationMessages } from "@/lib/api";
 import type { Credentials, User } from "@/lib/session";
@@ -17,6 +18,7 @@ const MAX_PASSWORD = 128;
 const signInSchema = z.object({
   email: z.string().trim().min(1, "Enter your email address."),
   password: z.string().min(1, "Enter your password."),
+  end_other_sessions: z.boolean().optional(),
 });
 /** Counted as the API does, for which an emoji is one character. */
 const characters = (password: string) => [...password.normalize("NFKC")].length;
@@ -49,7 +51,7 @@ export function CredentialsForm<Result extends User | null>({
   const registering = purpose === "register";
   const { register, handleSubmit, formState, setError } = useForm<Credentials>({
     resolver: zodResolver(registering ? registerSchema : signInSchema),
-    defaultValues: { email: "", password: "" },
+    defaultValues: { email: "", password: "", ...(!registering && { end_other_sessions: false }) },
   });
   const { errors } = formState;
   const refused = validationMessages(mutation.error, FIELDS);
@@ -90,6 +92,9 @@ export function CredentialsForm<Result extends User | null>({
         error={errors.password?.message}
         {...register("password")}
       />
+      {!registering && (
+        <Checkbox label="Sign out everywhere else" {...register("end_other_sessions")} />
+      )}
       <Button type="submit" pending={mutation.isPending} className="w-full">
         {registering ? "Create account" : "Sign in"}
       </Button>

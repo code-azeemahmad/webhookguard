@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
+import { Account } from "@/components/account/account";
 import { AppShell } from "@/components/app-shell";
 import { createQueryClient, Providers } from "@/components/providers";
 import { Register } from "@/components/register";
@@ -40,8 +41,42 @@ test("signs in and goes where the person was heading", async () => {
 
   await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/events"));
   expect(api.calls).toEqual([
-    { request: "POST /auth/login", body: { email: "ada@example.com", password: PASSWORD } },
+    {
+      request: "POST /auth/login",
+      body: { email: "ada@example.com", password: PASSWORD, end_other_sessions: false },
+    },
   ]);
+});
+
+test("can sign out everywhere else while signing in", async () => {
+  const api = fakeApi({ "POST /auth/login": ok(USER) });
+  render(<SignIn next="/events" />, { wrapper: Providers });
+  await userEvent.click(screen.getByRole("checkbox", { name: "Sign out everywhere else" }));
+  await fill("ada@example.com", PASSWORD, "Sign in");
+  await waitFor(() => expect(api.calls).toHaveLength(1));
+  expect(api.calls[0]!.body).toMatchObject({ end_other_sessions: true });
+});
+
+test("asks to sign in again when an action finds that the session has ended", async () => {
+  fakeApi({
+    "GET /auth/me": ok(USER),
+    "GET /auth/sessions": ok([
+      { created_at: USER.created_at, last_seen_at: USER.created_at, current: true },
+      { created_at: USER.created_at, last_seen_at: USER.created_at, current: false },
+    ]),
+    "POST /auth/sessions/end-others": refused(401, "NOT_AUTHENTICATED"),
+  });
+  render(
+    <AppShell>
+      <Account />
+    </AppShell>,
+    { wrapper: Providers },
+  );
+  const name = "Sign out everywhere else";
+  await userEvent.click(await screen.findByRole("button", { name }));
+  await userEvent.click(screen.getAllByRole("button", { name }).at(-1)!);
+  await waitFor(() => expect(router.replace).toHaveBeenCalled());
+  expect(screen.queryByText("Where you are signed in")).not.toBeInTheDocument();
 });
 
 test("shows why signing in failed and stays", async () => {

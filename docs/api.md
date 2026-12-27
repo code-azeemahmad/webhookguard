@@ -11,6 +11,8 @@ Every answer from the API has an `X-Request-ID` header. Quote it when you ask fo
 | POST | `/auth/login` | Authenticate |
 | POST | `/auth/logout` | Revoke session |
 | GET | `/auth/me` | Current user |
+| GET | `/auth/sessions` | Open sessions of the account |
+| POST | `/auth/sessions/end-others` | End all sessions but this one |
 | POST | `/api-keys` | Generate key (show plaintext once) |
 | GET | `/api-keys` | List keys, never reveal secret |
 | DELETE | `/api-keys/{key_id}` | Revoke key |
@@ -49,9 +51,11 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 
 ### Session auth contract (implemented, T010)
 - `POST /auth/register` `{"email","password"}` → `201` `{"id","email","created_at"}`; no cookie is set. Email is trimmed and lowercased; password 12–128 characters after NFKC normalization. Unknown fields → `422`.
-- `POST /auth/login` `{"email","password"}` → `200` user object and `Set-Cookie: <name>=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute lifetime>` (+ `Secure`, name `__Host-wg_session` in staging/production; `wg_session` in dev/test). Any session presented with the request is revoked.
+- `POST /auth/login` `{"email","password"}`, optional `"end_other_sessions"` (default `false`) → `200` user object and `Set-Cookie: <name>=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute lifetime>` (+ `Secure`, name `__Host-wg_session` in staging/production; `wg_session` in dev/test). Any session presented with the request is revoked; with `end_other_sessions`, so are all other sessions of the account, in the same transaction (ADR-054).
 - `POST /auth/logout` → `200` `data: null`; revokes the presented session server-side and clears the cookie. Idempotent without a session.
 - `GET /auth/me` → `200` user object, or `401 NOT_AUTHENTICATED`.
+- `GET /auth/sessions` → `200` list, the most recently used first, at most 100: `{"created_at","last_seen_at","current"}` (ADR-054). `last_seen_at` can be a minute old. Session only (`403 SESSION_REQUIRED` for an API key). No limit per account.
+- `POST /auth/sessions/end-others` → `200` `{"ended": 2}`. Ends every open session of the account but the one that asks; API keys keep working. No limit per account. Session only. `401` if this session was ended in the meantime; `503 SERVICE_BUSY` after waiting 2 s for other such requests of the account.
 - All `/auth/*` responses send `Cache-Control: no-store`.
 - Every state-changing `/api/v1` operation authenticated by cookie (or not authenticated) requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations. Requests with an `Authorization` header are exempt (see API keys).
 
@@ -61,7 +65,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `NOT_AUTHENTICATED` | 401 | Missing, unknown, revoked, idle-expired, or absolute-expired session |
 | `AMBIGUOUS_CREDENTIALS` | 400 | Session cookie and `Authorization` header on the same request |
 | `CSRF_CHECK_FAILED` | 403 | Cross-site or unverifiable state-changing cookie request |
-| `SESSION_REQUIRED` | 403 | API key used for key management, to change an endpoint's destination, to issue a new capture token, to create, replace or remove a signing secret, or to change the checking of signatures |
+| `SESSION_REQUIRED` | 403 | API key used for key management, to change an endpoint's destination, to issue a new capture token, to create, replace or remove a signing secret, to change the checking of signatures, or to list or end sessions |
 | `ENDPOINT_NOT_FOUND` | 404 | Unknown, deleted, or another user's endpoint |
 | `INVALID_CURSOR` | 422 | The `cursor` is not one this list returned |
 | `EVENT_NOT_FOUND` | 404 | Unknown event, or another user's |
@@ -80,7 +84,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 | `INVALID_EMAIL` | 422 | Email accepted by validation but rejected by the database normalization check |
 | `VALIDATION_ERROR` | 422 | Schema validation failed (`details` omit input values) |
 | `RATE_LIMITED` | 429 | Too many requests; wait for `Retry-After` seconds (see Rate limits) |
-| `SERVICE_BUSY` | 503 | Too many requests at once: no database connection became free in time (`Retry-After: 5`), or password-hashing capacity is exhausted |
+| `SERVICE_BUSY` | 503 | Too many requests at once: no database connection became free in time (`Retry-After: 5`), password-hashing capacity is exhausted, or too many requests to end the sessions of one account (`Retry-After: 1`) |
 
 ## Rate limits
 Implemented in T044 (ADR-033). Over a limit, requests get `429 RATE_LIMITED` with `Retry-After` in seconds, and nothing is changed.
