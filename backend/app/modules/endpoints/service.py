@@ -29,6 +29,10 @@ from app.modules.endpoints.dedupe import (
     validate_dedupe,
 )
 from app.modules.endpoints.destinations import InvalidDestinationError, validate_destination_url
+from app.modules.endpoints.hidden_fields import (
+    InvalidHiddenFieldsError,
+    validate_hidden_fields,
+)
 from app.modules.endpoints.models import (
     MAX_ATTEMPTS,
     MAX_TIMEOUT_SECONDS,
@@ -73,6 +77,8 @@ class EndpointUpdate:
     timeout_seconds: int | None = None
     # Strategy and header are replaced together.
     dedupe: DedupeSettings | None = None
+    # The whole list; an empty one hides nothing beyond the built-in names.
+    hidden_fields: Sequence[str] | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -146,6 +152,13 @@ def _valid_dedupe(dedupe: DedupeSettings) -> DedupeSettings:
         raise invalid_settings(str(exc)) from None
 
 
+def _valid_hidden_fields(names: Sequence[str]) -> list[str]:
+    try:
+        return validate_hidden_fields(names)
+    except InvalidHiddenFieldsError as exc:
+        raise invalid_settings(str(exc)) from None
+
+
 def _validated(update: EndpointUpdate) -> EndpointUpdate:
     """Validate and normalise the given fields; runs before any row is locked."""
     if update.is_empty:  # before the lookup: an empty request is invalid for any ID
@@ -160,6 +173,7 @@ def _validated(update: EndpointUpdate) -> EndpointUpdate:
         max_attempts=check(update.max_attempts, _valid_attempts),
         timeout_seconds=check(update.timeout_seconds, _valid_timeout),
         dedupe=check(update.dedupe, _valid_dedupe),
+        hidden_fields=check(update.hidden_fields, _valid_hidden_fields),
     )
 
 
@@ -178,6 +192,9 @@ def _apply(current: EndpointSettings, update: EndpointUpdate) -> EndpointSetting
             current.dedupe_strategy if update.dedupe is None else update.dedupe.strategy
         ),
         dedupe_header=current.dedupe_header if update.dedupe is None else update.dedupe.header,
+        hidden_fields=(
+            current.hidden_fields if update.hidden_fields is None else list(update.hidden_fields)
+        ),
     )
 
 
@@ -223,6 +240,7 @@ class EndpointService:
         max_attempts: int | None,
         timeout_seconds: int | None,
         dedupe: DedupeSettings = NO_DEDUPE,
+        hidden_fields: Sequence[str] = (),
     ) -> IssuedEndpoint:
         valid_dedupe = _valid_dedupe(dedupe)
         settings = EndpointSettings(
@@ -236,6 +254,7 @@ class EndpointService:
             ),
             dedupe_strategy=valid_dedupe.strategy,
             dedupe_header=valid_dedupe.header,
+            hidden_fields=_valid_hidden_fields(hidden_fields),
         )
         endpoints = self._endpoints(tenant)
         await endpoints.lock_tenant()
@@ -253,6 +272,7 @@ class EndpointService:
             timeout_seconds=settings.timeout_seconds,
             dedupe_strategy=settings.dedupe_strategy,
             dedupe_header=settings.dedupe_header,
+            hidden_fields=settings.hidden_fields,
             created_at=now,
             updated_at=now,
         )
@@ -295,6 +315,7 @@ class EndpointService:
         endpoint.timeout_seconds = after.timeout_seconds
         endpoint.dedupe_strategy = after.dedupe_strategy
         endpoint.dedupe_header = after.dedupe_header
+        endpoint.hidden_fields = after.hidden_fields
         endpoint.updated_at = now
         await self._commit_with_audit(
             tenant, actor, AuditAction.ENDPOINT_UPDATED, endpoint, now, details

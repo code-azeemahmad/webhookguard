@@ -12,6 +12,7 @@ BEFORE = EndpointSettings(
     timeout_seconds=10,
     dedupe_strategy="none",
     dedupe_header=None,
+    hidden_fields=["taxId"],
 )
 
 
@@ -25,6 +26,7 @@ def test_created_details_record_destination_host_only() -> None:
         "timeout_seconds": 10,
         "dedupe_strategy": "none",
         "dedupe_header": None,
+        "hidden_fields": ["taxId"],
     }
     assert SECRET not in json.dumps(details)
 
@@ -37,6 +39,7 @@ def test_changed_details_list_old_and_new_values_for_non_secret_fields() -> None
         timeout_seconds=10,
         dedupe_strategy="header",
         dedupe_header="idempotency-key",
+        hidden_fields=[],
     )
 
     assert changed_details(BEFORE, after) == {
@@ -45,6 +48,7 @@ def test_changed_details_list_old_and_new_values_for_non_secret_fields() -> None
             "max_attempts": {"old": 8, "new": 3},
             "dedupe_strategy": {"old": "none", "new": "header"},
             "dedupe_header": {"old": None, "new": "idempotency-key"},
+            "hidden_fields": {"old": ["taxId"], "new": []},
         }
     }
 
@@ -57,6 +61,7 @@ def test_changed_destination_records_only_that_it_changed_and_the_new_host() -> 
         timeout_seconds=BEFORE.timeout_seconds,
         dedupe_strategy=BEFORE.dedupe_strategy,
         dedupe_header=BEFORE.dedupe_header,
+        hidden_fields=BEFORE.hidden_fields,
     )
 
     details = changed_details(BEFORE, after)

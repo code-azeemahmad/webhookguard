@@ -1,6 +1,7 @@
 """Event API contracts (ADR-031, ADR-032)."""
 
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Self
 
@@ -10,7 +11,12 @@ from app.modules.delivery.models import AttemptStatus, DeliveryAttempt
 from app.modules.events.models import EventStatus
 from app.modules.events.payloads import BodyOut, body_out, visible_headers
 from app.modules.ingestion.request_capture import first_header
-from app.modules.security.redaction import redact_body, redact_query
+from app.modules.security.redaction import plain_name, redact_body, redact_query
+
+
+def _chosen(hidden_fields: Iterable[str]) -> frozenset[str]:
+    return frozenset(plain_name(name) for name in hidden_fields)
+
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
@@ -80,10 +86,11 @@ class EventDetailOut(EventOut):
         event = cls.model_validate(row)
         if not with_payload:
             return event
+        chosen = _chosen(row.hidden_fields)
         request = CapturedRequestOut(
-            query_string=redact_query(row.query_string),
-            headers=visible_headers(row.headers),
-            body=body_out(row.body_preview, row.body_size, row.content_type),
+            query_string=redact_query(row.query_string, chosen),
+            headers=visible_headers(row.headers, chosen),
+            body=body_out(row.body_preview, row.body_size, row.content_type, chosen),
         )
         return event.model_copy(update={"request": request})
 
@@ -110,15 +117,19 @@ class AttemptOut(BaseModel):
     response: AttemptResponseOut | None = None  # None: not shown to API keys
 
     @classmethod
-    def of(cls, attempt: DeliveryAttempt, *, with_payload: bool) -> Self:
+    def of(
+        cls, attempt: DeliveryAttempt, hidden_fields: Iterable[str], *, with_payload: bool
+    ) -> Self:
         out = cls.model_validate(attempt)
         if not with_payload:
             return out
         headers = tuple((name, value) for name, value in attempt.response_headers or [])
         excerpt = attempt.response_body_excerpt
+        chosen = _chosen(hidden_fields)
         response = AttemptResponseOut(
-            headers=visible_headers(headers),
+            headers=visible_headers(headers, chosen),
             # A destination may echo what it was sent, secrets included.
-            body_excerpt=excerpt and redact_body(excerpt, first_header(headers, "content-type")),
+            body_excerpt=excerpt
+            and redact_body(excerpt, first_header(headers, "content-type"), chosen),
         )
         return out.model_copy(update={"response": response})

@@ -18,8 +18,10 @@ from pydantic import (
 from app.common.text import DisplayName
 from app.modules.endpoints.dedupe import DedupeSettings, validate_dedupe
 from app.modules.endpoints.destinations import validate_destination_url
+from app.modules.endpoints.hidden_fields import validate_hidden_fields
 from app.modules.endpoints.models import (
     MAX_ATTEMPTS,
+    MAX_HIDDEN_FIELDS,
     MAX_TIMEOUT_SECONDS,
     MIN_ATTEMPTS,
     MIN_TIMEOUT_SECONDS,
@@ -30,6 +32,9 @@ from app.modules.verification.secrets import validate_secret
 
 DestinationUrl = Annotated[str, AfterValidator(validate_destination_url)]
 Attempts = Annotated[int, Field(ge=MIN_ATTEMPTS, le=MAX_ATTEMPTS)]
+HiddenFields = Annotated[
+    list[str], Field(max_length=MAX_HIDDEN_FIELDS), AfterValidator(validate_hidden_fields)
+]
 TimeoutSeconds = Annotated[int, Field(ge=MIN_TIMEOUT_SECONDS, le=MAX_TIMEOUT_SECONDS)]
 
 
@@ -43,6 +48,7 @@ class CreateEndpointRequest(BaseModel):
     timeout_seconds: TimeoutSeconds | None = None
     dedupe_strategy: DedupeStrategy = DedupeStrategy.NONE
     dedupe_header: str | None = None
+    hidden_fields: HiddenFields = []
 
     @model_validator(mode="after")
     def _valid_dedupe(self) -> "CreateEndpointRequest":
@@ -66,6 +72,7 @@ class UpdateEndpointRequest(BaseModel):
     # Dedupe settings change together: dedupe_header only alongside dedupe_strategy.
     dedupe_strategy: DedupeStrategy | None = None
     dedupe_header: str | None = None
+    hidden_fields: HiddenFields | None = None  # replaces the whole list
 
     @model_validator(mode="before")
     @classmethod
@@ -154,6 +161,7 @@ class EndpointOut(BaseModel):
     timeout_seconds: int
     dedupe_strategy: DedupeStrategy
     dedupe_header: str | None
+    hidden_fields: list[str]
     paused_at: datetime | None
     created_at: datetime
     updated_at: datetime

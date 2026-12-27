@@ -65,9 +65,13 @@ async def list_attempts(
     service: EventServiceDep,
     query: Annotated[PageQuery, Query()],
 ) -> dict[str, Any]:
-    attempts = await service.list_attempts(tenant, event_id, query.cursor, query.limit)
+    attempts, hidden_fields = await service.list_attempts(
+        tenant, event_id, query.cursor, query.limit
+    )
     items = [
-        AttemptOut.of(attempt, with_payload=may_view_payloads).model_dump(mode="json")
+        AttemptOut.of(attempt, hidden_fields, with_payload=may_view_payloads).model_dump(
+            mode="json"
+        )
         for attempt in attempts.items
     ]
     return page(items, attempts.next_cursor)
