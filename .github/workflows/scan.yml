@@ -1,0 +1,64 @@
+# Scans the newest published images every day: vulnerabilities become known after a release too
+# (ADR-047). GitHub sends an email when it fails, to whoever last changed the schedule.
+# For another version, for example the one that is deployed: run it by hand with its commit.
+#
+# The security invariants at the top of ci.yml apply here too.
+name: Scan published images
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit hash of the version (empty for the newest one)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Scan published images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 50
+      - name: Find and scan the images
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          registry="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ -n "$COMMIT" ]; then
+            [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Not a full commit hash" >&2; exit 1; }
+            candidates="$COMMIT"
+          else
+            candidates="$(git rev-list --first-parent --max-count=20 HEAD)"
+          fi
+          # The newest commit may still be in CI, or may have failed it.
+          pull() {
+            for _ in 1 2 3; do
+              docker pull --quiet "$1" && return 0
+              sleep 5
+            done
+            return 1
+          }
+          for commit in $candidates; do
+            if pull "$registry/backend:$commit" && pull "$registry/frontend:$commit"; then
+              found="$commit"
+              break
+            fi
+          done
+          [ -n "${found:-}" ] || { echo "No published images found" >&2; exit 1; }
+          [ -n "$COMMIT" ] || [ "$found" = "$(git rev-parse HEAD)" ] \
+            || echo "::warning::The newest commit has no published images. Scanning those of $found."
+          echo "Images of commit $found" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/scan-images.sh "$RUNNER_TEMP/images" "$registry/backend:$found" "$registry/frontend:$found"

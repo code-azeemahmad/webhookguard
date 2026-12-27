@@ -53,14 +53,15 @@ One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.
    - set `APP_ENV=production` (or `staging`), `WG_DOMAIN`, `WG_ACME_EMAIL` and `COMPOSE_FILE` (see the end of the file);
    - for metrics, set `COMPOSE_PROFILES=monitoring`.
 6. Keep a copy of `.env` in a password manager. **Without `ENCRYPTION_KEYS`, a backup of the database cannot give the signing secrets back.**
-7. Deploy as below. The first run also gets the certificate.
+7. `sudo scripts/firewall.sh install` limits what the containers can reach, now and after every restart. Needs `iptables`. Run it again if the script changes: it installs a copy of itself.
+8. Deploy as below. The first run also gets the certificate.
 
 ### Deploying a version
 1. `git fetch && git checkout <commit on main>`
 2. Copy both images with their digests from the summary of that commit's CI run into `.env` (`WG_BACKEND_IMAGE`, `WG_FRONTEND_IMAGE`).
 3. `scripts/deploy.sh`
 
-The script stops before changing anything if a setting is missing, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, and the API and Nginx last. Captures are interrupted only during that last step, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
+The script stops before changing anything if a setting is missing, the firewall for outgoing connections is off, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, and the API and Nginx last. Captures are interrupted only during that last step, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
 
 **Going back:** check out the earlier commit, put its digests into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
 
@@ -72,7 +73,7 @@ The script stops before changing anything if a setting is missing, the checkout 
 - Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
 
 ### Still open
-Sending alerts and a check from outside; limiting outgoing connections; DNS servers for the egress proxy that know public names only; secrets in files; regular scans of the deployed images (T064). Backups (T065).
+Sending alerts and a check from outside; secrets in files (T064). Backups (T065).
 
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
@@ -92,7 +93,7 @@ If a key has leaked together with the database, changing it is not enough: custo
 `delivery_not_sent` with `signing_unavailable` at ERROR means that the worker has no key for a secret. Events wait and use no attempt. Put the missing key back.
 
 ## Network boundaries
-Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer. The worker's only route out is the `egress-proxy` service (`EGRESS_PROXY_URL`, required for the worker in staging/production; policy in `infrastructure/egress/smokescreen.yaml`, ADR-026). In production, also limit the proxy's network to outbound TCP 443/8443 and DNS with a host or cloud firewall, give it DNS resolvers that know public names only (`dns:` on the service, ADR-037), and make sure that no service on the host trusts requests because they come from the proxy. Its logs contain destination host names, never paths or bodies.
+Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on private Docker networks. Worker egress should be restricted and pass through the SSRF-safe outbound networking layer. The worker's only route out is the `egress-proxy` service (`EGRESS_PROXY_URL`, required for the worker in staging/production; policy in `infrastructure/egress/smokescreen.yaml`, ADR-026). On a server, `scripts/firewall.sh` limits the proxy to TCP 443/8443 on public addresses and to DNS on 1.1.1.1 and 9.9.9.9, which `docker-compose.production.yml` sets (ADR-047). It also keeps the proxy and Grafana away from the server itself. Its logs contain destination host names, never paths or bodies.
 
 ## Configuration
 Provide `.env.example` with names, never real secrets:
@@ -118,7 +119,7 @@ Every commit on `main` that passes CI is published as `ghcr.io/<owner>/<reposito
 - The database roles, Nginx, Redis and egress settings are not in the images. Use the files of the same commit.
 
 ### Vulnerability scan
-`scripts/scan-images.sh` fails on a high or critical vulnerability for which a fix exists. New ones become known at any time, so a run can fail without a change of ours. Security updates of the distribution are installed with every build, so running CI again often fixes it; otherwise update the package. On your own computer, build with `--no-cache` to get them. If neither is possible, add an exception to `.grype.yaml`, with the reason and a date to look at it again. Images already deployed are not scanned again.
+`scripts/scan-images.sh` fails on a high or critical vulnerability for which a fix exists. New ones become known at any time, so a run can fail without a change of ours. Security updates of the distribution are installed with every build, so running CI again often fixes it; otherwise update the package. On your own computer, build with `--no-cache` to get them. If neither is possible, add an exception to `.grype.yaml`, with the reason and a date to look at it again. The workflow "Scan published images" scans the newest published images every day, and GitHub sends an email if it fails, to whoever last changed the schedule. If you run an older version, start it by hand with that commit. It does not scan the images we do not build (PostgreSQL, Redis, Nginx and others). GitHub turns the schedule off after 60 days without activity in the repository.
 
 ### Changing the database schema
 During a deployment the previous version runs on the new schema for a while. A column or table can therefore only be removed or renamed in two releases: first stop using it, then remove it. `scripts/check-old-app.sh` runs the previous version's integration tests on the new schema whenever the migrations change. It compares with the commit before, not with what is deployed, and it does not notice when a database role loses a right that the previous version still needs. Check that by hand if `backend/migrations/privileges.py` changes.

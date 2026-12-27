@@ -418,7 +418,7 @@ networks:
   dashboards:
     internal: true
   # Without address translation, which hinders Grafana's way to the internet on some hosts but not
-  # on all (not under WSL). A firewall belongs to T064 (ADR-042).
+  # on all (not under WSL). A server has a firewall for it (ADR-047).
   operators:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
