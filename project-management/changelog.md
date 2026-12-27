@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Stopping during a backup
+### Fixed
+- The backup container could end before restic had removed its lock, in about one of four stops during a backup. The lock then held up cleaning up old backups for up to 30 minutes. Found by the production smoke test.
+
 ## 2026-12-27 — Audit records are deleted after one year
 ### Added
 - The sweeper deletes audit records after one year and sessions a day after they expired. ADR-051. Migration `0018` stops logins for a moment.
