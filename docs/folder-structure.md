@@ -26,7 +26,7 @@ webhookguard/
 │   ├── Dockerfile
 │   └── alembic.ini
 ├── frontend/
-├── infrastructure/{nginx,certbot,egress,postgres,redis,prometheus,grafana}/
+├── infrastructure/{nginx,certbot,egress,backup,postgres,redis,prometheus,grafana}/
 ├── scripts/
 ├── tests/
 ├── docker-compose.yml

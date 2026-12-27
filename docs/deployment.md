@@ -41,7 +41,7 @@
 ## Production server
 One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.yml` plus `docker-compose.production.yml`. Only ports 80 and 443 are public. The certificate comes from Let's Encrypt and renews itself.
 
-**If this server fails, WebhookGuard is down until it is back, and webhooks sent meanwhile are lost unless the sender repeats them.** Before real customers use it: backups (T065), alerts that reach somebody, and the open points below.
+**If this server fails, WebhookGuard is down until it is back, and webhooks sent meanwhile are lost unless the sender repeats them.** Before real customers use it: alerts that reach somebody, and the open points below.
 
 ### Setting up
 1. A server with 4 processors, 8 GB of memory and a current Linux, at a provider with a firewall and snapshots, in a region near the customers. Automatic security updates and clock synchronisation on; SSH with keys only.
@@ -52,16 +52,17 @@ One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.
    - replace every `change-me` with a value of its own (`openssl rand -hex 24`), and create `ENCRYPTION_KEYS` as described below;
    - set `APP_ENV=production` (or `staging`), `WG_DOMAIN`, `WG_ACME_EMAIL` and `COMPOSE_FILE` (see the end of the file);
    - for metrics, set `COMPOSE_PROFILES=monitoring`.
-6. Keep a copy of `.env` in a password manager. **Without `ENCRYPTION_KEYS`, a backup of the database cannot give the signing secrets back.**
-7. `sudo scripts/firewall.sh install` limits what the containers can reach, now and after every restart. Needs `iptables`. Run it again if the script changes: it installs a copy of itself.
-8. Deploy as below. The first run also gets the certificate.
+6. Keep a copy of `.env` in a password manager. **Without `WG_BACKUP_PASSWORD` no backup can be read, and without `ENCRYPTION_KEYS` a backup cannot give the signing secrets back.** Update the copy after every change.
+7. Backups: create a bucket in S3-compatible storage **at another provider**, with a key that is valid for this bucket only. Turn on versioning or object lock, so that somebody who takes over the server cannot destroy the backups too. Fill in the `WG_BACKUP_…` lines at the end of `.env`.
+8. `sudo scripts/firewall.sh install` limits what the containers can reach, now and after every restart. Needs `iptables`. Run it again if the script changes: it installs a copy of itself.
+9. Deploy as below. The first run also gets the certificate.
 
 ### Deploying a version
 1. `git fetch && git checkout <commit on main>`
 2. Copy both images with their digests from the summary of that commit's CI run into `.env` (`WG_BACKEND_IMAGE`, `WG_FRONTEND_IMAGE`).
 3. `scripts/deploy.sh`
 
-The script stops before changing anything if a setting is missing, the firewall for outgoing connections is off, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, and the API and Nginx last. Captures are interrupted only during that last step, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
+The script stops before changing anything if a setting is missing, the firewall for outgoing connections is off, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, then the API and Nginx, and the dashboard last. Captures are interrupted only while the API and Nginx are replaced, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
 
 **Going back:** check out the earlier commit, put its digests into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
 
@@ -73,7 +74,7 @@ The script stops before changing anything if a setting is missing, the firewall 
 - Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
 
 ### Still open
-Sending alerts and a check from outside (T064). Backups (T065).
+Sending alerts and a check from outside (T064). Deleting old webhooks (T065).
 
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
@@ -151,7 +152,27 @@ Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Aler
 - Alerts for dead-letter growth, backlog, repeated failures, expired leases, Redis outage, DB pool exhaustion, and ingestion latency.
 
 ## Backup, restore, retention
-Automate encrypted PostgreSQL backups and point-in-time recovery where supported. Perform restore drills. Define payload and attempt retention, deletion policies, and legal/privacy obligations before production.
+On a server, the `backup` service (ADR-049) stores an encrypted copy of the database every hour (`WG_BACKUP_INTERVAL_SECONDS`), and keeps all of the last day, 14 daily and 4 weekly ones. **A loss costs about an hour of webhooks and changes.**
+
+- An hour after a start, and then every week, it restores the newest backup into a scratch database of its own, and logs `backup_drill_done` with the schema version and the number of users and events. It skips this, and reports a failure, if less than three times the size of the database is free. It also reads a part of the stored files back.
+- `backup_failed` or `backup_drill_failed` in its log needs attention at once. After two missed backups the service shows as `unhealthy` in `docker compose ps`. Nobody gets a message yet (T064).
+- By hand, for example before a risky change: `docker compose exec backup sh /backup.sh once`. List them: `docker compose exec backup restic snapshots`.
+- **On a database from before T065,** create the role by hand first, as in `infrastructure/postgres/init/02-backup-role.sh`.
+- A migration that has to wait for a running backup gives up after 5 seconds; the old version keeps running. Deploy again when the backup is done.
+- Changing `WG_BACKUP_PASSWORD` in `.env` alone locks the service out: use `restic key` first.
+
+### Restoring after a loss
+1. Set up a new server as above, but with the saved `.env`, and **stop before the last step: do not deploy yet.** Otherwise a backup of the new, empty database becomes the newest one.
+2. Check out the commit that ran before, and put its images into `.env`.
+3. `scripts/restore.sh` lists the backups; `scripts/restore.sh latest`, or an ID instead of `latest`, restores one. It refuses a database that is not empty, and restores everything or nothing.
+4. Change DNS to the new server, then `scripts/deploy.sh`.
+
+Events that were delivered after the backup was made are delivered again, with the same event ID.
+
+If only the data is damaged: take a snapshot of the server at the provider, find the ID of a backup from before the damage (`scripts/restore.sh`), then `docker compose down`, `docker volume rm webhookguard_postgres-data`, `scripts/restore.sh <ID>` and `scripts/deploy.sh`. **The second command deletes the database for good.**
+
+### Retention
+Webhooks, attempts and audit records are kept without limit until the periods are decided (T065). Deleted data stays in backups for about five weeks, and longer if versioning or object lock keeps old files at the provider.
 
 ## Clock synchronisation
 Hosts running the API or the worker must keep their clocks synchronised (NTP). The worker's clock gives signed deliveries their timestamp (ADR-034): if it is wrong by more than the receivers' tolerance, they refuse those deliveries, which use up their attempts and end as `dead`. Stripe signature verification rejects timestamps more than 300 s from the API's clock, in either direction (ADR-021): endpoints that check Stripe signatures then refuse genuine events. Also, sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.

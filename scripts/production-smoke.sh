@@ -36,6 +36,9 @@ WG_HTTP_PORT=$HTTP
 WG_HTTPS_PORT=$HTTPS
 WG_CERTIFICATE_CHECK_SECONDS=2
 WG_BRIDGE_PREFIX=$BRIDGES
+WG_BACKUP_REPOSITORY=/backups/smoke
+WG_BACKUP_PASSWORD=$(openssl rand -hex 24)
+WG_BACKUP_DB_PASSWORD=$(openssl rand -hex 24)
 SETTINGS
 
 dc() {
@@ -46,7 +49,7 @@ dc() {
 . "$ROOT/scripts/rollout.sh"
 cleanup() {
   status=$?
-  if [ "$status" -ne 0 ]; then dc logs --no-color --tail 30 >&2 || true; fi
+  if [ "$status" -ne 0 ]; then { dc ps --all; dc logs --no-color --tail 30; } >&2 || true; fi
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -f "${WORK:?}/.env" "${WORK:?}/privkey.pem" "${WORK:?}/fullchain.pem" "${WORK:?}/old.pem" \
     "${WORK:?}/headers"
@@ -69,12 +72,18 @@ hand_over_certificate() {
     certbot /copy-certificate.sh >/dev/null 2>&1 || fail "copy-certificate.sh"
 }
 
+dc build --quiet backup
 hand_over_certificate
 roll_out migrate >/dev/null 2>&1 || fail "the stack does not start"
 pass "the stack starts with APP_ENV=production"
 
 [ "$(https "https://$DOMAIN:$HTTPS/health")" = '{"success":true,"data":{"status":"ok"}}' ] || fail "GET /health over HTTPS"
-https -D "$WORK/headers" -o /dev/null "https://$DOMAIN:$HTTPS/login"
+# The dashboard starts last, and Nginx looks its address up every 5 seconds.
+for _ in $(seq 1 15); do
+  https -D "$WORK/headers" -o /dev/null "https://$DOMAIN:$HTTPS/login"
+  ! grep -q '^HTTP/2 502' "$WORK/headers" || { sleep 1; continue; }
+  break
+done
 grep -qi '^strict-transport-security: max-age=31536000' "$WORK/headers" || fail "no HSTS header"
 grep -q '^HTTP/2 200' "$WORK/headers" || fail "the dashboard over HTTP/2: $(head -1 "$WORK/headers")"
 for path in /docs /openapi.json; do
@@ -158,8 +167,9 @@ pass "changed settings reach the containers"
 # A deployment can give the API a new address.
 api="$(dc ps --quiet api)"
 docker network disconnect "${PROJECT}_proxy" "$api"
+sleep 7  # long enough for Nginx to look the name up and find nothing
 docker network connect --alias api --ip "10.246.${OCTET}.77" "${PROJECT}_proxy" "$api"
-for _ in $(seq 1 15); do
+for _ in $(seq 1 10); do
   if https --fail -o /dev/null "https://$DOMAIN:$HTTPS/health"; then moved=yes; break; fi
   sleep 1
 done
@@ -176,4 +186,47 @@ done
 [ "${renewed:-}" = "yes" ] || fail "Nginx does not pick up a new certificate"
 cmp -s "$WORK/old.pem" "$WORK/fullchain.pem" && fail "the certificate did not change"
 pass "a renewed certificate is used without a restart"
+# --- Losing the database (T065) -------------------------------------------------------------
+psql_as() { # user, password, statement
+  PGPASSWORD="$2" dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$1" -d webhookguard -Atc "$3" 2>&1 || true
+}
+backup_password="$(sed -n 's/^WG_BACKUP_DB_PASSWORD=//p' "$WORK/.env")"
+grep -q 'permission denied' <<<"$(psql_as webhookguard_backup "$backup_password" "DELETE FROM users")" \
+  || fail "the backup role must not change anything"
+dc exec -T backup sh /backup.sh once >/dev/null || fail "backup"
+# Stopping during a backup must leave no lock behind, which would block later ones.
+# A locked table makes the backup wait, so that it is certainly running.
+dc exec -T -d postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "BEGIN; LOCK TABLE users; SELECT pg_sleep(50)"'
+sleep 2
+dc exec -T -d backup sh /backup.sh once
+for _ in $(seq 1 30); do  # restic opens the storage twice before it starts, which takes seconds
+  [ -z "$(dc exec -T backup sh -c 'ls /backups/smoke/locks')" ] || { locked=yes; break; }
+  sleep 0.5
+done
+[ "${locked:-}" = "yes" ] || fail "no backup was running: the test proves nothing"
+dc stop backup >/dev/null 2>&1
+dc exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qAtc \
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '"'%pg_sleep(50)%'"' AND pid <> pg_backend_pid()"' >/dev/null
+[ -z "$(dc run --rm --no-deps -T --entrypoint ls backup /backups/smoke/locks 2>/dev/null)" ] \
+  || fail "stopping during a backup must leave no lock"
+dc up --detach --wait --wait-timeout 60 --no-deps backup >/dev/null 2>&1 || fail "the backup service does not start again"
+drill="$(dc exec -T backup sh /backup.sh drill)" || fail "restore drill"
+grep -q 'backup_drill_done schema=[0-9]* users=1 ' <<<"$drill" || fail "restore drill: $drill"
+restore_backup >/dev/null 2>&1 && fail "restoring must refuse a database with data"
+dc exec -T -e PGPASSWORD=wrong backup sh /backup.sh once >/dev/null 2>&1 && fail "a failed dump must be reported"
+[ "$(dc exec -T backup restic snapshots --json | python3 -c 'import json, sys; print(len(json.load(sys.stdin)) > 0)')" = "True" ] \
+  || fail "no backups are kept"
+
+dc stop >/dev/null 2>&1
+older="$(dc run --rm --no-deps -T --entrypoint restic backup snapshots --no-lock --json 2>/dev/null \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')" || fail "list the backups"
+dc rm --force postgres >/dev/null 2>&1
+docker volume rm "${PROJECT}_postgres-data" >/dev/null
+restore_backup "$older" >/dev/null 2>&1 || fail "restoring into a new database"
+roll_out migrate >/dev/null 2>&1 || fail "the restored database does not start"
+[ "$(https -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN:$HTTPS/api/v1/auth/login" \
+  -H "Origin: https://$DOMAIN" -H 'Content-Type: application/json' -d "$credentials")" = "200" ] \
+  || fail "the account from before the loss must work"
+pass "a lost database comes back from the backup"
 echo "Production smoke test passed."
