@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-28 — Dashboard journey in CI (T066)
+
+- CI goes through the dashboard as a customer, in a real browser against the whole stack (`scripts/journey.sh`). New development dependency `playwright-core`, ADR-058.
+
 ## 2026-12-27 — Fields to hide (T049)
 
 - Each endpoint has a list of field names whose values are not shown, in addition to passwords, tokens and signatures. Only the view changes; deliveries send the original. `hidden_fields` in the endpoints API, migration `0022`, ADR-057.

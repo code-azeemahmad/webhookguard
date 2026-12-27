@@ -4,7 +4,7 @@
 - Unit: token generation/hash, signature verification, dedupe policy, retry schedule/jitter, header redaction, URL policy, outcome classification, state transitions.
 - Integration: FastAPI/PostgreSQL, transactions, Alembic, Redis/Celery, outbox dispatcher, delivery persistence, retry scheduling.
 - Security: auth, tenant isolation, invalid/expired keys, signature replay, SSRF, redirects, DNS rebinding, request limits, rate limits, secret redaction.
-- End-to-end: user registration → endpoint creation → provider request → durable event → delivery → attempt inspection → replay.
+- End-to-end: user registration → endpoint creation → provider request → durable event → delivery → attempt inspection → replay. In a real browser: `scripts/journey.sh` (ADR-058).
 - Load: k6 ingestion RPS/latency, concurrent delivery, worker throughput, DB pool, queue depth, retry backlog.
 
 ## Critical failure-injection scenarios
