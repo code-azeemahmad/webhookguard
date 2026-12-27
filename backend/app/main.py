@@ -6,6 +6,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from fastapi import FastAPI
 
 from app.api import health
+from app.api.metrics import ApiMetrics
 from app.api.request_log import RequestLogMiddleware
 from app.api.v1.router import router as api_v1_router
 from app.common.config import Settings, get_settings
@@ -25,6 +26,8 @@ def _build_lifespan(settings: Settings) -> Lifespan:
         # only exercised on first use and by /health/ready.
         engine = create_async_db_engine(settings) if settings.database_url else None
         app.state.db_engine = engine
+        if engine is not None:
+            app.state.metrics.watch_pool(engine, settings)
         app.state.db_session_factory = create_async_session_factory(engine) if engine else None
         redis = create_redis_client(settings) if settings.redis_url else None
         app.state.redis = redis
@@ -55,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=_build_lifespan(settings),
     )
     app.state.settings = settings
+    app.state.metrics = metrics = ApiMetrics()  # served by the entry point, on its own port
     # Populated by lifespan; None until then so readiness/session deps fail cleanly (503).
     app.state.db_engine = None
     app.state.db_session_factory = None
@@ -62,7 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.rate_limiter = RateLimiter(None)
 
     register_exception_handlers(app)
-    app.add_middleware(RequestLogMiddleware)  # last added: outermost (ADR-011)
+    app.add_middleware(RequestLogMiddleware, metrics=metrics)  # last added: outermost (ADR-011)
     app.include_router(health.router)
     app.include_router(api_v1_router)
     # Public ingestion, outside /api/v1 (docs/api.md).

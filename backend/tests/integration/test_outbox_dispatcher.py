@@ -13,6 +13,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from prometheus_client import CollectorRegistry
 from redis import Redis
 from redis.exceptions import NoPermissionError
 from sqlalchemy import Engine, text
@@ -25,7 +26,7 @@ from app.db.engine import (
 )
 from app.modules.outbox.claims import ClaimedRecord, OutboxClaimer
 from app.workers.celery_app import DELIVER_EVENT_TASK, DELIVERY_QUEUE, KEY_PREFIX, create_celery_app
-from app.workers.dispatcher import OutboxDispatcher
+from app.workers.dispatcher import DispatcherMetrics, OutboxDispatcher
 from app.workers.publisher import enqueue_delivery
 from tests.celery_harness import TaskRuns, embedded_worker
 from tests.integration.seeding import seed_captures
@@ -417,16 +418,24 @@ def test_lost_claim_is_logged_and_not_counted(
 ) -> None:
     [event_id] = seed(1)
 
+    registry = CollectorRegistry()
+
     def publish_while_another_dispatcher_reclaims(published: uuid.UUID) -> None:
         with engine.begin() as conn:  # lease ran out and someone else claimed the record
             conn.execute(text("UPDATE outbox SET claim_token = gen_random_uuid()"))
 
     with caplog.at_level(logging.WARNING, logger="app.workers.dispatcher"):
-        result = _dispatcher(sessions, publish_while_another_dispatcher_reclaims).dispatch_once()
+        result = _dispatcher(
+            sessions,
+            publish_while_another_dispatcher_reclaims,
+            metrics=DispatcherMetrics(registry),
+        ).dispatch_once()
 
     assert (result.claimed, result.published, result.failed) == (1, 0, False)
     assert [r.msg for r in caplog.records] == ["outbox_claim_lost"]
     assert getattr(caplog.records[0], "event_id") == str(event_id)  # noqa: B009
+    assert registry.get_sample_value("wg_outbox_claims_lost_total") == 1
+    assert registry.get_sample_value("wg_outbox_published_total") == 0
     [row] = _rows(engine)
     assert row["published_at"] is None  # the other dispatcher's claim is untouched
 
@@ -547,9 +556,14 @@ def test_broker_outage_then_recovery(
     password = f"outage-pw-{uuid.uuid4().hex}"
     down = _celery(f"redis://wg_dispatcher:{password}@127.0.0.1:1/0")  # nothing on port 1
 
+    registry = CollectorRegistry()
+    metrics = DispatcherMetrics(registry)
     with caplog.at_level(logging.DEBUG):
-        result = _dispatcher(sessions, lambda e: enqueue_delivery(down, e)).dispatch_once()
+        result = _dispatcher(
+            sessions, lambda e: enqueue_delivery(down, e), metrics=metrics
+        ).dispatch_once()
     assert result.failed
+    assert registry.get_sample_value("wg_outbox_publish_failures_total") == 1
     [row] = _rows(engine)
     assert row["publish_attempts"] == 1 and row["last_publish_error"] == "OperationalError"
     assert [r.msg for r in caplog.records if r.name == "app.workers.dispatcher"] == [
@@ -559,7 +573,9 @@ def test_broker_outage_then_recovery(
 
     up = _celery(redis_acl_urls["wg_dispatcher"])
     _wait_until_due(engine)
-    assert _dispatcher(sessions, lambda e: enqueue_delivery(up, e)).dispatch_once().published == 1
+    recovered = _dispatcher(sessions, lambda e: enqueue_delivery(up, e), metrics=metrics)
+    assert recovered.dispatch_once().published == 1
+    assert registry.get_sample_value("wg_outbox_published_total") == 1
     assert admin_redis.llen(f"{KEY_PREFIX}{DELIVERY_QUEUE}") == 1
     [row] = _rows(engine)
     assert row["published_at"] is not None and row["event_id"] == event_id

@@ -626,7 +626,75 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
         admin.dispose()
 
 
-@pytest.mark.parametrize("setting", ["MIGRATION_WORKER_ROLE", "MIGRATION_SWEEPER_ROLE"])
+def test_monitor_role_reads_state_only(
+    monkeypatch: pytest.MonkeyPatch, scratch_database_url: str
+) -> None:
+    import uuid
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.orm import Session
+
+    from app.common.config import AppEnv, Settings
+    from app.db.engine import create_sync_db_engine
+    from app.modules.monitoring.state import DeliveryStateReader
+    from tests.integration.seeding import seed_captures
+
+    role, password = f"wg_mon_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+    config = _config(monkeypatch, scratch_database_url)
+    monkeypatch.setenv("MIGRATION_MONITOR_ROLE", role)
+    admin = create_migration_engine(scratch_database_url)
+    with admin.begin() as conn:  # mirrors 01-roles.sh: login, no default privileges
+        conn.execute(text(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
+    role_url = make_url(scratch_database_url).set(username=role, password=password)
+    engine = create_sync_db_engine(
+        Settings(app_env=AppEnv.TEST, database_url=role_url.render_as_string(False))
+    )
+    try:
+        command.upgrade(config, "0010")  # a no-op grant before the tables exist
+        command.upgrade(config, "head")
+        with admin.begin() as conn:
+            conn.execute(text(f'GRANT SELECT ON users TO "{role}"'))
+        command.upgrade(config, "head")  # removes the extra grant
+        seed_captures(scratch_database_url, 1)
+
+        with Session(engine) as session:
+            assert DeliveryStateReader(session).read().due["pending"] == 1
+
+        denied = [
+            "SELECT body FROM webhook_events",
+            "SELECT headers FROM webhook_events",
+            "SELECT query_string FROM webhook_events",
+            "SELECT last_error FROM webhook_events",
+            "SELECT destination_url FROM webhook_endpoints",
+            "SELECT capture_token_hash FROM webhook_endpoints",
+            "SELECT email FROM users",
+            "SELECT response_body_excerpt FROM delivery_attempts",
+            "SELECT id FROM endpoint_signing_secrets",
+            "SELECT id FROM endpoint_verification_secrets",
+            "SELECT id FROM audit_logs",
+            "SELECT id FROM user_sessions",
+            "SELECT id FROM api_keys",
+            "UPDATE webhook_events SET status = 'pending'",
+            "INSERT INTO outbox (id, user_id, event_id) VALUES"
+            " (gen_random_uuid(), gen_random_uuid(), gen_random_uuid())",
+            "DELETE FROM outbox",
+            "DELETE FROM delivery_attempts",
+        ]
+        for statement in denied:
+            with engine.connect() as conn:
+                with pytest.raises(ProgrammingError, match="permission denied"):
+                    conn.execute(text(statement))
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP OWNED BY "{role}"'))
+            conn.execute(text(f'DROP ROLE "{role}"'))
+        admin.dispose()
+
+
+@pytest.mark.parametrize(
+    "setting", ["MIGRATION_WORKER_ROLE", "MIGRATION_SWEEPER_ROLE", "MIGRATION_MONITOR_ROLE"]
+)
 def test_migrations_reject_invalid_system_role_names(
     monkeypatch: pytest.MonkeyPatch, scratch_database_url: str, setting: str
 ) -> None:

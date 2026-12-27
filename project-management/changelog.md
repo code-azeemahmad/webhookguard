@@ -2,6 +2,14 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Metrics and alerts (T060)
+### Added
+- Metrics of all processes, a monitor process, Prometheus with 14 alerts, and a Grafana dashboard. Optional: `docker compose --profile monitoring up --build --wait`, then http://127.0.0.1:3001. ADR-042.
+- Dependency `prometheus-client`; migration `0016` (two indexes).
+### Operations
+- On an existing volume, create the monitor role by hand before running `migrate`, also without the profile (see `docs/deployment.md`). `.env` needs `WG_MONITOR_DB_USER`, `WG_MONITOR_DB_PASSWORD` and `WG_GRAFANA_ADMIN_PASSWORD`.
+- Alerts are only visible in Grafana. Nobody gets a message yet.
+
 ## 2026-12-27 — Security matrix (T045)
 ### Added
 - A test that every operation of the API refuses missing, forged, revoked and deactivated credentials.

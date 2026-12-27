@@ -10,10 +10,12 @@ import threading
 from datetime import timedelta
 from pathlib import Path
 
+from prometheus_client import CollectorRegistry, Counter
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.common.config import SweeperSettings
+from app.common.metrics import add_heartbeat_age, new_registry, serve_metrics
 from app.db.engine import create_sync_db_engine
 from app.modules.delivery.recovery import StalledEventRequeuer
 from app.workers.celery_app import install_worker_logging
@@ -39,6 +41,13 @@ HEARTBEAT_PATH = Path("/tmp/sweeper-heartbeat")  # noqa: S108  # private tmpfs i
 HEARTBEAT_MAX_AGE = timedelta(seconds=60)
 
 
+class SweeperMetrics:
+    def __init__(self, registry: CollectorRegistry) -> None:
+        self.requeued = Counter(
+            "wg_events_requeued", "Stalled events and due retries queued again", registry=registry
+        )
+
+
 class Sweeper:
     def __init__(
         self,
@@ -46,15 +55,18 @@ class Sweeper:
         *,
         stop: threading.Event | None = None,
         heartbeat_path: Path = HEARTBEAT_PATH,
+        metrics: SweeperMetrics | None = None,
     ) -> None:
         self._sessions = sessions
         self.stop = stop or threading.Event()
         self._heartbeat_path = heartbeat_path
+        self._metrics = metrics or SweeperMetrics(CollectorRegistry())
 
     def sweep_once(self) -> int:
         with self._sessions() as session:
             count = StalledEventRequeuer(session).requeue(BATCH_SIZE, RESEND_AFTER, RESEND_MAX)
             session.commit()
+        self._metrics.requeued.inc(count)
         if count:
             logger.info("events_requeued", extra={"count": count})
         return count
@@ -87,9 +99,16 @@ def main() -> None:
     settings = SweeperSettings()
     install_worker_logging(settings)
     engine = create_sync_db_engine(settings)
-    sweeper = Sweeper(sessionmaker(engine, expire_on_commit=False), stop=stop_on_signals())
+    registry = new_registry()
+    add_heartbeat_age(registry, HEARTBEAT_PATH)
+    sweeper = Sweeper(
+        sessionmaker(engine, expire_on_commit=False),
+        stop=stop_on_signals(),
+        metrics=SweeperMetrics(registry),
+    )
     logger.info("sweeper_started")
     try:
+        serve_metrics(settings, registry)
         sweeper.run()
     except Exception:
         # Through the JSON formatter, not Python's plain-text excepthook. Compose restarts it.

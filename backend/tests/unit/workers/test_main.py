@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from celery.signals import setup_logging, worker_init
+from celery.signals import setup_logging, worker_init, worker_ready
 
 from app.common.config import AppEnv, WorkerSettings
 from app.common.logging import JsonFormatter
@@ -29,6 +29,7 @@ def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatc
         # Connected with weak=False, so the receiver list holds the function itself.
         assert any(r is main._configure_logging for _, r in setup_logging.receivers)
         assert any(r is main._check_database for _, r in worker_init.receivers)
+        assert any(r is main._serve_metrics for _, r in worker_ready.receivers)
         setup_logging.send(sender=None, loglevel="INFO", logfile=None, format="", colorize=False)
         root = logging.getLogger()
         assert any(isinstance(h.formatter, JsonFormatter) for h in root.handlers)
@@ -37,6 +38,7 @@ def test_entry_module_builds_app_and_owns_logging(monkeypatch: pytest.MonkeyPatc
         if loaded is not None:
             setup_logging.disconnect(loaded._configure_logging)
             worker_init.disconnect(loaded._check_database)
+            worker_ready.disconnect(loaded._serve_metrics)
 
 
 def test_deployed_worker_starts_without_the_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:

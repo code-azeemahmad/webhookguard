@@ -76,6 +76,8 @@ Signing (ADR-034) is covered by `tests/integration/test_signing.py`: the routes,
 
 Checking signatures (ADR-036) is covered by `tests/integration/test_verification.py`: genuine, forged and old requests for each provider, requests that cannot be checked, duplicates, replacing secrets, and a capture that waits for a change of the settings. `tests/unit/verification` covers several secrets at once. The smoke test sends a forged capture through Nginx.
 
+Metrics (ADR-042): `tests/integration/test_monitoring_state.py` checks what the monitor counts, `tests/unit/test_metrics.py` that every metric used in an alert or the dashboard exists. `scripts/check-monitoring.sh` tests the alerts with `promtool`. The smoke test stops the worker and waits for the alert.
+
 Hostile DNS answers (ADR-037) are covered by `tests/integration/test_hostile_dns.py`: the deployed proxy image and policy, a DNS server whose answers change or mix public and internal addresses (`tests/hostile_world.py`), and an internal server that must never be contacted. The tests create a Docker network with the public range `11.99.99.0/24` and remove it afterwards. `tests/integration/test_egress_proxy.py` covers fixed addresses.
 
 ## Load scenarios

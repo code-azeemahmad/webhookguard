@@ -47,6 +47,10 @@ UNSCOPED_ALLOWED: dict[tuple[str, str], tuple[frozenset[str], str]] = {
         frozenset({"WebhookEvent", "WebhookEndpoint", "OutboxRecord"}),
         "sweeper (system process): queues stalled events again (ADR-027)",
     ),
+    ("app/modules/monitoring/state.py", "DeliveryStateReader"): (
+        frozenset({"WebhookEvent", "WebhookEndpoint", "OutboxRecord", "DeliveryAttempt"}),
+        "monitor (system process): counts over all tenants, returns no IDs (ADR-042)",
+    ),
 }
 # Modules allowed to construct TenantContext from an id.
 TENANT_CONTEXT_FACTORIES = {

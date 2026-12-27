@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
@@ -54,6 +55,12 @@ class DeliveryAttempt(TenantOwned, Base):
         ),
         CheckConstraint(
             f"length(response_body_excerpt) <= {RESPONSE_EXCERPT_BYTES}", name="excerpt_length"
+        ),
+        # Recent attempts of all customers, for the monitor (ADR-042).
+        Index(
+            "ix_delivery_attempts_completed_at",
+            "completed_at",
+            postgresql_where="completed_at IS NOT NULL",
         ),
     )
 

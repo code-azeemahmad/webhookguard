@@ -1,4 +1,5 @@
-# Local development stack (ADR-013). Only Nginx publishes a port.
+# Local development stack (ADR-013). Only Nginx publishes a port, and
+# Grafana one on this computer if monitoring is on.
 #   public  : Nginx's published port (normal bridge).
 #   proxy   : internal; Nginx -> API only. Nginx has a fixed address so the API trusts
 #             forwarding headers from exactly one hop.
@@ -6,10 +7,14 @@
 #             Nginx's public side.
 #   backend : internal; API/migrations -> PostgreSQL/Redis. No route to the internet.
 #   delivery: internal; worker -> egress proxy only.
+#   monitoring: internal; Prometheus -> each process's metrics port.
+#   dashboards: internal; Grafana -> Prometheus. Grafana and the application never share one.
+#   operators : Grafana's published port, on this computer only.
 #   egress  : the egress proxy's route to the internet; nothing else joins it.
 # The API, worker, dispatcher and sweeper have no internet egress of their own. The worker reaches
 # destinations only through the egress proxy, which refuses non-public addresses (ADR-026).
 # Usage: cp .env.example .env && docker compose up --build --wait
+# With metrics and alerts (ADR-042): docker compose --profile monitoring up --build --wait
 # Third-party images are pinned by digest; Dependabot (docker-compose ecosystem) updates them.
 name: webhookguard
 
@@ -25,6 +30,7 @@ x-app-hardening: &app-hardening
 x-backend-env: &backend-env
   APP_ENV: ${APP_ENV:-dev}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  METRICS_PORT: 9100  # as in infrastructure/prometheus/prometheus.yml; Nginx never forwards to it
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
   SESSION_IDLE_TIMEOUT_SECONDS: ${SESSION_IDLE_TIMEOUT_SECONDS:-1800}
   SESSION_ABSOLUTE_TIMEOUT_SECONDS: ${SESSION_ABSOLUTE_TIMEOUT_SECONDS:-604800}
@@ -60,6 +66,8 @@ services:
       WG_WORKER_DB_PASSWORD: ${WG_WORKER_DB_PASSWORD:?}
       WG_SWEEPER_DB_USER: ${WG_SWEEPER_DB_USER:?}
       WG_SWEEPER_DB_PASSWORD: ${WG_SWEEPER_DB_PASSWORD:?}
+      WG_MONITOR_DB_USER: ${WG_MONITOR_DB_USER:?}
+      WG_MONITOR_DB_PASSWORD: ${WG_MONITOR_DB_PASSWORD:?}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -111,6 +119,7 @@ services:
       MIGRATION_DISPATCHER_ROLE: ${WG_DISPATCHER_DB_USER:?}
       MIGRATION_WORKER_ROLE: ${WG_WORKER_DB_USER:?}
       MIGRATION_SWEEPER_ROLE: ${WG_SWEEPER_DB_USER:?}
+      MIGRATION_MONITOR_ROLE: ${WG_MONITOR_DB_USER:?}
       MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-5s}
     depends_on:
       postgres:
@@ -135,7 +144,7 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-    networks: [backend, proxy]
+    networks: [backend, proxy, monitoring]
     restart: unless-stopped
 
   # The worker's only way out (ADR-026): resolves each destination, refuses non-public
@@ -190,7 +199,7 @@ services:
         condition: service_healthy
       egress-proxy:
         condition: service_started
-    networks: [backend, delivery]
+    networks: [backend, delivery, monitoring]
     # Longer than the task hard limit (120 s): a deploy must not kill a request in progress.
     stop_grace_period: 130s
     restart: unless-stopped
@@ -219,7 +228,7 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-    networks: [backend]
+    networks: [backend, monitoring]
     restart: unless-stopped
 
   # Sweeper (ADR-027): queues stalled events again by adding outbox records. PostgreSQL only:
@@ -242,7 +251,106 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-    networks: [backend]
+    networks: [backend, monitoring]
+    restart: unless-stopped
+
+  # Counts events, attempts and outbox records for Prometheus (ADR-042). Nothing depends on it.
+  monitor:
+    <<: *app-hardening
+    profiles: [monitoring]
+    image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
+    command: ["python", "-m", "app.workers.monitor"]
+    environment:
+      <<: *backend-env
+      # Its own database role: reads states and times, no payloads, destinations or emails.
+      DATABASE_URL: postgresql://${WG_MONITOR_DB_USER:?}:${WG_MONITOR_DB_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+      # It must never be a burden to the database.
+      DB_STATEMENT_TIMEOUT_MS: 5000
+      DB_POOL_SIZE: 1
+      DB_MAX_OVERFLOW: 0
+    healthcheck:
+      # Max age = monitor.HEARTBEAT_MAX_AGE.
+      test: ["CMD", "python", "-m", "app.workers.heartbeat", "--path", "/tmp/monitor-heartbeat", "--max-age", "90"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    mem_limit: 192m
+    networks: [backend, monitoring]
+    restart: unless-stopped
+
+  prometheus:
+    <<: *app-hardening
+    profiles: [monitoring]
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./infrastructure/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "promtool", "check", "ready", "--url=http://127.0.0.1:9090"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    mem_limit: 384m
+    networks: [monitoring, dashboards]
+    restart: unless-stopped
+
+  # Shows metrics and alerts on http://127.0.0.1:3001 (user "admin"). Not "localhost": browsers
+  # would send it the session cookie of a dashboard used there. It keeps nothing: the
+  # dashboard comes from infrastructure/grafana.
+  grafana:
+    <<: *app-hardening
+    profiles: [monitoring]
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    # Whoever is admin can make Grafana send requests: never with the password of .env.example.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$$GF_SECURITY_ADMIN_PASSWORD" in
+          *change-me*) echo "WG_GRAFANA_ADMIN_PASSWORD is a placeholder" >&2; exit 1 ;;
+        esac
+        exec /run.sh
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${WG_GRAFANA_ADMIN_PASSWORD:?}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/webhookguard.json
+      GF_LOG_LEVEL: warn
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/etc/grafana/dashboards:ro
+    tmpfs: ["/tmp:size=16m", "/var/lib/grafana:size=64m,uid=472,gid=0,mode=0700"]
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || curl -sf -o /dev/null http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 6
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    mem_limit: 640m
+    networks: [dashboards, operators]
     restart: unless-stopped
 
   # Serves the dashboard's pages (ADR-041). It holds no secrets and calls nothing: the browser
@@ -301,7 +409,17 @@ networks:
     internal: true
   delivery:
     internal: true
+  monitoring:
+    internal: true
+  dashboards:
+    internal: true
+  # Without address translation, which hinders Grafana's way to the internet on some hosts but not
+  # on all (not under WSL). A firewall belongs to T064 (ADR-042).
+  operators:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
   egress: {}
 
 volumes:
+  prometheus-data:
   postgres-data:

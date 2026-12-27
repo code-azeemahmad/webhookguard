@@ -1,4 +1,4 @@
-"""One ID and one access log line per request (T061, ADR-039)."""
+"""One ID, one access log line and one measurement per request (T061, T060, ADR-039)."""
 
 import logging
 import re
@@ -8,6 +8,7 @@ import uuid
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.api.metrics import ApiMetrics
 from app.common.errors import route_template
 from app.common.logging import correlation_id_var
 
@@ -30,8 +31,9 @@ class RequestLogMiddleware:
     and other secrets.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, metrics: ApiMetrics) -> None:
         self.app = app
+        self._metrics = metrics
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -70,14 +72,16 @@ class RequestLogMiddleware:
             completed = completed and not client_left
             route = route_template(scope)
             if not (completed and status == _HTTP_OK and route in _HEALTH_ROUTES):
-                method = scope["method"]
+                method = scope["method"] if scope["method"] in _METHODS else "OTHER"
+                seconds = time.perf_counter() - started
+                self._metrics.observe(method, route, status, seconds)
                 logger.info(
                     "http_request",
                     extra={
-                        "method": method if method in _METHODS else "OTHER",
+                        "method": method,
                         "route": route,
                         "status": status,  # None: no answer was sent
                         "completed": completed,
-                        "duration_ms": round((time.perf_counter() - started) * 1000),
+                        "duration_ms": round(seconds * 1000),
                     },
                 )

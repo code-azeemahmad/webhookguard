@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     # and, later, capture URLs (never derived from the request Host header; ADR-013/015).
     public_base_url: str = DEFAULT_PUBLIC_BASE_URL
 
+    # Port for Prometheus, apart from the API's own; none by default (ADR-042).
+    metrics_port: int | None = Field(default=None, gt=0, le=MAX_PORT)
+
     session_idle_timeout_seconds: int = Field(default=DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, gt=0)
     session_absolute_timeout_seconds: int = Field(
         default=DEFAULT_SESSION_ABSOLUTE_TIMEOUT_SECONDS, gt=0
@@ -231,6 +234,12 @@ class DispatcherSettings(DeliverySettings):
 
 class SweeperSettings(Settings):
     """The sweeper works only in PostgreSQL (ADR-027)."""
+
+    required_when_deployed = ("database_url",)
+
+
+class MonitorSettings(Settings):
+    """The monitor only reads PostgreSQL (ADR-042)."""
 
     required_when_deployed = ("database_url",)
 

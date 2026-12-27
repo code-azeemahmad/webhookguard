@@ -9,7 +9,7 @@
 - `dispatcher`: outbox publisher (its own process, T025, ADR-024).
 - `postgres`: private persistent database.
 - `redis`: private broker/rate-limit store.
-- `prometheus`, `grafana`: operational monitoring.
+- `monitor`, `prometheus`, `grafana`: metrics and alerts, optional (T060, ADR-042).
 
 ## Local development stack (implemented, T004)
 `docker compose up --build --wait` after `cp .env.example .env` and replacing every `change-me` value (staging/production settings reject them). Services: `postgres`, `redis`, `migrate` (one-shot `alembic upgrade head` as the schema-owner role), `api`, `worker` (Celery, T024), `dispatcher` (outbox, T025), `sweeper` (recovery, T035), `egress-proxy` (Smokescreen, T031), `frontend` (dashboard, T050), `nginx` on `NGINX_HTTP_PORT` (default 8080). `scripts/compose-smoke.sh` runs an isolated stack and verifies the security properties in ADR-013, ADR-023 and ADR-024, including that a capture through Nginx reaches the worker via the dispatcher.
@@ -35,6 +35,9 @@
 
 - **Dashboard (ADR-041):** `frontend`, on the internal `web` network with Nginx only. It needs no configuration or secrets. After upgrading, recreate Nginx too, so that it loads the new routes.
 
+- **Metrics and alerts (ADR-042):** `docker compose --profile monitoring up --build --wait` adds `monitor`, `prometheus` and `grafana` (about 0.7 GB of memory). Grafana: http://127.0.0.1:3001 (not `localhost`, or the browser also sends it the dashboard's session cookie), user `admin`, password `WG_GRAFANA_ADMIN_PASSWORD`, on this computer only (`GRAFANA_PORT`). To stop them, name the profile again: `docker compose --profile monitoring stop monitor prometheus grafana`.
+- **Upgrading to T060:** on an existing volume, create the monitor's role by hand first, even without the profile: `migrate` fails without it. As described for the dispatcher above, with `WG_MONITOR_DB_USER`/`WG_MONITOR_DB_PASSWORD`. Compose also needs `WG_GRAFANA_ADMIN_PASSWORD` in `.env`. Migration `0016` stops writes, and so captures and deliveries, while its two indexes are built.
+
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
 
@@ -57,9 +60,9 @@ Only Nginx should be exposed publicly. PostgreSQL and Redis must remain on priva
 
 ## Configuration
 Provide `.env.example` with names, never real secrets:
-`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` (API only), `EGRESS_PROXY_URL` (worker only), `ENCRYPTION_KEYS` (API and worker), token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `MAX_REQUEST_HEADER_COUNT`, `MAX_REQUEST_HEADER_BYTES`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`.
+`APP_ENV`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` (API only), `EGRESS_PROXY_URL` (worker only), `ENCRYPTION_KEYS` (API and worker), token expiry settings, Celery broker/result settings, `MAX_REQUEST_SIZE`, `MAX_REQUEST_HEADER_COUNT`, `MAX_REQUEST_HEADER_BYTES`, `DEFAULT_RETRY_LIMIT`, `DEFAULT_DELIVERY_TIMEOUT`, `LOG_LEVEL`, `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_CONNECT_TIMEOUT`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`, `METRICS_PORT` (none by default).
 
-Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`, `MIGRATION_APP_ROLE` (restricts the app role) `MIGRATION_DISPATCHER_ROLE` (grants the dispatcher its columns, ADR-024 and ADR-029) and `MIGRATION_WORKER_ROLE` (grants the worker its claim columns, ADR-025) and `MIGRATION_SWEEPER_ROLE` (grants the sweeper its columns, ADR-027). Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
+Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`, `MIGRATION_APP_ROLE` (restricts the app role) `MIGRATION_DISPATCHER_ROLE` (grants the dispatcher its columns, ADR-024 and ADR-029) and `MIGRATION_WORKER_ROLE` (grants the worker its claim columns, ADR-025) `MIGRATION_SWEEPER_ROLE` (grants the sweeper its columns, ADR-027) and `MIGRATION_MONITOR_ROLE` (grants the monitor its columns, ADR-042). Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
 
 `PUBLIC_BASE_URL` (browser-facing origin; `https://` in staging/production) and `SESSION_IDLE_TIMEOUT_SECONDS` / `SESSION_ABSOLUTE_TIMEOUT_SECONDS` configure dashboard sessions (ADR-015). Do not put HTTP Basic or SSO auth in front of the API unless the edge strips `Authorization` (ADR-016).
 
@@ -70,9 +73,28 @@ GitHub Actions: install dependencies → Ruff → Mypy → unit tests → integr
 
 Implemented (T005, ADR-014): lint/types, the same plus tests and a build for the dashboard (T050), unit + integration tests with an 80% coverage gate, dependency audit and workflow lint, image build with Compose smoke test. Not yet implemented: image publish/scan/attestation and migration compatibility checks (T063), staging/production deploy with GitHub Environments (T064), branch protection (T067).
 
+## Alerts
+Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Alerting). **Nobody gets a message until T064 adds a way to send them.** Their limits are starting values.
+
+| Alert | What to look at first |
+|---|---|
+| `DeliveriesStopped` | Are the worker, dispatcher and egress proxy running? `delivery_not_sent` in the worker's log means that the proxy or an encryption key is missing |
+| `Backlog` | More workers (`WORKER_CONCURRENCY`), or many slow destinations at once: see "Delivery duration" |
+| `StuckDeliveries` | The sweeper: `sweep_failed` in its log |
+| `OwnFailures` | `delivery_not_sent` in the worker's log; workers that are killed or run out of memory |
+| `NothingCanBeSent` | As for `OwnFailures`: the egress proxy or an encryption key |
+| `DeadEvents` | Which endpoints fail. One customer's destination can be enough. Dead events can be replayed |
+| `NoWorkerConnected` | The worker's log: Redis unreachable, wrong password, or `worker_database_check_failed` |
+| `QueueUnreachable` | Redis: running, out of memory, password. Captures go on and wait in the outbox |
+| `ProcessNotReporting` | `docker compose ps`: the process named in the alert is down |
+| `ProcessStuck` | The log of that process: usually PostgreSQL is unreachable or a grant is missing |
+| `DeliveryStateUnknown` | The monitor's log: `monitor_read_failed`. With SQLSTATE `57014`, its queries take over 5 s. The alerts on deliveries cannot fire meanwhile |
+| `CapturesFailing` | **Webhooks are being refused.** The API's log, PostgreSQL, disk space |
+| `CapturesSlow`, `DatabasePoolFull` | Slow statements or locks in PostgreSQL; `DB_POOL_SIZE` |
+
 ## Operations
 - Structured JSON logs with correlation IDs; redact secrets and payloads.
-- Prometheus metrics: received events, attempts, successes/failures, delivery duration, pending/dead events, pending outbox (count and oldest `available_at`), outbox publish failures, active workers, expired leases.
+- Prometheus metrics (T060, ADR-042): received events, attempts, successes/failures, delivery duration, pending/dead events, pending outbox (count and age of the oldest), outbox publish failures, active workers, expired leases.
 - Avoid high-cardinality labels (event/customer/user IDs).
 - Grafana dashboards for API health, ingestion, delivery, worker/queue, retry/dead-letter, and DB health.
 - Alerts for dead-letter growth, backlog, repeated failures, expired leases, Redis outage, DB pool exhaustion, and ingestion latency.

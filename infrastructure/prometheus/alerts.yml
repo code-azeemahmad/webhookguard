@@ -1,0 +1,120 @@
+# ADR-042. The limits are starting values: the product has no targets yet. Tests: alerts.test.yml.
+# What to do about each alert: docs/deployment.md, "Alerts".
+groups:
+  - name: deliveries
+    rules:
+      - alert: DeliveriesStopped
+        # Something was due all the time, yet nothing was sent.
+        expr: min_over_time(sum(wg_events_due)[5m:15s]) > 0 and on() min(wg_last_attempt_age_seconds) > 300
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Events are waiting, but none has been sent for 5 minutes.
+      - alert: Backlog
+        # Several customers: one alone may only have a slow destination.
+        expr: max(wg_customers_waiting_long) >= 3
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} customers have waited over 15 minutes for a delivery."
+      - alert: StuckDeliveries
+        expr: max(wg_expired_lease_oldest_age_seconds) > 300
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: A delivery whose worker stopped has not been picked up again for 5 minutes.
+      - alert: OwnFailures
+        # At least 3, or a single lost attempt on a quiet day would count.
+        expr: >-
+          sum(wg_attempts_recent{outcome=~"lost|not_sent"}) >= 3
+          and on() sum(wg_attempts_recent{outcome=~"lost|not_sent"}) / on() sum(wg_attempts_recent) > 0.05
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} of the last 5 minutes' attempts failed through our own fault."
+      - alert: NothingCanBeSent
+        # OwnFailures needs several events. This also notices when the only one cannot leave.
+        # Each is tried again after 5 minutes, so look back over more than that.
+        expr: >-
+          max_over_time(sum(wg_attempts_recent{outcome="not_sent"})[10m:15s]) > 0
+          and on() max_over_time(sum(wg_attempts_recent{outcome=~"succeeded|failed"})[10m:15s]) == 0
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: Events could not leave our system for 10 minutes, and none got through.
+      - alert: DeadEvents
+        expr: max(wg_events_dead) - max(wg_events_dead offset 1h) > 100
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} more events were given up than an hour ago."
+
+  - name: processes
+    rules:
+      - alert: NoWorkerConnected
+        expr: (count(wg_heartbeat_age_seconds{job="worker"} < 30) or vector(0)) == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: No worker is running and connected to Redis.
+      - alert: QueueUnreachable
+        # Longer than its window: one failure that is made good must not count.
+        expr: >-
+          sum(increase(wg_outbox_publish_failures_total[3m])) > 0
+          and on() sum(increase(wg_outbox_published_total[3m])) == 0
+        for: 4m
+        labels: {severity: critical}
+        annotations:
+          summary: The dispatcher cannot send events to Redis.
+      - alert: ProcessNotReporting
+        expr: >-
+          max by (job) (up) == 0
+          or absent(up{job="api"}) or absent(up{job="worker"}) or absent(up{job="dispatcher"})
+          or absent(up{job="sweeper"}) or absent(up{job="monitor"})
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "No {{ $labels.job }} process reports its metrics."
+      - alert: ProcessStuck
+        # The process answers but does no work: usually it cannot reach the database.
+        expr: wg_heartbeat_age_seconds{job=~"dispatcher|sweeper|monitor"} > 120
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The {{ $labels.job }} process runs but has done nothing for 2 minutes."
+
+      - alert: DeliveryStateUnknown
+        # Without these numbers, the alerts on deliveries cannot fire.
+        expr: absent(wg_events_due)
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: The state of deliveries is unknown, so other alerts may be missing.
+
+  - name: api
+    rules:
+      - alert: CapturesFailing
+        # Webhooks are refused: providers that do not retry lose them. Refusals (4xx) are left
+        # out, or anyone could hide failures by sending made-up addresses.
+        expr: >-
+          sum(rate(wg_http_requests_total{route="/webhooks/in/{token}",status=~"5.."}[5m]))
+          / sum(rate(wg_http_requests_total{route="/webhooks/in/{token}",status=~"200|202|5.."}[5m])) > 0.01
+          and on() sum(increase(wg_http_requests_total{route="/webhooks/in/{token}",status=~"5.."}[5m])) > 2
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the captured webhooks are answered with an error."
+      - alert: CapturesSlow
+        expr: >-
+          histogram_quantile(0.95, sum by (le)
+          (rate(wg_http_request_duration_seconds_bucket{route="/webhooks/in/{token}"}[5m]))) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The slowest 5% of captures take over {{ $value | humanizeDuration }}."
+      - alert: DatabasePoolFull
+        expr: wg_db_pool_connections_in_use >= wg_db_pool_connections_max
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: The API uses all of its database connections, so requests have to wait.
