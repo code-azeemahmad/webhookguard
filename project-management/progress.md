@@ -20,7 +20,7 @@ Completed milestones:
 
 Open outside the milestone order:
 - T006 pending approval (edits `.claude/settings.json`).
-- T015: sessions are deleted (ADR-051). Left: how long to keep revoked API keys, a limit on sessions per user, "log out other sessions", ending all sessions on deactivation.
+- T015: ended sessions and revoked API keys are deleted (ADR-051). Left: a limit on sessions per user, "log out other sessions", ending all sessions on deactivation.
 
 ## Session log
 | Date | Work | Verification |
@@ -111,3 +111,4 @@ Do not mark work complete based solely on code generation; require tests and rev
 | 2026-12-27 | **T065, part 1** backups (ADR-049): `infrastructure/backup/`, `scripts/restore.sh`, read-only database role. Review (security-reviewer: 3 HIGH, 4 MEDIUM, 3 LOW), all fixed or documented: locks left behind by a killed backup, too little temporary space, restore steps that made an empty backup the newest one. Not tested: a real storage provider. | The production smoke test deletes the database, restores it and signs in with an old account |
 | 2026-12-27 | **T065, part 2** retention (ADR-050; 30 days decided by the product owner): `app/modules/events/retention.py`, sweeper, migration `0017`, `DELETE` for the sweeper's role. Review (code-reviewer: 0 HIGH, 2 MEDIUM, 4 LOW), fixed or, for a rare deadlock that PostgreSQL ends by itself, made harmless; the main ones: a failing deletion would have delayed due retries, and deleted dead events could hide new ones from the `DeadEvents` alert. | 13 new integration tests, among them an event that a worker claims while it is being deleted |
 | 2026-12-27 | **Audit records are deleted after one year** (decided by the product owner) and ended sessions after a day (first part of T015; ADR-051): migration `0018`, `clean_up()` in the sweeper. The sweeper gets no rights on the tables, only on two functions that contain the periods. Review (security-reviewer: 1 HIGH, 1 MEDIUM, 1 LOW), all fixed; the main one: with an invented time zone, a compromised sweeper could have ended every session and deleted audit records up to two weeks early. The application lost its unused right to delete users, which would have deleted their audit records. | New integration tests, which failed first; the smoke test checks the real database roles |
+| 2026-12-27 | **API keys are deleted a year after they were revoked** (decided by the product owner; T015, ADR-051): migration `0019`, a third function for the sweeper. | Integration tests, which failed first |

@@ -270,6 +270,35 @@ def test_audit_records_are_kept_for_one_year(engine: Engine, tmp_path: Path) -> 
     assert _left(engine, "audit_logs") == kept
 
 
+def _api_key(engine: Engine, user_id: uuid.UUID, revoked_ago: str | None) -> uuid.UUID:
+    with engine.begin() as conn:
+        key_id: uuid.UUID = conn.execute(
+            text(
+                "INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, created_at,"
+                " expires_at, revoked_at) VALUES (gen_random_uuid(), :u, 'k', 'wgk_12345678',"
+                " sha256(gen_random_uuid()::text::bytea), now() - interval '3 years',"
+                " now() - interval '2 years', now() - CAST(:ago AS interval)) RETURNING id"
+            ),
+            {"u": user_id, "ago": revoked_ago},
+        ).scalar_one()
+    return key_id
+
+
+def test_api_keys_are_deleted_a_year_after_they_were_revoked(
+    engine: Engine, tmp_path: Path
+) -> None:
+    user_id = _user(engine)
+    _api_key(engine, user_id, "1 year 1 hour")
+    kept = {
+        _api_key(engine, user_id, "1 year -1 hour"),
+        _api_key(engine, user_id, None),  # expired long ago, but still in its owner's list
+    }
+
+    Sweeper(sessionmaker(engine), heartbeat_path=tmp_path / "beat").clean_up()
+
+    assert _left(engine, "api_keys") == kept
+
+
 def test_sessions_are_deleted_a_day_after_they_expired(
     engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -321,12 +350,15 @@ def test_the_callers_time_zone_does_not_move_the_periods(engine: Engine) -> None
     user_id = _user(engine)
     in_use = _session(engine, user_id, "-1 day")
     recent = _audit_record(engine, user_id, "1 year -1 day")
+    key = _api_key(engine, user_id, "1 year -1 day")
     zone = _zone_that_moves_yesterday_into_the_future(engine)
 
     with engine.connect() as conn:
         conn.execute(text("SELECT set_config('TimeZone', :z, true)"), {"z": zone})
-        conn.execute(text("SELECT delete_ended_sessions(100), delete_old_audit_logs(100)"))
+        for function in ("delete_ended_sessions", "delete_old_audit_logs", "delete_revoked_keys"):
+            conn.execute(text(f"SELECT {function}(100)"))
         conn.commit()
 
     assert _left(engine, "user_sessions") == {in_use}
     assert _left(engine, "audit_logs") == {recent}
+    assert _left(engine, "api_keys") == {key}

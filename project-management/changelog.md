@@ -4,6 +4,7 @@ All notable project changes should be recorded here. Use date and concise Added/
 
 ## 2026-12-27 — Audit records are deleted after one year
 ### Added
+- The sweeper deletes API keys a year after they were revoked. ADR-051. Migration `0019`.
 - The sweeper deletes audit records after one year and sessions a day after they expired. ADR-051. Migration `0018` stops logins for a moment.
 ### Changed
 - The alert `OldWebhooksNotDeleted` is now `OldDataNotDeleted`.

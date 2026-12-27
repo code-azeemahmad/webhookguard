@@ -174,7 +174,11 @@ def test_migrations_restrict_app_role_on_migration_state_and_audit_log(
             with pytest.raises(ProgrammingError, match="permission denied"):
                 with conn.begin_nested():
                     conn.execute(text("DELETE FROM users"))
-            for function in ("delete_old_audit_logs", "delete_ended_sessions"):  # sweeper only
+            for function in (  # sweeper only
+                "delete_old_audit_logs",
+                "delete_ended_sessions",
+                "delete_revoked_keys",
+            ):
                 with pytest.raises(ProgrammingError, match="permission denied"):
                     with conn.begin_nested():
                         conn.execute(text(f"SELECT {function}(1)"))
@@ -660,6 +664,8 @@ def test_sweeper_role_can_requeue_but_change_or_read_nothing_else(
             "DELETE FROM audit_logs",
             "SELECT token_hash FROM user_sessions",
             "DELETE FROM user_sessions",
+            "SELECT key_hash FROM api_keys",
+            "DELETE FROM api_keys",
         ]
         for statement in denied:
             with engine.connect() as conn:

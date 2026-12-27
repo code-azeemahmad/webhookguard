@@ -4,8 +4,8 @@ Queues again every event that is due but has no message on its way: its message 
 (Redis keeps nothing across a restart), its worker crashed, its retry is due, or its endpoint
 or account was on hold. It works only in PostgreSQL; the dispatcher does the sending.
 
-It also deletes webhooks and audit records whose retention period is over, and ended sessions
-(ADR-051).
+It also deletes webhooks and audit records whose retention period is over, ended
+sessions and revoked API keys (ADR-051).
 """
 
 import logging
@@ -52,6 +52,7 @@ PURGE_RETRY_SECONDS = 60.0
 CLEAN_UP_FUNCTIONS = {
     "audit_records": func.delete_old_audit_logs,
     "sessions": func.delete_ended_sessions,
+    "api_keys": func.delete_revoked_keys,
 }
 HEARTBEAT_PATH = Path("/tmp/sweeper-heartbeat")  # noqa: S108  # private tmpfs in the container
 # More than one wait plus the slowest statement (DB_STATEMENT_TIMEOUT_MS, 30 s).
@@ -123,7 +124,7 @@ class Sweeper:
         return total
 
     def clean_up(self) -> None:
-        """Delete one batch of old audit records and one of ended sessions."""
+        """Delete one batch each of old audit records, ended sessions and revoked API keys."""
         for kind, delete in CLEAN_UP_FUNCTIONS.items():
             with self._sessions() as session:
                 count = session.execute(select(delete(PURGE_BATCH_SIZE))).scalar_one()
