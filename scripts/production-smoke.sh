@@ -12,7 +12,7 @@ PROJECT="wg-prod-smoke-$$"
 DOMAIN=app.example.com
 HTTP="${SMOKE_HTTP_PORT:-18081}"
 HTTPS="${SMOKE_HTTPS_PORT:-18443}"
-BRIDGES="wgs$(( RANDOM % 1000 ))"
+BRIDGES="w$(( RANDOM % 1000 ))"
 OCTET=$(( (RANDOM % 200) + 20 ))
 WORK="$(mktemp -d)"
 [ -d "$WORK" ] || exit 1
@@ -120,14 +120,23 @@ with socket.create_connection(("egress-proxy", 4750), 15) as conn:
     print(conn.recv(100).split()[1].decode())
 ' "$1"
   }
-  dc run --rm --no-deps -T egress-check >/dev/null 2>&1 && fail "the check must notice a missing firewall"
+  for check in egress-check grafana-check; do
+    before="$(dc run --rm --no-deps -T "$check" 2>&1)" && fail "$check must notice a missing firewall"
+    [ "$(grep -c 'the server itself can be reached' <<<"$before")" = "2" ] || fail "$check must try both networks: $before"
+  done
   [ "$(through_proxy 1.1.1.1:80)" = "200" ] || fail "port 80 must be reachable before the firewall is on"
   # Twice: a second run must change nothing.
   for _ in 1 2; do sudo WG_BRIDGE_PREFIX="$BRIDGES" "$ROOT/scripts/firewall.sh" apply; done
   [ "$(sudo iptables -S DOCKER-USER | grep -c -- "-i $BRIDGES-egress ")" = "1" ] || fail "the rules must exist once"
-  dc run --rm --no-deps -T egress-check || fail "the check must accept the firewall"
+  for check in egress-check grafana-check; do
+    dc run --rm --no-deps -T "$check" || fail "$check must accept the firewall"
+  done
   [ "$(through_proxy example.com:443)" = "200" ] || fail "deliveries must still go out"
   [ "$(through_proxy 1.1.1.1:80)" != "200" ] || fail "port 80 must be closed"
+  # Installed for good, as on a server: the service runs, and its rules are there.
+  sudo WG_BRIDGE_PREFIX="$BRIDGES" "$ROOT/scripts/firewall.sh" install 2>/dev/null
+  cmp -s "$ROOT/scripts/firewall.sh" /usr/local/sbin/webhookguard-firewall || fail "firewall.sh must install itself"
+  systemctl is-active --quiet webhookguard-firewall || fail "the firewall's service must run"
   pass "the firewall lets deliveries out and nothing else"
 fi
 

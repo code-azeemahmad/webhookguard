@@ -947,8 +947,8 @@
 
 ### ADR-047: Outgoing connections and daily scans
 **Decision (2026-12-27, T064):**
-- **A firewall on the server** (`scripts/firewall.sh`, `iptables`, installed as a systemd service). The egress proxy reaches TCP 443 and 8443 on public addresses, and DNS on two servers. Grafana opens no connections. Neither reaches the server itself. This closes the port limit of ADR-026 and the open point of ADR-042, and is a second barrier if the proxy's own check of addresses ever fails.
-- **`scripts/deploy.sh` refuses to deploy without it.** A small container in the proxy's network tries an allowed and a forbidden port.
+- **A firewall on the server** (`scripts/firewall.sh`, `iptables`, installed as a systemd service that runs before Docker). The egress proxy reaches TCP 443 and 8443 on public addresses, and DNS on two servers. Grafana opens no connections. Neither reaches the server itself. This closes the port limit of ADR-026 and the open point of ADR-042, and is a second barrier if the proxy's own check of addresses ever fails.
+- **`scripts/deploy.sh` refuses to deploy without it.** It compares the installed script with its own, and two small containers, in the places of the proxy and of Grafana, try what must work and what must not.
 - **Public DNS servers for the proxy:** 1.1.1.1 (Cloudflare) and 9.9.9.9 (Quad9). They know no private names, so customers cannot find out which exist (ADR-037). They do see the host names of customers' destinations.
 - **Daily scan** of the newest published images (`.github/workflows/scan.yml`).
 

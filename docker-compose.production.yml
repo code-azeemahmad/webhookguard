@@ -35,7 +35,11 @@ services:
     # could find out which exist (ADR-037). scripts/firewall.sh allows no others.
     dns: [1.1.1.1, 9.9.9.9]
   prometheus: *settings
-  grafana: *settings
+  grafana:
+    <<: *settings
+    # Nobody answers there: lookups of public names could carry data out. Names of our services
+    # are answered by Docker itself.
+    dns: [127.0.0.1]
 
   migrate:
     <<: *backend
@@ -103,22 +107,35 @@ services:
     networks: [acme]
     restart: unless-stopped
 
-  # Run by scripts/deploy.sh from the proxy's place in the network: is the firewall on?
-  egress-check:
+  # Run by scripts/deploy.sh, in the places of the egress proxy and of Grafana: is the firewall on?
+  egress-check: &check
     profiles: [check]
     image: certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc
     entrypoint: ["python3", "-I", "/check.py"]
+    command: ["egress"]
     volumes:
       - ./infrastructure/egress/check.py:/check.py:ro
+    dns: [1.1.1.1, 9.9.9.9]
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
-    networks: [egress]
+    networks: [delivery, egress]
     restart: "no"
+  grafana-check:
+    <<: *check
+    command: ["closed"]
+    dns: [127.0.0.1]
+    networks: [dashboards, operators]
 
 networks:
   acme: {}
   # Fixed names for scripts/firewall.sh. At most 15 characters.
+  delivery:
+    driver_opts:
+      com.docker.network.bridge.name: ${WG_BRIDGE_PREFIX:-wg}-delivery
+  dashboards:
+    driver_opts:
+      com.docker.network.bridge.name: ${WG_BRIDGE_PREFIX:-wg}-dashboards
   egress:
     driver_opts:
       com.docker.network.bridge.name: ${WG_BRIDGE_PREFIX:-wg}-egress

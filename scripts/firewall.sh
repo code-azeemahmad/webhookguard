@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Limits what the containers may reach from a server (ADR-047). Needs root and iptables.
-#   sudo scripts/firewall.sh install   now, and at every start of Docker (systemd)
+#   sudo scripts/firewall.sh install   now, and at every start of the server (systemd)
 #   sudo scripts/firewall.sh apply     now only
 # The egress proxy may use TCP 443 and 8443 on public addresses, and DNS on two servers.
 # Grafana may not open connections. Neither may reach the server itself, not even at its public
@@ -10,7 +10,10 @@ set -euo pipefail
 PREFIX="${WG_BRIDGE_PREFIX:-wg}"
 # The same as "dns" of the egress proxy in docker-compose.production.yml.
 DNS_SERVERS="1.1.1.1,9.9.9.9"
-NOT_PUBLIC="0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16"
+# As Smokescreen itself and infrastructure/egress/smokescreen.yaml.
+NOT_PUBLIC="0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,168.63.129.16,169.254.0.0/16,172.16.0.0/12"
+NOT_PUBLIC+=",192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24"
+NOT_PUBLIC+=",203.0.113.0/24,224.0.0.0/4,240.0.0.0/4"
 INSTALLED=/usr/local/sbin/webhookguard-firewall
 UNIT=/etc/systemd/system/webhookguard-firewall.service
 
@@ -20,8 +23,6 @@ jump() { # chain, interface, our chain
 }
 
 apply() {
-  # Docker makes this chain, never empties it, and asks it before its own rules.
-  ipt -n -L DOCKER-USER >/dev/null || { echo "Docker does not run, or does not use iptables" >&2; exit 1; }
   # Replaces our chains in one step, without a moment in which nothing is limited.
   iptables-restore --wait 10 --noflush <<RULES
 *filter
@@ -42,30 +43,43 @@ COMMIT
 RULES
   jump DOCKER-USER "$PREFIX-egress" WG-EGRESS
   jump DOCKER-USER "$PREFIX-operators" WG-OPERATORS
-  jump INPUT "$PREFIX-egress" WG-HOST
-  jump INPUT "$PREFIX-operators" WG-HOST
+  # Every network of the two: also from an internal one, the server can be reached.
+  for network in egress delivery operators dashboards; do
+    jump INPUT "$PREFIX-$network" WG-HOST
+  done
+}
+# Docker makes this chain, never empties it, and asks it before its own rules.
+need_docker() {
+  ipt -n -L DOCKER-USER >/dev/null || { echo "Docker does not run, or does not use iptables" >&2; exit 1; }
 }
 
 case "${1:-}" in
-  apply) apply ;;
+  apply) need_docker; apply ;;
+  # By systemd, before Docker starts the containers. The networks need not exist yet.
+  boot)
+    ipt -n -L DOCKER-USER >/dev/null 2>&1 || ipt -N DOCKER-USER
+    apply
+    ;;
   install)
+    need_docker
     apply
     # A copy that only root can change, because root runs it.
     install -o root -g root -m 755 "$0" "$INSTALLED"
     cat > "$UNIT" <<SERVICE
 [Unit]
 Description=Limits outgoing connections of WebhookGuard's containers
-Requires=docker.service
-After=docker.service
-PartOf=docker.service
+Before=docker.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=$INSTALLED apply
+Restart=on-failure
+RestartSec=2
+Environment=WG_BRIDGE_PREFIX=$PREFIX
+ExecStart=$INSTALLED boot
 
 [Install]
-WantedBy=multi-user.target docker.service
+WantedBy=multi-user.target
 SERVICE
     systemctl daemon-reload
     systemctl enable webhookguard-firewall.service
