@@ -96,14 +96,20 @@ drill() (
 
 # This is process 1: when it ends, all others are killed. `wait` knows only its own children, not
 # what these started nor a backup started by hand.
-finish() {
-  while pidof restic postgres >/dev/null; do sleep 0.2; done
+stop() {
+  trap "" TERM INT
+  set +e  # whatever fails here must not keep it from waiting: restic would leave its lock behind
+  kill -TERM -1 || say "stop_signal_failed" >&2
+  while pidof restic postgres >/dev/null; do
+    sleep 0.2 || say "stop_wait_failed" >&2
+  done
+  exit 0
 }
 
 run() {
   # Work runs in the background, because a shell handles signals only between commands. Restic then
   # has time to remove its locks.
-  trap 'trap "" TERM INT; kill -TERM -1 2>/dev/null; finish; exit 0' TERM INT
+  trap stop TERM INT
   date +%s > "$STARTED"
   # Not with the first backup: a drill needs much computing time while everything else starts.
   next_drill=$(( $(date +%s) + 600 ))

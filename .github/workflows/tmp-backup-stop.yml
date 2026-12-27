@@ -20,4 +20,4 @@ jobs:
       - name: Stops with a real database
         run: |
           export S="$PWD/tmp-backup-stop"
-          for k in 1 2; do timeout 540 bash "$S/real.sh" "$S/old.sh" 45 & done; wait
+          for k in 1; do timeout 560 bash "$S/real.sh" "$S/shipped.sh" 45 & timeout 560 bash "$S/real.sh" "$S/fixed.sh" 45 & done; wait
