@@ -4,9 +4,11 @@
 set -eu
 case "${1:-renew}" in
   issue)
-    exec certbot certonly --standalone --non-interactive --agree-tos --no-eff-email \
+    certbot certonly --standalone --non-interactive --agree-tos --no-eff-email \
       --email "$WG_ACME_EMAIL" --cert-name webhookguard --domain "$WG_DOMAIN" \
-      --deploy-hook /copy-certificate.sh
+      --renew-with-new-domains
+    # Not as a hook: certbot runs hooks only for a new certificate, and ignores their failure.
+    RENEWED_LINEAGE=/etc/letsencrypt/live/webhookguard /copy-certificate.sh
     ;;
   renew)
     trap 'exit 0' TERM INT

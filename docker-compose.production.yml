@@ -82,7 +82,7 @@ services:
     command: ["renew"]
     environment:
       WG_DOMAIN: ${WG_DOMAIN:?}
-      WG_ACME_EMAIL: ${WG_ACME_EMAIL:?for warnings from Let's Encrypt}
+      WG_ACME_EMAIL: ${WG_ACME_EMAIL:?for the account at Let's Encrypt}
     volumes:
       - ./infrastructure/certbot/entrypoint.sh:/entrypoint.sh:ro
       - ./infrastructure/certbot/copy-certificate.sh:/copy-certificate.sh:ro

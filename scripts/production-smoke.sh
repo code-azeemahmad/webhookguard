@@ -39,6 +39,8 @@ dc() {
   docker compose --project-directory "$ROOT" --project-name "$PROJECT" --env-file "$WORK/.env" \
     -f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.production.yml" "$@"
 }
+# shellcheck source=scripts/rollout.sh
+. "$ROOT/scripts/rollout.sh"
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then dc logs --no-color --tail 30 >&2 || true; fi
@@ -65,7 +67,7 @@ hand_over_certificate() {
 }
 
 hand_over_certificate
-dc up --detach --wait --wait-timeout 180 >/dev/null
+roll_out migrate >/dev/null 2>&1 || fail "the stack does not start"
 pass "the stack starts with APP_ENV=production"
 
 [ "$(https "https://$DOMAIN:$HTTPS/health")" = '{"success":true,"data":{"status":"ok"}}' ] || fail "GET /health over HTTPS"
@@ -94,6 +96,8 @@ host="Host: $DOMAIN"
   || fail "plain HTTP must not accept or redirect webhooks"
 [ "$(status_of "http://127.0.0.1:$HTTP/health")" = "000" ] || fail "unknown names must get no answer over HTTP"
 [ "$(status_of -k "https://127.0.0.1:$HTTPS/health")" = "000" ] || fail "unknown names must get no certificate"
+[ "$(https -H 'Host: other.example' -o /dev/null -w '%{http_code}' "https://$DOMAIN:$HTTPS/health" || true)" = "421" ] \
+  || fail "a wrong Host header must be refused over HTTPS"
 pass "plain HTTP only redirects; unknown names get nothing"
 
 dc run --rm --no-deps -T --entrypoint /bin/sh certbot -c \
@@ -102,6 +106,21 @@ dc run --rm --no-deps -T --entrypoint /bin/sh certbot -c \
 [ "$(curl -s -H "$host" "http://127.0.0.1:$HTTP/.well-known/acme-challenge/token")" = "proof" ] \
   || fail "certbot's answer for Let's Encrypt is not served"
 pass "certificate checks are answered"
+
+# A failed migration must leave the running version alone; the settings differ, so that everything
+# would be replaced.
+api="$(dc ps --quiet api)"
+MIGRATION_LOCK_TIMEOUT=nonsense WG_SETTINGS_VERSION=next roll_out migrate >/dev/null 2>&1 \
+  && fail "a failed migration must stop the deployment"
+[ "$(dc ps --quiet api)" = "$api" ] || fail "a failed migration must not replace the API"
+https --fail -o /dev/null "https://$DOMAIN:$HTTPS/health" || fail "a failed migration must not stop the API"
+pass "a failed migration leaves the running version alone"
+
+nginx="$(dc ps --quiet nginx)"
+WG_SETTINGS_VERSION=next roll_out keep-database >/dev/null 2>&1 || fail "the next version does not start"
+[ "$(dc ps --quiet nginx)" != "$nginx" ] || fail "changed settings must replace Nginx"
+https --fail -o /dev/null "https://$DOMAIN:$HTTPS/health" || fail "the next version does not answer"
+pass "changed settings reach the containers"
 
 # A deployment can give the API a new address.
 api="$(dc ps --quiet api)"

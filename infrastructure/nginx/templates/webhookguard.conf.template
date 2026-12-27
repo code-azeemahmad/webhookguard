@@ -2,6 +2,9 @@
 # are substituted (NGINX_ENVSUBST_FILTER); nginx's own $variables are left untouched.
 # Development: plain HTTP. Production: ../tls/webhookguard.conf.template.
 include /etc/nginx/wg_upstreams.conf;
+map "" $wg_hsts {
+    default "";  # no header
+}
 
 # Unknown Host headers: drop the connection (prevents host-header poisoning, ADR-013).
 server {

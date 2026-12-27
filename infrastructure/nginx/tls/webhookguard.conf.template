@@ -2,6 +2,9 @@
 # are substituted (NGINX_ENVSUBST_FILTER); nginx's own $variables are left untouched.
 # Production: HTTPS (ADR-046). The certificate comes from the certbot service.
 include /etc/nginx/wg_upstreams.conf;
+map "" $wg_hsts {
+    default "max-age=31536000";
+}
 
 ssl_certificate     /certs/fullchain.pem;
 ssl_certificate_key /certs/privkey.pem;
@@ -30,6 +33,7 @@ server {
 server {
     listen 8443 ssl default_server;
     ssl_reject_handshake on;
+    # The right name in the handshake but another Host header: Nginx itself answers 421.
 }
 
 # Plain HTTP: certificate checks, and the way to HTTPS for people who type the address.
@@ -54,7 +58,7 @@ server {
     listen 8443 ssl;
     http2 on;
     server_name ${WG_SERVER_NAMES};
-    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Strict-Transport-Security $wg_hsts always;
 
     # Same limit as the application's MAX_REQUEST_SIZE; buffers sized so bodies are kept
     # in memory and never written to disk.

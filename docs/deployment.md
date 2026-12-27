@@ -47,28 +47,28 @@ One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.
 1. A server with 4 processors, 8 GB of memory and a current Linux, at a provider with a firewall and snapshots, in a region near the customers. Automatic security updates and clock synchronisation on; SSH with keys only.
 2. Provider's firewall, incoming: TCP 80 and 443 from everywhere, SSH from your own address only, nothing else. Use the provider's firewall: Docker's published ports bypass `ufw`.
 3. DNS: an `A` record for the name, for example `app.example.com`. No `AAAA` record: the server answers over IPv4 only.
-4. Docker with Compose 2.24.4 or newer, `git`, and `gh` 2.68 or newer, signed in (`gh auth login`). Give it an account or token that can only read.
-5. `sudo sysctl vm.overcommit_memory=1`, and the same line in `/etc/sysctl.conf`: Redis needs it to save reliably.
-6. Clone the repository. `cp .env.example .env && chmod 600 .env`, then:
+4. Docker with Compose 2.24.4 or newer, `git`, `python3`, `openssl`, and `gh` 2.68 or newer, signed in (`gh auth login`). Give it an account or token that can only read.
+5. Clone the repository. `cp .env.example .env && chmod 600 .env`, then:
    - replace every `change-me` with a value of its own (`openssl rand -hex 24`), and create `ENCRYPTION_KEYS` as described below;
-   - set `APP_ENV=production` (or `staging`), `WG_DOMAIN` and `WG_ACME_EMAIL`;
+   - set `APP_ENV=production` (or `staging`), `WG_DOMAIN`, `WG_ACME_EMAIL` and `COMPOSE_FILE` (see the end of the file);
    - for metrics, set `COMPOSE_PROFILES=monitoring`.
-7. Keep a copy of `.env` in a password manager. **Without `ENCRYPTION_KEYS`, a backup of the database cannot give the signing secrets back.**
-8. Deploy as below. The first run also gets the certificate.
+6. Keep a copy of `.env` in a password manager. **Without `ENCRYPTION_KEYS`, a backup of the database cannot give the signing secrets back.**
+7. Deploy as below. The first run also gets the certificate.
 
 ### Deploying a version
 1. `git fetch && git checkout <commit on main>`
 2. Copy both images with their digests from the summary of that commit's CI run into `.env` (`WG_BACKEND_IMAGE`, `WG_FRONTEND_IMAGE`).
 3. `scripts/deploy.sh`
 
-The script stops before changing anything if a setting is missing, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations, replaces what changed, and checks the address from outside the containers. Expect a short interruption, a matter of seconds, while the API or Nginx is replaced.
+The script stops before changing anything if a setting is missing, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, and the API and Nginx last. Captures are interrupted only during that last step, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
 
 **Going back:** check out the earlier commit, put its digests into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
 
 ### Afterwards
-- Every other command needs both files: `docker compose -f docker-compose.yml -f docker-compose.production.yml ps` (or `logs`). Start containers with the script only.
+- With `COMPOSE_FILE` in `.env`, `docker compose ps` and `docker compose logs` work as usual. Start containers with the script only.
+- Another domain: change DNS and `WG_DOMAIN`, stop Nginx (`docker compose stop nginx`), and deploy. The site is down until the script has a new certificate.
 - Grafana listens on the server itself. From your computer: `ssh -L 3001:127.0.0.1:3001 <server>`, then http://127.0.0.1:3001.
-- Certificate: checked twice a day. `certificate renewal failed` in the log of `certbot` needs attention within 30 days. Nginx uses a new one within an hour.
+- Certificate: checked twice a day. `certificate renewal failed` in the log of `certbot` needs attention within days; nobody is told yet, and Let's Encrypt sends no reminders. Nginx uses a new one within an hour.
 - Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
 
 ### Still open
@@ -81,7 +81,7 @@ Sending alerts and a check from outside; limiting outgoing connections; DNS serv
 
 **An ID belongs to one key for good.** Never rename it or use it again for another key: stored secrets name their key by its ID. A date works well.
 
-To change the key, apply each edit with `docker compose up -d --wait api worker` (`docker compose restart` keeps the old values):
+To change the key, apply each edit with `docker compose up -d --wait api worker`, or on a server with `scripts/deploy.sh` (`docker compose restart` keeps the old values):
 1. Add the new key at the end: `2026-12:…,2027-06:…`. Both processes can now read it.
 2. Put it first: `2027-06:…,2026-12:…`. New secrets use it.
 3. Encrypt the stored secrets again: `docker compose exec api python -m app.modules.signing.reencrypt`. It can run while the system is in use. It must exit with 0, and log `"failed": 0` and the new key's ID as `encryption_key_id`.
