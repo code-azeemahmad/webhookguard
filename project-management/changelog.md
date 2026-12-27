@@ -2,6 +2,12 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Daily limits (T047)
+### Added
+- Each customer can send 10,000 webhooks and 50 MB a day (UTC). Beyond that, captures get `429 DAILY_LIMIT_REACHED`. The overview shows today's usage and warns from 80%. `GET /usage`, migration `0021`, ADR-056.
+### Operations
+- Limits of a single customer: see "Limits of a customer" in `docs/deployment.md`.
+
 ## 2026-12-27 — Changing the password (T070)
 ### Added
 - The account page can change the password. This signs out all other browsers. `POST /auth/password`, 5 attempts in 15 minutes. ADR-055.

@@ -680,7 +680,7 @@
 
 **Limits:**
 - Accounts with slow destinations on different hosts can still occupy all workers together. More workers help; a limit per host cannot.
-- There is no quota for events or storage per day (T047).
+- There is no quota for events or storage per day (added in ADR-056).
 - **Customers whose destinations share a host are not served in turn** (found in both reviews). When a delivery ends, the same customer's next event starts within a second, while other customers' events come back only after 5 to 20 s. With a limit of 1, one customer with a backlog for a slow path on a shared host could therefore hold up the others there for as long as the backlog lasts. So the default is 2, above `TENANT_DELIVERY_LIMIT`: one customer alone cannot fill a host, but two accounts together can. With the default 2 workers the limit has no effect; it matters once there are more. Serving customers in turn needs a design of its own (T048).
 - While a host is busy, a long backlog for it costs a short transaction and an `outbox` row per event, again and again (at most 40 a second, the sweeper's rate) until T065 purges them.
 - A stolen API key can still use up the changes of the day, so that its owner cannot pause or delete endpoints until the key is revoked and the day ends.
@@ -764,7 +764,7 @@
 - Other providers cannot be checked yet.
 - An API from before T041 accepts everything unchecked (`docs/deployment.md`).
 
-**Rejected:** storing rejected requests with a mark. Anyone with the capture URL could fill the disk (there are no quotas yet, T047), and they could never be delivered: we would sign a forgery with the customer's secret.
+**Rejected:** storing rejected requests with a mark. Anyone with the capture URL could fill the disk (there were no quotas yet, T047), and they could never be delivered: we would sign a forgery with the customer's secret.
 
 **Reason:** FR-19, ADR-021, ADR-022, ADR-034, docs/security.md.
 
@@ -1101,8 +1101,24 @@
 
 **Reason:** ADR-015, ADR-033, ADR-054.
 
+### ADR-056: Daily limits per customer
+**Decided by the product owner (2026-12-27):** 10,000 webhooks and 50 MB a day for each customer, starting again at midnight UTC. New webhooks are refused at 100%; the dashboard warns from 80%. Limits can be raised for single customers.
+
+**Details (Claude, to be reviewed):**
+- **Headers and query strings count towards the 50 MB too,** because they take up the same disk. Without them, 10,000 webhooks with 32 KB of headers each would add 400 MB a day.
+- **Counted in PostgreSQL, in the transaction that stores the webhook** (table `daily_usage`). The count is exact, and is not lost with Redis. Captures at the same moment cannot pass the limit.
+- **The counter is changed last,** because one customer's captures wait for each other from there to the commit. They wait at most 2 s, like for an endpoint change (`503 ENDPOINT_BUSY`). Other customers are not affected.
+- **`429 DAILY_LIMIT_REACHED`** with the time until midnight in `Retry-After`. Senders that do not try again lose the webhook. Beyond the limit nothing is written.
+- **Duplicates do not count and are not refused:** the event is stored already.
+- **Limits of single customers** are two columns of `users` that the operator sets (`docs/deployment.md`). Empty means the default, so that a new default reaches everybody else.
+- **Not counted:** delivery attempts and replays. They have limits of their own (ADR-031, ADR-033).
+
+**Rejected:** counting in Redis (lost on a restart, and customers would get a second day); counting stored events on every capture (slower with every webhook).
+
+**Limit:** a customer at 100% every day still takes about 3 GB, an estimate. Watch the disk when many customers do.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption.
-- Numeric SLOs, daily event and storage quotas, and pricing.
+- Numeric SLOs and pricing.
 - Provider, region, domain, alert address, and secrets manager. Whether losing up to an hour is acceptable (ADR-049).

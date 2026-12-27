@@ -9,12 +9,14 @@ from app.modules.endpoints.models import WebhookEndpoint
 from app.modules.events.models import WebhookEvent
 from app.modules.outbox.models import OutboxRecord
 from app.modules.signing.models import EndpointSigningSecret
+from app.modules.usage.models import DailyUsage
 from app.modules.verification.models import EndpointVerificationSecret
 
 __all__ = [
     "ApiKey",
     "AuditLog",
     "Base",
+    "DailyUsage",
     "DeliveryAttempt",
     "EndpointSigningSecret",
     "EndpointVerificationSecret",

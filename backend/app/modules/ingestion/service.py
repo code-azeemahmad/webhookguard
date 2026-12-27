@@ -5,10 +5,13 @@ begins, and no network call happens inside it.
 """
 
 import asyncio
+import logging
+import math
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from http import HTTPStatus
 
 from sqlalchemy import func, text
@@ -26,8 +29,11 @@ from app.modules.ingestion.request_capture import CapturedRequest
 from app.modules.outbox.models import OutboxRecord
 from app.modules.outbox.repository import OutboxRepository
 from app.modules.security.signatures import SignedRequest
+from app.modules.usage.repository import DailyUsageRepository, day_of, next_day
 from app.modules.verification.check import CannotVerifyError, CaptureVerifier
 from app.modules.verification.service import verification_unavailable
+
+logger = logging.getLogger(__name__)
 
 # Providers retry 5xx with backoff, so events sent during a short pause usually arrive later.
 PAUSED_RETRY_AFTER_SECONDS = 60
@@ -58,6 +64,17 @@ def endpoint_busy() -> AppError:
         "This endpoint is being changed; retry shortly.",
         HTTPStatus.SERVICE_UNAVAILABLE,
         headers={"Retry-After": str(BUSY_RETRY_AFTER_SECONDS)},
+    )
+
+
+def daily_limit_reached(now: datetime) -> AppError:
+    """Not RATE_LIMITED: trying again in a moment does not help."""
+    wait = math.ceil((next_day(day_of(now)) - now).total_seconds())
+    return AppError(
+        "DAILY_LIMIT_REACHED",
+        "The daily limit of this account is reached. Try again after midnight UTC.",
+        HTTPStatus.TOO_MANY_REQUESTS,
+        headers={"Retry-After": str(wait)},
     )
 
 
@@ -111,6 +128,21 @@ class IngestionService:
         dedupe = await asyncio.to_thread(
             dedupe_key, target.dedupe_strategy, target.dedupe_header, request, verified=verified
         )
+        events = EventRepository(self._session, target.tenant)
+        counter = DailyUsageRepository(self._session, target.tenant)
+        # Looked at before anything is written, so that a flood beyond the limit costs little.
+        usage = await counter.on(day_of(now))
+        if usage.with_event(request.stored_size).exceeded:
+            original = (
+                None
+                if dedupe.key is None
+                else await events.find_by_dedupe_key(target.endpoint_id, dedupe.key)
+            )
+            if original is None:
+                raise await self._over_limit(target, now)
+            await self._session.rollback()
+            return IngestResult(event_id=original, duplicate=True)
+
         event = WebhookEvent(
             id=uuid.uuid4(),
             endpoint_id=target.endpoint_id,
@@ -130,7 +162,6 @@ class IngestionService:
             received_at=request.received_at,
             created_at=now,
         )
-        events = EventRepository(self._session, target.tenant)
         # A concurrent capture with the same key waits here for the first one to finish.
         async with self._busy_on_lock_timeout():
             inserted = await events.insert_unless_duplicate(event)
@@ -152,8 +183,19 @@ class IngestionService:
                 available_at=func.statement_timestamp(),
             )
         )
+        await self._session.flush()
+        # Last, because it makes the customer's other captures wait until the commit.
+        async with self._busy_on_lock_timeout():
+            usage = await counter.count(day_of(now), request.stored_size, limits=usage)
+        if usage.exceeded:  # by captures at the same moment
+            raise await self._over_limit(target, now)
         await self._session.commit()
         return IngestResult(event_id=event.id, duplicate=False)
+
+    async def _over_limit(self, target: CaptureTarget, now: datetime) -> AppError:
+        await self._session.rollback()
+        logger.info("daily_limit_reached", extra={"tenant_id": str(target.tenant.tenant_id)})
+        return daily_limit_reached(now)
 
     async def _verified(self, target: CaptureTarget, request: CapturedRequest) -> bool:
         """True: the signature is valid. False: the endpoint does not check any. Raises, and ends

@@ -58,6 +58,12 @@ class CapturedRequest:
     body: bytes
     received_at: datetime
 
+    @property
+    def stored_size(self) -> int:
+        """In bytes. Headers and the query string count too: they take up the same disk."""
+        headers = sum(len(name) + len(value) for name, value in self.headers)
+        return len(self.body) + len(self.query_string) + headers
+
 
 def _headers_too_large() -> AppError:
     return AppError(
