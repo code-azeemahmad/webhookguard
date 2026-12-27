@@ -1,13 +1,12 @@
-"""Counts the figures of the overview without getting in the way of captures (ADR-052).
+"""Counts figures without getting in the way of captures (ADR-052).
 
 Captures use the same few database connections, and counting takes longer the more webhooks a
 customer has.
 """
 
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
-from datetime import datetime
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from http import HTTPStatus
 
 from sqlalchemy import func, select
@@ -16,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.errors import AppError
 from app.db.tenancy import TenantContext
-from app.modules.analytics.repository import DeliveryFigures, DeliveryFiguresRepository
+from app.modules.analytics.repository import DeliveryFiguresRepository
 
 MAX_AT_ONCE = 3
 MAX_SECONDS = 5.0
@@ -57,15 +56,17 @@ class OverviewSlots:
             self._counting.discard(tenant_id)
 
 
-async def delivery_figures(
-    session: AsyncSession, slots: OverviewSlots, tenant: TenantContext, received_from: datetime
-) -> DeliveryFigures:
+@asynccontextmanager
+async def counting(
+    session: AsyncSession, slots: OverviewSlots, tenant: TenantContext
+) -> AsyncIterator[DeliveryFiguresRepository]:
+    """The only way to count: one place per customer, and not for long."""
     with slots.take(tenant.tenant_id):
         limit = f"{round(MAX_SECONDS * 1000)}ms"
         # Until the end of the transaction.
         await session.execute(select(func.set_config("statement_timeout", limit, True)))
         try:
-            return await DeliveryFiguresRepository(session, tenant).since(received_from)
+            yield DeliveryFiguresRepository(session, tenant)
         except DBAPIError as exc:
             if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:
                 raise period_too_large() from None

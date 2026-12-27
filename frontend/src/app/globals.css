@@ -16,6 +16,14 @@
   --color-waiting-wash: #fcf0d9;
   --color-dead: #a8261f;
   --color-dead-wash: #fbe7e5;
+  /* Areas and lines of charts. Every pair can be told apart with colour blindness; the text
+     colours above cannot (ADR-053). */
+  --color-chart-delivered: #5cb98a;
+  --color-chart-waiting: #d99000;
+  --color-chart-dead: #a8261f;
+  --color-chart-cancelled: #8a97a3;
+  --color-chart-median: #0b5c8a;
+  --color-chart-p95: #e76624;
   --font-sans: ui-sans-serif, system-ui, "Segoe UI", "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 }

@@ -23,14 +23,14 @@ Server-side cursor pagination. Filters: status, endpoint, date range, event ID. 
 Show request metadata and redacted headers/body, current state, generation, and chronological attempt timeline. Show bounded response excerpts and classified errors. Replay requires clear confirmation and preserves history.
 
 ### Analytics
-Events over time, success/failure, latency, retry frequency, dead-letter volume. Aggregate on backend.
+Events over time, success/failure, latency, retry frequency, dead-letter volume. Aggregate on backend. Implemented in T056 (ADR-053): four charts, a comparison of endpoints, and all values as a table.
 
 ## UI system
 - Next.js + React + TypeScript.
 - Tailwind CSS and shadcn/ui components.
 - TanStack Query for server state.
 - React Hook Form + Zod for forms.
-- Recharts for analytics.
+- Own SVG charts for analytics (ADR-053). Chart colours are the `chart-*` tokens; check new ones for colour blindness.
 
 ## UX and accessibility
 - Responsive layouts; usable at desktop and tablet widths.

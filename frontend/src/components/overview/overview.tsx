@@ -8,22 +8,15 @@ import { EventTable } from "@/components/events/event-table";
 import { addressOf } from "@/components/events/filters";
 import { duration } from "@/components/events/wording";
 import { ErrorAlert } from "@/components/ui/alert";
-import { Button, buttonStyle } from "@/components/ui/button";
+import { AsOf } from "@/components/ui/as-of";
+import { buttonStyle } from "@/components/ui/button";
 import { Time } from "@/components/ui/time";
 import { useEndpoints } from "@/lib/endpoints";
 import { useRecentEvents } from "@/lib/events";
-import { type Overview as Figures, type Period, PERIODS, useOverview } from "@/lib/overview";
+import { type Overview as Figures, useOverview } from "@/lib/overview";
 
-const PERIOD_NAMES: Record<Period, string> = {
-  "24h": "Last 24 hours",
-  "7d": "Last 7 days",
-  "30d": "Last 30 days",
-};
-const COUNT = new Intl.NumberFormat("en");
-
-function periodFrom(text: string | null): Period {
-  return PERIODS.find((period) => period === text) ?? "24h";
-}
+import { COUNT, successRate } from "./numbers";
+import { periodFrom, PeriodLinks } from "./period";
 
 export function Overview() {
   const period = periodFrom(useSearchParams().get("period"));
@@ -37,18 +30,7 @@ export function Overview() {
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h1 className="text-2xl font-semibold">Overview</h1>
-        <nav aria-label="Period" className="flex flex-wrap gap-1">
-          {PERIODS.map((choice) => (
-            <Link
-              key={choice}
-              href={`/overview?period=${choice}`}
-              aria-current={choice === period ? "true" : undefined}
-              className="rounded px-3 py-2 text-sm hover:bg-paper aria-[current=true]:bg-paper aria-[current=true]:font-semibold"
-            >
-              {PERIOD_NAMES[choice]}
-            </Link>
-          ))}
-        </nav>
+        <PeriodLinks chosen={period} hrefOf={(choice) => `/overview?period=${choice}`} />
       </div>
 
       <div className="mt-6 space-y-4">
@@ -56,19 +38,12 @@ export function Overview() {
         {overview.isPending && <p role="status">Loading figures…</p>}
         {overview.data && (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
-              <p role="status">
-                As of <Time value={new Date(overview.dataUpdatedAt).toISOString()} />
-                {overview.error && ". This may be out of date."}
-              </p>
-              <Button
-                variant="secondary"
-                pending={overview.isRefetching || recent.isRefetching}
-                onClick={refresh}
-              >
-                Refresh
-              </Button>
-            </div>
+            <AsOf
+              at={overview.dataUpdatedAt}
+              outdated={!!overview.error}
+              pending={overview.isRefetching || recent.isRefetching}
+              onRefresh={refresh}
+            />
             <FigureList figures={overview.data} />
           </>
         )}
@@ -115,11 +90,6 @@ function NothingYet() {
   );
 }
 
-/** Rounded down: a single failure must not look like 100%. */
-function percent(delivered: number, dead: number): string {
-  return `${Math.floor((delivered * 1000) / (delivered + dead)) / 10}%`;
-}
-
 function FigureList({ figures }: { figures: Figures }) {
   const { received, delivered, dead, waiting, cancelled, delivery_time_ms: time } = figures;
   const since = { received_from: figures.received_from };
@@ -130,7 +100,7 @@ function FigureList({ figures }: { figures: Figures }) {
         note={delivered + dead ? "Delivered, out of all delivered or failed" : "Nothing finished yet"}
         wide
       >
-        {delivered + dead ? percent(delivered, dead) : "–"}
+        {successRate(figures)}
       </Figure>
       <Figure
         name="Delivery time"

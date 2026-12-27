@@ -11,6 +11,7 @@ const SECTIONS = [
   { href: "/overview", label: "Overview" },
   { href: "/endpoints", label: "Endpoints" },
   { href: "/events", label: "Events" },
+  { href: "/analytics", label: "Analytics" },
   { href: "/api-keys", label: "API keys" },
 ] as const;
 
@@ -59,7 +60,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Link href="/overview" className="font-semibold">
             WebhookGuard
           </Link>
-          <nav aria-label="Main" className="flex gap-1">
+          <nav aria-label="Main" className="flex flex-wrap gap-1">
             {SECTIONS.map(({ href, label }) => (
               <Link
                 key={href}

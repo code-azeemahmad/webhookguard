@@ -3,8 +3,8 @@
 import { useSearchParams } from "next/navigation";
 
 import { ErrorAlert } from "@/components/ui/alert";
+import { AsOf } from "@/components/ui/as-of";
 import { Button } from "@/components/ui/button";
-import { Time } from "@/components/ui/time";
 import { useEndpoints } from "@/lib/endpoints";
 import { type EventFilters as Filters, useEvents } from "@/lib/events";
 
@@ -38,19 +38,12 @@ function Results({ filters }: { filters: Filters }) {
       <ErrorAlert error={events.error} onRetry={() => void events.refetch()} />
       {events.isPending && <p role="status">Loading events…</p>}
       {events.data && (
-        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
-          <p role="status">
-            As of <Time value={new Date(events.dataUpdatedAt).toISOString()} />
-            {events.error && ". This may be out of date."}
-          </p>
-          <Button
-            variant="secondary"
-            pending={events.isRefetching}
-            onClick={() => void events.refetch()}
-          >
-            Refresh
-          </Button>
-        </div>
+        <AsOf
+          at={events.dataUpdatedAt}
+          outdated={!!events.error}
+          pending={events.isRefetching}
+          onRefresh={() => void events.refetch()}
+        />
       )}
       {events.data?.length === 0 && (
         <p>

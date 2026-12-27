@@ -187,6 +187,7 @@ OPERATION_EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/auth/logout"): "acts on the presented session only",
     ("GET", "/api/v1/auth/me"): "returns the caller only",
     ("GET", "/api/v1/analytics/overview"): "the caller's counts only (test_analytics.py)",
+    ("GET", "/api/v1/analytics/report"): "the caller's counts only (test_analytics.py)",
     ("POST", "/webhooks/in/{token}"): "capture token identifies the endpoint (ADR-017 cat. 2)",
 }
 

@@ -156,19 +156,23 @@ With an API key, `request` and `response` are always `null`: only a dashboard se
 **`GET /analytics/overview`** (implemented, ADR-052) accepts a session or an API key. `period` is `24h` (default), `7d` or `30d`; anything else gets `422`. It counts the webhooks received in that period by their state now:
 ```json
 {"period": "24h", "received_from": "2026-12-26T10:00:00Z", "received": 12345, "delivered": 9999, "dead": 1,
- "waiting": 2340, "cancelled": 5, "success_rate": 0.9999, "delivery_time_ms": {"median": 840, "p95": 185000}}
+ "waiting": 2340, "cancelled": 5, "retried": 310, "success_rate": 0.9999, "delivery_time_ms": {"median": 840, "p95": 185000}}
 ```
 - `success_rate` is `delivered / (delivered + dead)`, from 0 to 1, or `null` if there are none.
 - `delivery_time_ms` is the time from receipt to successful delivery, retries included, or `null`. Replayed webhooks are left out.
 - `waiting` is `pending`, `processing` and `retry_scheduled` together.
+- `retried` counts those that needed more than one attempt since their last replay, or wait for the second one. They are in the other counts too.
 - Errors: `503 OVERVIEW_BUSY` with `Retry-After` while your figures, or those of several other customers, are being counted; `422 PERIOD_TOO_LARGE` if counting takes over 5 seconds.
 
-Not implemented (T056):
-- `GET /analytics/events`
-- `GET /analytics/delivery-success`
-- `GET /analytics/latency`
-
-Use database aggregation and bounded date ranges.
+**`GET /analytics/report`** (implemented, ADR-053) returns the same figures for each part of the period and for each endpoint. It takes `period` as above and, optionally, `endpoint_id`, which applies to everything in the answer:
+```json
+{"period": "24h", "received_from": "2026-12-26T10:00:00Z", "bucket_seconds": 3600,
+ "buckets": [{"starts_at": "2026-12-26T10:00:00Z", "received": 512, "…": "…"}],
+ "endpoints": [{"endpoint_id": "…", "received": 8123, "…": "…"}]}
+```
+- `buckets` are 24 of an hour (`24h`), 28 of six hours (`7d`) or 30 of a day (`30d`), oldest first, those without webhooks too. They are counted back from the time of the request, not from midnight.
+- `endpoints` has those that received something, the busiest first. Deleted ones are included. An `endpoint_id` that is not yours gives an empty report, as in the events list.
+- Errors are those of the overview. Only one of the two is counted at a time for each customer.
 
 ## Public ingestion
 `POST /webhooks/in/{token}` is unauthenticated by user session but authenticated by an unguessable capture token. Support additional HTTP methods only after defining provider requirements; other methods get `405`. Implemented in T020/T023 (ADR-020):
