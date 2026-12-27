@@ -123,7 +123,7 @@ WORKER_SIGNING_SECRET_SELECT = (
     "expires_at",
 )
 # What StalledEventRequeuer reads, and the outbox record it adds; what ExpiredEventPurger reads. It
-# can change no row.
+# can change no row, but it can delete events.
 SWEEPER_SELECT = {
     "webhook_events": (
         "id",

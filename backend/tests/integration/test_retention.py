@@ -9,13 +9,15 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from prometheus_client import CollectorRegistry
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.common.config import AppEnv, Settings
 from app.db.engine import create_sync_db_engine
 from app.modules.events.retention import ExpiredEventPurger
-from app.workers.sweeper import Sweeper
+from app.workers.sweeper import Sweeper, SweeperMetrics
 from tests.integration.seeding import seed_captures
 
 pytestmark = pytest.mark.integration
@@ -47,9 +49,9 @@ def _received(engine: Engine, event_id: uuid.UUID, days_ago: float, changes: str
 
 def _purge(engine: Engine, limit: int = 100) -> int:
     with Session(engine) as session:
-        count = ExpiredEventPurger(session).purge(KEEP, limit)
+        deleted = ExpiredEventPurger(session).purge(KEEP, limit)
         session.commit()
-    return count
+    return deleted.total()
 
 
 def _left(engine: Engine, table: str = "webhook_events", column: str = "id") -> set[uuid.UUID]:
@@ -160,6 +162,49 @@ def test_the_sweeper_deletes_several_batches_in_one_round(
     logged = [record for record in caplog.records if record.message == "events_deleted"]
     assert [record.count for record in logged] == [5]  # type: ignore[attr-defined]
     assert str(old[0]) not in json.dumps([record.getMessage() for record in caplog.records])
+
+
+def test_counts_what_was_deleted_by_state_also_when_a_later_batch_fails(
+    engine: Engine,
+    clean_database: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("app.workers.sweeper.PURGE_BATCH_SIZE", 2)
+    dead, waiting, remaining = seed_captures(clean_database, 3)
+    _received(engine, dead, 33, "status = 'dead'")
+    _received(engine, waiting, 32)
+    _received(engine, remaining, 31)
+    real, calls = ExpiredEventPurger.purge, []
+
+    def fail_second(self: ExpiredEventPurger, keep: timedelta, limit: int) -> object:
+        calls.append(limit)
+        if len(calls) == 2:
+            raise OperationalError("DELETE", {}, Exception("timeout"))
+        return real(self, keep, limit)
+
+    monkeypatch.setattr(ExpiredEventPurger, "purge", fail_second)
+    registry = CollectorRegistry()
+    beat = tmp_path / "beat"
+    sweeper = Sweeper(
+        sessionmaker(engine),
+        keep_events=KEEP,
+        heartbeat_path=beat,
+        metrics=SweeperMetrics(registry),
+    )
+
+    def counted(status: str) -> float | None:
+        return registry.get_sample_value("wg_events_deleted_total", {"status": status})
+
+    assert counted("dead") == 0  # there from the start, or the first ones would be missed
+    with caplog.at_level("INFO"), pytest.raises(OperationalError):
+        sweeper.purge()
+
+    assert (counted("dead"), counted("pending"), counted("delivered")) == (1, 1, 0)
+    assert [r.count for r in caplog.records if r.message == "events_deleted"] == [2]  # type: ignore[attr-defined]
+    assert _left(engine) == {remaining}
+    assert beat.exists()  # each batch is work done
 
 
 def test_uses_the_index_and_not_the_whole_table(engine: Engine, clean_database: str) -> None:

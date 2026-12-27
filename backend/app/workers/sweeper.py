@@ -21,6 +21,7 @@ from app.common.config import DEFAULT_EVENT_RETENTION_DAYS, SweeperSettings
 from app.common.metrics import add_heartbeat_age, new_registry, serve_metrics
 from app.db.engine import create_sync_db_engine
 from app.modules.delivery.recovery import StalledEventRequeuer
+from app.modules.events.models import EventStatus
 from app.modules.events.retention import ExpiredEventPurger
 from app.workers.celery_app import install_worker_logging
 from app.workers.heartbeat import touch
@@ -43,6 +44,8 @@ RESEND_MAX = timedelta(hours=1)
 # Small transactions, one after the other, but not for so long that due retries wait.
 PURGE_BATCH_SIZE = 200
 PURGE_MAX_SECONDS = 3.0
+# After a failed deletion. Sweeping goes on meanwhile.
+PURGE_RETRY_SECONDS = 60.0
 HEARTBEAT_PATH = Path("/tmp/sweeper-heartbeat")  # noqa: S108  # private tmpfs in the container
 # More than one wait plus the slowest statement (DB_STATEMENT_TIMEOUT_MS, 30 s).
 HEARTBEAT_MAX_AGE = timedelta(seconds=60)
@@ -54,7 +57,15 @@ class SweeperMetrics:
             "wg_events_requeued", "Stalled events and due retries queued again", registry=registry
         )
         self.deleted = Counter(
-            "wg_events_deleted", "Webhooks deleted after their retention period", registry=registry
+            "wg_events_deleted",
+            "Webhooks deleted after their retention period",
+            ["status"],
+            registry=registry,
+        )
+        for status in EventStatus:  # at 0 from the start, or increase() misses the first ones
+            self.deleted.labels(status.value)
+        self.purge_failures = Counter(
+            "wg_event_purge_failures", "Failed tries to delete old webhooks", registry=registry
         )
 
 
@@ -73,6 +84,7 @@ class Sweeper:
         self.stop = stop or threading.Event()
         self._heartbeat_path = heartbeat_path
         self._metrics = metrics or SweeperMetrics(CollectorRegistry())
+        self._purge_not_before = 0.0
 
     def sweep_once(self) -> int:
         with self._sessions() as session:
@@ -87,17 +99,36 @@ class Sweeper:
         """Delete expired webhooks until none are left or the time for one round is up."""
         deadline = time.monotonic() + PURGE_MAX_SECONDS
         total = 0
-        while not self.stop.is_set():
-            with self._sessions() as session:
-                count = ExpiredEventPurger(session).purge(self._keep_events, PURGE_BATCH_SIZE)
-                session.commit()
-            total += count
-            if count < PURGE_BATCH_SIZE or time.monotonic() >= deadline:
-                break
-        self._metrics.deleted.inc(total)
-        if total:
-            logger.info("events_deleted", extra={"count": total})
+        try:
+            while not self.stop.is_set():
+                with self._sessions() as session:
+                    deleted = ExpiredEventPurger(session).purge(self._keep_events, PURGE_BATCH_SIZE)
+                    session.commit()
+                touch(self._heartbeat_path)
+                for status, count in deleted.items():
+                    self._metrics.deleted.labels(status.value).inc(count)
+                total += deleted.total()
+                if deleted.total() < PURGE_BATCH_SIZE or time.monotonic() >= deadline:
+                    break
+        finally:  # earlier batches are gone, also when a later one fails
+            if total:
+                logger.info("events_deleted", extra={"count": total})
         return total
+
+    def purge_if_due(self) -> None:
+        """Purge, unless it failed just now. A database error must not hold up due retries."""
+        if time.monotonic() < self._purge_not_before:
+            return
+        try:
+            self.purge()
+        except SQLAlchemyError as exc:
+            self._purge_not_before = time.monotonic() + PURGE_RETRY_SECONDS
+            self._metrics.purge_failures.inc()
+            logger.log(
+                db_error_level(exc),
+                "purge_failed",
+                extra={**describe_db_error(exc), "retry_in_seconds": PURGE_RETRY_SECONDS},
+            )
 
     def run(self) -> None:
         """Sweep until ``stop`` is set. Survives database outages; other errors propagate."""
@@ -105,7 +136,6 @@ class Sweeper:
         while not self.stop.is_set():
             try:
                 self.sweep_once()
-                self.purge()
             except SQLAlchemyError as exc:
                 db_errors += 1
                 delay = db_error_wait(db_errors)
@@ -118,6 +148,7 @@ class Sweeper:
                 continue
             db_errors = 0
             touch(self._heartbeat_path)
+            self.purge_if_due()
             self.wait(POLL_INTERVAL_SECONDS)
 
     def wait(self, seconds: float) -> None:

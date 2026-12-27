@@ -999,6 +999,8 @@
 
 **Limits:**
 - Backups keep deleted events for about five more weeks (ADR-049).
+- A replay does not extend the period: an event replayed on its last day may be deleted before all its retries are over.
+- A failed deletion is tried again after a minute and never holds up retries (alert `OldWebhooksNotDeleted`). `DeadEvents` counts deleted dead events, so that they do not hide new ones.
 - PostgreSQL reuses the space for new events, but does not give it back to the disk.
 - Audit records are kept without limit: their period is not decided. So are sessions and revoked API keys (T015).
 - The dashboard does not mention the period yet.

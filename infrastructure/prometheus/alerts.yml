@@ -43,11 +43,21 @@ groups:
         annotations:
           summary: Events could not leave our system for 10 minutes, and none got through.
       - alert: DeadEvents
-        expr: max(wg_events_dead) - max(wg_events_dead offset 1h) > 100
+        # Old dead events are deleted (ADR-050), which must not hide new ones.
+        expr: >-
+          max(wg_events_dead) - max(wg_events_dead offset 1h)
+          + (sum(increase(wg_events_deleted_total{status="dead"}[1h])) or vector(0)) > 100
         for: 1m
         labels: {severity: warning}
         annotations:
-          summary: "{{ $value }} more events were given up than an hour ago."
+          summary: '{{ $value | printf "%.0f" }} more events were given up than an hour ago.'
+      - alert: OldWebhooksNotDeleted
+        # Tried once a minute after a failure.
+        expr: sum(increase(wg_event_purge_failures_total[15m])) > 5
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: Deleting webhooks past their retention period keeps failing.
 
   - name: processes
     rules:

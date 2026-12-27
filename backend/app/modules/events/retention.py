@@ -5,7 +5,7 @@ tenant code guard. The database deletes an event's attempts and outbox records w
 come from the database clock. Callers own the transaction.
 """
 
-import uuid
+from collections import Counter
 from datetime import timedelta
 
 from sqlalchemy import and_, delete, func, not_, select
@@ -23,11 +23,12 @@ class ExpiredEventPurger:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def purge(self, keep: timedelta, limit: int) -> int:
-        """Delete up to ``limit`` events, the oldest first; return how many."""
-        return len(self._session.execute(self.statement(keep, limit)).all())
+    def purge(self, keep: timedelta, limit: int) -> Counter[EventStatus]:
+        """Delete up to ``limit`` events, the oldest first; return how many in each state."""
+        statuses = self._session.execute(self.statement(keep, limit)).scalars()
+        return Counter(EventStatus(status) for status in statuses)
 
-    def statement(self, keep: timedelta, limit: int) -> ReturningDelete[tuple[uuid.UUID]]:
+    def statement(self, keep: timedelta, limit: int) -> ReturningDelete[EventStatus]:
         # A request on its way still gets its result recorded; the event goes in a later round.
         being_sent = and_(
             WebhookEvent.status == EventStatus.PROCESSING, WebhookEvent.lease_expires_at > _NOW
@@ -43,5 +44,5 @@ class ExpiredEventPurger:
         return (
             delete(WebhookEvent)
             .where(WebhookEvent.id.in_(expired), not_(being_sent))
-            .returning(WebhookEvent.id)
+            .returning(WebhookEvent.status)
         )
