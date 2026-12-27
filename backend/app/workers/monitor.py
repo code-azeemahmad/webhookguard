@@ -64,7 +64,7 @@ def _metrics(s: DeliverySnapshot) -> list[Metric]:
         _gauge("wg_events_dead", "Events given up, until they are replayed", s.dead),
         _gauge(
             "wg_expired_lease_oldest_age_seconds",
-            "How long the oldest unfinished delivery has been overdue",
+            "How long the oldest unfinished delivery has waited to be queued again",
             s.oldest_expired_lease_seconds,
         ),
         _gauge(

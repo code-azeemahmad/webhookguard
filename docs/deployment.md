@@ -35,7 +35,7 @@
 
 - **Dashboard (ADR-041):** `frontend`, on the internal `web` network with Nginx only. It needs no configuration or secrets. After upgrading, recreate Nginx too, so that it loads the new routes.
 
-- **Metrics and alerts (ADR-042):** `docker compose --profile monitoring up --build --wait` adds `monitor`, `prometheus` and `grafana` (about 0.7 GB of memory). Grafana: http://localhost:3001, user `admin`, password `WG_GRAFANA_ADMIN_PASSWORD`, on this computer only (`GRAFANA_PORT`). To stop them, name the profile again: `docker compose --profile monitoring stop monitor prometheus grafana`.
+- **Metrics and alerts (ADR-042):** `docker compose --profile monitoring up --build --wait` adds `monitor`, `prometheus` and `grafana` (about 0.7 GB of memory). Grafana: http://127.0.0.1:3001 (not `localhost`, or the browser also sends it the dashboard's session cookie), user `admin`, password `WG_GRAFANA_ADMIN_PASSWORD`, on this computer only (`GRAFANA_PORT`). To stop them, name the profile again: `docker compose --profile monitoring stop monitor prometheus grafana`.
 - **Upgrading to T060:** on an existing volume, create the monitor's role by hand first, even without the profile: `migrate` fails without it. As described for the dispatcher above, with `WG_MONITOR_DB_USER`/`WG_MONITOR_DB_PASSWORD`. Compose also needs `WG_GRAFANA_ADMIN_PASSWORD` in `.env`. Migration `0016` stops writes, and so captures and deliveries, while its two indexes are built.
 
 ## Encryption keys
@@ -82,11 +82,13 @@ Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Aler
 | `Backlog` | More workers (`WORKER_CONCURRENCY`), or many slow destinations at once: see "Delivery duration" |
 | `StuckDeliveries` | The sweeper: `sweep_failed` in its log |
 | `OwnFailures` | `delivery_not_sent` in the worker's log; workers that are killed or run out of memory |
+| `NothingCanBeSent` | As for `OwnFailures`: the egress proxy or an encryption key |
 | `DeadEvents` | Which endpoints fail. One customer's destination can be enough. Dead events can be replayed |
 | `NoWorkerConnected` | The worker's log: Redis unreachable, wrong password, or `worker_database_check_failed` |
 | `QueueUnreachable` | Redis: running, out of memory, password. Captures go on and wait in the outbox |
 | `ProcessNotReporting` | `docker compose ps`: the process named in the alert is down |
 | `ProcessStuck` | The log of that process: usually PostgreSQL is unreachable or a grant is missing |
+| `DeliveryStateUnknown` | The monitor's log: `monitor_read_failed`. With SQLSTATE `57014`, its queries take over 5 s. The alerts on deliveries cannot fire meanwhile |
 | `CapturesFailing` | **Webhooks are being refused.** The API's log, PostgreSQL, disk space |
 | `CapturesSlow`, `DatabasePoolFull` | Slow statements or locks in PostgreSQL; `DB_POOL_SIZE` |
 

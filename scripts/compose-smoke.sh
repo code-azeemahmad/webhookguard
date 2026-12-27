@@ -719,8 +719,8 @@ contains "$(curl -s "$BASE/metrics")" "wg_" && fail "nginx must not serve metric
 pass "metrics name no customer, event or secret, and are not reachable through nginx"
 
 [ "$(networks_of monitor)" = "${PROJECT}_backend ${PROJECT}_monitoring " ] || fail "monitor networks: '$(networks_of monitor)'"
-[ "$(networks_of prometheus)" = "${PROJECT}_monitoring " ] || fail "prometheus networks: '$(networks_of prometheus)'"
-[ "$(networks_of grafana)" = "${PROJECT}_monitoring ${PROJECT}_operators " ] || fail "grafana networks: '$(networks_of grafana)'"
+[ "$(networks_of prometheus)" = "${PROJECT}_dashboards ${PROJECT}_monitoring " ] || fail "prometheus networks: '$(networks_of prometheus)'"
+[ "$(networks_of grafana)" = "${PROJECT}_dashboards ${PROJECT}_operators " ] || fail "grafana networks: '$(networks_of grafana)'"
 [ "$(docker port "$(dc ps -q grafana)")" = "3000/tcp -> 127.0.0.1:${GRAFANA_PORT}" ] \
   || fail "grafana must listen on this computer only: $(docker port "$(dc ps -q grafana)")"
 for unused in REDIS_URL SECRET_KEY ENCRYPTION_KEYS; do

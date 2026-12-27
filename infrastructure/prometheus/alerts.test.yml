@@ -123,6 +123,11 @@ tests:
       - {series: 'wg_heartbeat_age_seconds{job="sweeper"}', values: '5x40'}
     alert_rule_test:
       - eval_time: 5m
+        alertname: DeliveryStateUnknown
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "The state of deliveries is unknown, so other alerts may be missing."}
+      - eval_time: 5m
         alertname: NoWorkerConnected
         exp_alerts:
           - exp_labels: {severity: critical}
@@ -156,20 +161,65 @@ tests:
   - name: Redis refuses the dispatcher
     interval: 15s
     input_series:
-      - {series: 'wg_outbox_publish_failures_total{job="dispatcher"}', values: '0x8 1+1x40'}
+      - {series: 'wg_outbox_publish_failures_total{job="dispatcher"}', values: '0x8 1+1x60'}
+      - {series: 'wg_outbox_published_total{job="dispatcher"}', values: '7x70'}
     alert_rule_test:
       - {eval_time: 1m, alertname: QueueUnreachable, exp_alerts: []}
-      - eval_time: 6m
+      - eval_time: 9m
         alertname: QueueUnreachable
         exp_alerts:
           - exp_labels: {severity: critical}
             exp_annotations: {summary: The dispatcher cannot send events to Redis.}
+
+  - name: a short interruption of Redis with nothing else to send
+    interval: 15s
+    input_series:
+      - {series: 'wg_outbox_publish_failures_total{job="dispatcher"}', values: '0x8 1x60'}
+      - {series: 'wg_outbox_published_total{job="dispatcher"}', values: '7x70'}
+    alert_rule_test:
+      - {eval_time: 3m, alertname: QueueUnreachable, exp_alerts: []}
+      - {eval_time: 5m, alertname: QueueUnreachable, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: QueueUnreachable, exp_alerts: []}
+      - {eval_time: 10m, alertname: QueueUnreachable, exp_alerts: []}
+
+  - name: one failed capture in a quiet night
+    interval: 15s
+    input_series:
+      - {series: 'wg_http_requests_total{route="/webhooks/in/{token}",status="503"}', values: '4x10 5x40'}
+      - {series: 'wg_http_requests_total{route="/webhooks/in/{token}",status="202"}', values: '9x50'}
+    alert_rule_test:
+      - {eval_time: 6m, alertname: CapturesFailing, exp_alerts: []}
+
+  - name: the proxy is down and there is one event, tried again every 5 minutes
+    interval: 15s
+    input_series:
+      - {series: 'wg_attempts_recent{outcome="not_sent"}', values: '1x19 0 1x19 0 1x19 0 1x19 0 1x19'}
+      - {series: 'wg_attempts_recent{outcome="succeeded"}', values: '0x100'}
+      - {series: 'wg_attempts_recent{outcome="failed"}', values: '0x100'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: NothingCanBeSent, exp_alerts: []}
+      - eval_time: 15m
+        alertname: NothingCanBeSent
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Events could not leave our system for 10 minutes, and none got through."}
+
+  - name: the proxy failed once, and the next try got through
+    interval: 15s
+    input_series:
+      - {series: 'wg_attempts_recent{outcome="not_sent"}', values: '1x20 0x60'}
+      - {series: 'wg_attempts_recent{outcome="succeeded"}', values: '0x20 1x20 0x40'}
+      - {series: 'wg_attempts_recent{outcome="failed"}', values: '0x81'}
+    alert_rule_test:
+      - {eval_time: 11m, alertname: NothingCanBeSent, exp_alerts: []}
+      - {eval_time: 19m, alertname: NothingCanBeSent, exp_alerts: []}
 
   - name: captures fail, are slow, and the pool is full
     interval: 15s
     input_series:
       - {series: 'wg_http_requests_total{route="/webhooks/in/{token}",status="202"}', values: '0+90x60'}
       - {series: 'wg_http_requests_total{route="/webhooks/in/{token}",status="503"}', values: '0+10x60'}
+      - {series: 'wg_http_requests_total{route="/webhooks/in/{token}",status="404"}', values: '0+99999x60'}
       - {series: 'wg_http_request_duration_seconds_bucket{route="/webhooks/in/{token}",le="1.0"}', values: '0+50x60'}
       - {series: 'wg_http_request_duration_seconds_bucket{route="/webhooks/in/{token}",le="2.5"}', values: '0+100x60'}
       - {series: 'wg_http_request_duration_seconds_bucket{route="/webhooks/in/{token}",le="+Inf"}', values: '0+100x60'}

@@ -32,6 +32,16 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "{{ $value }} of the last 5 minutes' attempts failed through our own fault."
+      - alert: NothingCanBeSent
+        # OwnFailures needs several events. This also notices when the only one cannot leave.
+        # Each is tried again after 5 minutes, so look back over more than that.
+        expr: >-
+          max_over_time(sum(wg_attempts_recent{outcome="not_sent"})[10m:15s]) > 0
+          and on() max_over_time(sum(wg_attempts_recent{outcome=~"succeeded|failed"})[10m:15s]) == 0
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: Events could not leave our system for 10 minutes, and none got through.
       - alert: DeadEvents
         expr: max(wg_events_dead) - max(wg_events_dead offset 1h) > 100
         for: 1m
@@ -48,8 +58,11 @@ groups:
         annotations:
           summary: No worker is running and connected to Redis.
       - alert: QueueUnreachable
-        expr: sum(increase(wg_outbox_publish_failures_total[5m])) > 0
-        for: 2m
+        # Longer than its window: one failure that is made good must not count.
+        expr: >-
+          sum(increase(wg_outbox_publish_failures_total[3m])) > 0
+          and on() sum(increase(wg_outbox_published_total[3m])) == 0
+        for: 4m
         labels: {severity: critical}
         annotations:
           summary: The dispatcher cannot send events to Redis.
@@ -70,13 +83,23 @@ groups:
         annotations:
           summary: "The {{ $labels.job }} process runs but has done nothing for 2 minutes."
 
+      - alert: DeliveryStateUnknown
+        # Without these numbers, the alerts on deliveries cannot fire.
+        expr: absent(wg_events_due)
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: The state of deliveries is unknown, so other alerts may be missing.
+
   - name: api
     rules:
       - alert: CapturesFailing
-        # Webhooks are refused: providers that do not retry lose them.
+        # Webhooks are refused: providers that do not retry lose them. Refusals (4xx) are left
+        # out, or anyone could hide failures by sending made-up addresses.
         expr: >-
           sum(rate(wg_http_requests_total{route="/webhooks/in/{token}",status=~"5.."}[5m]))
-          / sum(rate(wg_http_requests_total{route="/webhooks/in/{token}"}[5m])) > 0.01
+          / sum(rate(wg_http_requests_total{route="/webhooks/in/{token}",status=~"200|202|5.."}[5m])) > 0.01
+          and on() sum(increase(wg_http_requests_total{route="/webhooks/in/{token}",status=~"5.."}[5m])) > 2
         for: 2m
         labels: {severity: critical}
         annotations:

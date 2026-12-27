@@ -150,7 +150,7 @@ MONITOR_SELECT = {
     ),
     "webhook_endpoints": ("id", "user_id", "paused_at", "deleted_at"),
     "users": ("id", "is_active"),
-    "outbox": ("created_at", "published_at"),
+    "outbox": ("id", "event_id", "created_at", "available_at", "published_at"),
     "delivery_attempts": ("status", "completed_at", "duration_ms"),
 }
 

@@ -60,7 +60,7 @@ async def test_requests_are_counted_by_route_never_by_path(app: FastAPI) -> None
 
     text = _text(_metrics(app).registry)
     assert "wg_http_requests_total{" in text
-    assert "wg_http_request_duration_seconds_bucket{" in text
+    assert "wg_http_request_duration_seconds_bucket{" not in text  # refused: 404
     assert TOKEN not in text and "hidden" not in text
 
 
@@ -68,6 +68,7 @@ async def test_errors_count_and_healthy_checks_do_not(app: FastAPI) -> None:
     await _call(app, "GET", "/broken")
     await _call(app, "GET", "/health")
 
+    assert "wg_http_request_duration_seconds_bucket{" in _text(_metrics(app).registry)
     assert _requests(app, method="GET", route="/broken", status="500") == 1
     assert _requests(app, method="GET", route="/health", status="200") is None
 

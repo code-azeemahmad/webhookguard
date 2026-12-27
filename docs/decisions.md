@@ -865,8 +865,9 @@
 - **A monitor process** (`app/workers/monitor.py`) reads the state of deliveries from PostgreSQL every 15 seconds: events due, scheduled, in progress and dead, expired leases, the outbox, and the attempts of the last 5 minutes with their duration. PostgreSQL is the authority (ADR-002), so nothing is lost when a process crashes. It has its own database role, which reads states and times only: no payloads, destinations or email addresses. Nothing depends on the monitor.
 - **Counters in the processes** only for what PostgreSQL does not know: requests, answer times and pool use of the API; publish failures and lost claims of the dispatcher; events queued again by the sweeper.
 - **Heartbeats:** every background process exposes the age of its health-check file. A process that runs but does no work is therefore noticed. For the worker, a fresh file means that it is connected to Redis (ADR-023).
-- **A port of its own (9100)** on the internal `monitoring` network. Nginx never forwards to it. Prometheus is on that network only.
-- **Prometheus and Grafana are optional:** the Compose profile `monitoring`. Prometheus keeps 15 days, up to 1 GB. Grafana needs a password, listens on this computer only and keeps nothing: its dashboard comes from the repository.
+- **A port of its own (9100)**, not published and never forwarded to by Nginx. Prometheus reaches it over the internal `monitoring` network, and Grafana reaches Prometheus over another one (`dashboards`), so Grafana and the application cannot reach each other.
+- **Limited reading:** pending events of held endpoints are never read, and counting stops at 10,000 pending events per endpoint and 100,000 outbox records, so that one customer's backlog of captures does not make the monitor too slow. Overdue retries of held endpoints are still read. If the monitor does get too slow, `DeliveryStateUnknown` says so.
+- **Prometheus and Grafana are optional:** the Compose profile `monitoring`. Prometheus keeps 15 days, up to 1 GB. Grafana needs a password, listens on this computer only, refuses the placeholder password and keeps nothing: its dashboard comes from the repository.
 - **Labels** never name an event, customer, endpoint, path or address (NFR-08).
 - **Alerts** (`infrastructure/prometheus/alerts.yml`) have starting values, because the product has no targets yet. They have tests of their own. A single customer's broken destination does not raise the alerts on backlog or our own failures: customers wait in turn by design (ADR-029).
 - **New dependency:** `prometheus-client`. Migration `0016` adds two partial indexes.
@@ -879,7 +880,8 @@
 - A replayed event counts as waiting since it was first received.
 - The age of the outbox is measured from `created_at`, not from `available_at` as planned in T060: every failed try moves `available_at` into the future.
 - The API's counters are per process. With several server processes in one container, `prometheus-client` needs its multiprocess mode.
-- Grafana's port needs a normal Docker network, so Grafana itself could reach the internet. Its update checks, news, statistics and plugin downloads are off.
+- Port 9100 has no password and listens on every network of its container, so a neighbour such as Nginx or the egress proxy could read the numbers if it were taken over. They name no customer.
+- Grafana's port needs a network that is not internal. **Grafana can reach the internet:** address translation is off on that network, which makes it harder on some servers, but under WSL it had no effect. A firewall belongs to T064. Its update checks, news, statistics and plugin installation are off too.
 
 **Reason:** FR-24, NFR-08, ADR-002, ADR-024, ADR-029.
 

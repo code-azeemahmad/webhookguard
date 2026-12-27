@@ -29,7 +29,7 @@ cp .env.example .env                   # then replace every change-me value
 docker compose up --build --wait
 curl http://localhost:8080/health       # dashboard: http://localhost:8080
 
-# The same with metrics and alerts: Grafana on http://localhost:3001 (user admin,
+# The same with metrics and alerts: Grafana on http://127.0.0.1:3001 (user admin,
 # WG_GRAFANA_ADMIN_PASSWORD from .env)
 docker compose --profile monitoring up --build --wait
 

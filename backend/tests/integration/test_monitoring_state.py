@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.common.config import AppEnv, Settings
 from app.db.engine import create_sync_db_engine
+from app.modules.monitoring import state
 from app.modules.monitoring.state import DeliverySnapshot, DeliveryStateReader
 from tests.integration.seeding import seed_captures
 
@@ -56,24 +57,34 @@ def test_an_empty_system(engine: Engine) -> None:
 def test_events_are_counted_by_what_they_wait_for(engine: Engine, clean_database: str) -> None:
     ids = seed_captures(clean_database, 7)
     states = [DUE_RETRY, LATER_RETRY, LIVE, CRASHED, "status = 'dead'"]
-    for event_id, state in zip(ids, states, strict=False):
-        _set(engine, event_id, state)
+    for event_id, wanted in zip(ids, states, strict=False):
+        _set(engine, event_id, wanted)
 
     snapshot = _read(engine)
 
     assert snapshot.due == {"pending": 2, "retry_scheduled": 1, "processing": 1}
     assert (snapshot.scheduled, snapshot.in_progress, snapshot.dead) == (1, 1, 1)
-    assert 599 < snapshot.oldest_expired_lease_seconds < 660
     assert snapshot.outbox_waiting == 7
+    # Queued again: it waits for its turn, which is no fault of ours.
+    assert snapshot.oldest_expired_lease_seconds == 0
+
+    _execute(engine, "UPDATE outbox SET published_at = now() + interval '1 second'")
+    assert 599 < _read(engine).oldest_expired_lease_seconds < 660
 
 
 @pytest.mark.parametrize(
-    "hold", ["UPDATE webhook_endpoints SET paused_at = now()", "UPDATE users SET is_active = false"]
+    "hold",
+    [
+        "UPDATE webhook_endpoints SET paused_at = now()",
+        "UPDATE webhook_endpoints SET deleted_at = now()",
+        "UPDATE users SET is_active = false",
+    ],
 )
 def test_held_events_are_not_due(engine: Engine, clean_database: str, hold: str) -> None:
     ids = seed_captures(clean_database, 3)
     _set(engine, ids[0], DUE_RETRY)
     _set(engine, ids[1], CRASHED)
+    _execute(engine, "UPDATE outbox SET published_at = now() + interval '1 second'")
     _execute(engine, hold)
 
     snapshot = _read(engine)
@@ -112,3 +123,27 @@ def test_recent_attempts(engine: Engine, clean_database: str) -> None:
     assert snapshot.durations["0.5"] == pytest.approx(0.2)
     # Requests that were sent: our own failures do not count as deliveries.
     assert 29 < snapshot.last_attempt_seconds < 60
+
+
+def test_a_long_backlog_is_cut_short_and_a_held_one_never_read(
+    engine: Engine, clean_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.dialects import postgresql
+
+    monkeypatch.setattr(state, "MAX_PENDING_PER_ENDPOINT", 2)
+    monkeypatch.setattr(state, "MAX_OUTBOX", 3)
+    seed_captures(clean_database, 4)
+
+    snapshot = _read(engine)
+    assert (snapshot.due["pending"], snapshot.outbox_waiting) == (2, 3)
+
+    _execute(engine, "UPDATE webhook_endpoints SET paused_at = now()")
+    with Session(engine) as session:
+        query = DeliveryStateReader._pending().compile(
+            dialect=postgresql.dialect(),  # type: ignore[no-untyped-call]
+            compile_kwargs={"literal_binds": True},
+        )
+        session.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = "\n".join(session.execute(text(f"EXPLAIN ANALYZE {query}")).scalars())
+    [scan] = [line for line in plan.splitlines() if "on webhook_events" in line]
+    assert "never executed" in scan, plan
