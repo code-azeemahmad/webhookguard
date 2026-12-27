@@ -2,12 +2,12 @@
 
 ## Current state
 - Milestones 0–4 complete (reconnaissance, backend foundation, identity and tenant boundary, endpoint lifecycle, durable ingestion). Milestone numbering follows `docs/implementation-plan.md`.
-- PRs #1–#47 are merged. #2–#10 had merged into each other's branches; #11 brought all of that work (T010–T025) to `main` on 2026-12-26. New branches start from `main`.
+- PRs #1–#53 are merged. #2–#10 had merged into each other's branches; #11 brought all of that work (T010–T025) to `main` on 2026-12-26. New branches start from `main`.
 - Milestones 5, 6 and 7 complete: outbox and workers, delivery engine, retry and recovery (T024, T025, T030–T037). Also done: T044 (rate limits, limits on deliveries per customer and per destination host).
 - The worker delivers captured events and records every attempt. Failed ones are retried with growing, random delays; `410` and blocked destinations are not. Finished events can be replayed.
 
 ## Current milestone
-**Milestone 8 — Security hardening**: in progress. Done: T044 (ADR-029, ADR-033), T042 (ADR-034), T041 (ADR-036), T040 (ADR-037), T043 (ADR-038). API keys may replay but not change destinations. T061 (ADR-039) and T046 (ADR-040) and T045 are also done. ADR-038 to ADR-041 were approved on 2026-12-27. T047 (ADR-056) and T049 (ADR-057) too. Left: T048 (serving customers in turn on a busy host).
+**Milestone 8 — Security hardening**: in progress. Done: T044 (ADR-029, ADR-033), T042 (ADR-034), T041 (ADR-036), T040 (ADR-037), T043 (ADR-038). API keys may replay but not change destinations. T061 (ADR-039) and T046 (ADR-040) and T045 are also done. ADR-038 to ADR-041 were approved on 2026-12-27. T047 (ADR-056) and T049 (ADR-057) too. Left: T048 (serving customers in turn on a busy host), which has no effect until there are more than 2 workers.
 
 Completed milestones:
 - **Milestone 1 — Backend foundation**: T001–T005 (PR #1).

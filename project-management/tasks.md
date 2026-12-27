@@ -46,7 +46,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T045 Complete tenant isolation and security test matrix. Tests done: other customers (`RESOURCE_FAMILIES`) and bad credentials, both for every operation. Row-level security was approved for later: T069 (`docs/rls-review.md`). Includes the PostgreSQL row-level security design review deferred by ADR-017 (worker/dispatcher/sweeper bypass, per-transaction tenant setting).
 - [x] T046 Audit logins and logouts, and log failed logins. `done` (ADR-040). Open: showing customers failed logins to their account.
 - [x] T047 Daily limits per customer: 10,000 webhooks and 50 MB, others for single customers. `done` (ADR-056)
-- [ ] T048 Serve customers in turn when they share a busy destination host. Today the customer being served can keep its place (ADR-033). Needs a design, probably with a schema change.
+- [ ] T048 Serve customers in turn when they share a busy destination host. Today the customer being served can keep its place (ADR-033). Needs a design, probably with a schema change. **Wait until there are more than 2 workers:** with 2 the limit per host (2) is never reached, so it would change nothing. Do it before raising `WORKER_CONCURRENCY` above `DESTINATION_HOST_LIMIT`.
 - [x] T049 Let customers name more fields to hide, for each endpoint. `done` (ADR-057)
 
 ## Frontend

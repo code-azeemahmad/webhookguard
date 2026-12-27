@@ -12,7 +12,7 @@ WebhookGuard is a multi-tenant webhook reliability SaaS that durably captures in
 
 ## Planned stack
 
-- Backend: Python, Fastapi, SQLAlchemy 2.x, Alembic, Pydantic v2
+- Backend: Python, FastAPI, SQLAlchemy 2.x, Alembic, Pydantic v2
 - Data and jobs: PostgreSQL, Redis, Celery, Celery Beat
 - Frontend: Next.js, React, TypeScript, Tailwind CSS, shadcn/ui, TanStack Query, React Hook Form, Zod, Recharts
 - Operations: Docker, Docker Compose, Nginx, GitHub Actions, Prometheus, Grafana, k6
