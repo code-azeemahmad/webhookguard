@@ -8,6 +8,10 @@ All notable project changes should be recorded here. Use date and concise Added/
 ### Operations
 - PostgreSQL's container gets 256 MB of shared memory instead of 64 MB. A manual `VACUUM` of a large table failed with less.
 
+## 2026-12-27 — Stopping during a backup
+### Fixed
+- The backup container could end before restic had removed its lock, in about one of four stops during a backup. The lock then held up cleaning up old backups for up to 30 minutes. Found by the production smoke test.
+
 ## 2026-12-27 — Audit records are deleted after one year
 ### Added
 - The sweeper deletes API keys a year after they were revoked. ADR-051. Migration `0019`.
