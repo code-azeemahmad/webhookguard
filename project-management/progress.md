@@ -2,12 +2,12 @@
 
 ## Current state
 - Milestones 0–4 complete (reconnaissance, backend foundation, identity and tenant boundary, endpoint lifecycle, durable ingestion). Milestone numbering follows `docs/implementation-plan.md`.
-- PRs #1–#33 are merged. #2–#10 had merged into each other's branches; #11 brought all of that work (T010–T025) to `main` on 2026-12-26. New branches start from `main`.
+- PRs #1–#34 are merged. #2–#10 had merged into each other's branches; #11 brought all of that work (T010–T025) to `main` on 2026-12-26. New branches start from `main`.
 - Milestones 5, 6 and 7 complete: outbox and workers, delivery engine, retry and recovery (T024, T025, T030–T037). Also done: T044 (rate limits, limits on deliveries per customer and per destination host).
 - The worker delivers captured events and records every attempt. Failed ones are retried with growing, random delays; `410` and blocked destinations are not. Finished events can be replayed.
 
 ## Current milestone
-**Milestone 8 — Security hardening**: in progress. Done: T044 (ADR-029, ADR-033), T042 (ADR-034), T041 (ADR-036), T040 (ADR-037), T043 (ADR-038, to be reviewed by the product owner). API keys may replay but not change destinations. T061 (ADR-039) and T046 (ADR-040) are also done, to be reviewed. Left: T045, T047 (daily quotas), T048 (serving customers in turn on a busy host), T049 (field names to hide, chosen by customers).
+**Milestone 8 — Security hardening**: in progress. Done: T044 (ADR-029, ADR-033), T042 (ADR-034), T041 (ADR-036), T040 (ADR-037), T043 (ADR-038). API keys may replay but not change destinations. T061 (ADR-039) and T046 (ADR-040) and T045 are also done. ADR-038 to ADR-041 were approved on 2026-12-27. Left: T047 (daily quotas), T048 (serving customers in turn on a busy host), T049 (field names to hide, chosen by customers).
 
 Completed milestones:
 - **Milestone 1 — Backend foundation**: T001–T005 (PR #1).
@@ -101,3 +101,4 @@ Do not mark work complete based solely on code generation; require tests and rev
 | 2026-12-26 | **T053, T054, T055** events, attempt timeline, replay and API keys in the dashboard: `frontend/src/components/{events,api-keys}/`. No API change. Not included: cancelling events (undecided). Review (react-reviewer: 0 HIGH, 4 MEDIUM, 8 LOW). Fixed, with tests that failed first where one was possible: attempts promised for a paused endpoint; "No attempt was made" shown while loading; the filter form lost focus and input; the note on hidden secrets claimed too much; two tests would have passed with a frozen timeline. Left: whoever leaves the page before a new API key appears has to revoke that key. | dashboard tests, types, lint; pages tried in a real browser with a simulated API; CI of the pull request |
 | 2026-12-27 | **T045** (tests done, decision open): every operation of the API against seven kinds of bad credentials; proposal on row-level security in `docs/rls-review.md`. | 7 isolation tests; CI of PR #33 |
 | 2026-12-27 | The whole customer journey in a real browser against the real Compose stack, through Nginx: account, endpoint, capture, delivery, replay, pause, signature check, API key, deletion, sign-out. No product error found. Run by hand; not part of CI, which would need a browser there (T066). | 18 of 18 steps |
+| 2026-12-27 | **T060** metrics and alerts (ADR-042; design approved by the product owner, who also approved ADR-038 to ADR-041 and row-level security for later, T069): `app/workers/monitor.py`, `app/modules/monitoring/`, metrics in every process, `infrastructure/{prometheus,grafana}/`, database role for the monitor, migration `0016`, dependency `prometheus-client`. The tests of the alerts found one that did not name the process it was about. | alert tests (`scripts/check-monitoring.sh`); Grafana tried in a real browser with firing alerts; unit and affected integration tests; CI of the pull request |

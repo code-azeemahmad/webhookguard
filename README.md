@@ -29,6 +29,10 @@ cp .env.example .env                   # then replace every change-me value
 docker compose up --build --wait
 curl http://localhost:8080/health       # dashboard: http://localhost:8080
 
+# The same with metrics and alerts: Grafana on http://localhost:3001 (user admin,
+# WG_GRAFANA_ADMIN_PASSWORD from .env)
+docker compose --profile monitoring up --build --wait
+
 # Dashboard with live reload on http://localhost:3000. Needs Node 24 and the stack above, started
 # with PUBLIC_BASE_URL=http://localhost:3000 in .env: the API refuses other origins.
 cd frontend && npm ci --ignore-scripts && npm run dev

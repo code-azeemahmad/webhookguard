@@ -43,7 +43,7 @@ SWEEP_LOCK_ID = 7_035_001
 _MAX_DOUBLINGS = 20  # keeps the resend interval from overflowing
 
 
-def _claimable() -> ColumnElement[bool]:
+def claimable() -> ColumnElement[bool]:
     """Not held (ADR-018, ADR-026). A deleted endpoint's events count: the claim cancels them."""
     return or_(
         WebhookEndpoint.deleted_at.is_not(None),
@@ -117,7 +117,7 @@ class StalledEventRequeuer:
             .where(
                 has_status(status),
                 due_at <= _NOW,
-                _claimable(),
+                claimable(),
                 ~self._on_its_way(resend_after, resend_max, OutboxRecord.published_at >= due_at),
             )
         )
@@ -144,7 +144,7 @@ class StalledEventRequeuer:
             )
             .join(User, User.id == WebhookEndpoint.user_id)
             .join(events, true())
-            .where(_claimable())
+            .where(claimable())
         )
 
     @staticmethod

@@ -26,7 +26,7 @@ Priority labels: **P0** required for MVP correctness; **P1** production-readines
 - FR-21 (P1): Sensitive headers and payload fields are redacted in UI/logs.
 - FR-22 (P1): Sensitive secrets are encrypted at rest with rotation support.
 - FR-23 (P1): Audit logs record security-relevant user actions.
-- FR-24 (P1): Prometheus metrics, structured logs, dashboards, and alerts expose system health.
+- FR-24 (P1): Prometheus metrics, structured logs, dashboards, and alerts expose system health. Implemented in T060/T061 (ADR-039, ADR-042); sending alerts follows with T064.
 - FR-25 (P1): Docker-based deployment and automated database backups are documented and tested.
 - FR-26 (P2): Team workspaces and advanced analytics.
 

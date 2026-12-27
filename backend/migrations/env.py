@@ -15,6 +15,7 @@ from app.db.engine import create_migration_engine
 from migrations.locking import acquire_migration_lock
 from migrations.privileges import (
     grant_dispatcher_role,
+    grant_monitor_role,
     grant_sweeper_role,
     grant_worker_role,
     restrict_app_role,
@@ -25,6 +26,7 @@ APP_ROLE_ENV = "MIGRATION_APP_ROLE"
 DISPATCHER_ROLE_ENV = "MIGRATION_DISPATCHER_ROLE"
 WORKER_ROLE_ENV = "MIGRATION_WORKER_ROLE"
 SWEEPER_ROLE_ENV = "MIGRATION_SWEEPER_ROLE"
+MONITOR_ROLE_ENV = "MIGRATION_MONITOR_ROLE"
 
 config = context.config
 target_metadata = Base.metadata
@@ -80,6 +82,9 @@ def run_migrations_online() -> None:
                 sweeper_role = os.environ.get(SWEEPER_ROLE_ENV, "").strip()
                 if sweeper_role:
                     grant_sweeper_role(connection, sweeper_role)
+                monitor_role = os.environ.get(MONITOR_ROLE_ENV, "").strip()
+                if monitor_role:
+                    grant_monitor_role(connection, monitor_role)
     finally:
         engine.dispose()
 

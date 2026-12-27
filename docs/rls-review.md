@@ -1,6 +1,6 @@
 # Review: PostgreSQL row-level security (T045)
 
-**Status:** proposal by Claude, 2026-12-27. The product owner decides. Nothing is implemented.
+**Status:** approved by the product owner on 2026-12-27, as recommended: to be built before team workspaces (T069). Nothing is implemented yet.
 
 **Recommendation:** adopt it, for the API's requests only, before team workspaces (FR-26) are built or outside developers join. It does not have to hold up the first release.
 
@@ -33,6 +33,5 @@ Other costs: one more statement per transaction; each query plan has to be check
 - **Stay as we are.** Reasonable while the code base is small and every query passes the test. This is the choice until the decision is made.
 - **One schema or database per customer.** Stronger, but migrations and connections grow with the number of customers. Not worth it here.
 
-## Decision needed
-1. Adopt it as described, or stay as we are?
-2. If adopted: before the first release, or before team workspaces (recommended)?
+## Decision
+Adopt it as described, before team workspaces.

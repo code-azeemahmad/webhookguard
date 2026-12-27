@@ -154,7 +154,7 @@
   - **Code guard (AST):** no `select`/`update`/`delete`/`insert`/`session.get`/`merge` on a tenant-owned model outside scoped repositories or allowlisted unscoped classes; no `TenantContext(...)` outside `principal.py`.
   - **Cross-tenant harness:** listings; identical 404 for foreign and missing IDs, via session and API key; the owner's view unchanged after foreign probes; a positive control.
   - **Operation guard:** every API operation belongs to a resource family or is exempt with a reason.
-- **PostgreSQL row-level security** is deferred to a design review in T045. It would need policy bypass for the system roles, and every connection path would need to set the tenant variable.  
+- **PostgreSQL row-level security** was deferred to a design review in T045. Approved on 2026-12-27 as proposed in `docs/rls-review.md`: before team workspaces (FR-26), not for the first release (T069). It would need policy bypass for the system roles, and every connection path would need to set the tenant variable.  
 **Reason:** NFR-03 and security.md. These checks turn "remember to filter" into structure and failing tests before the first customer-facing resources (endpoints, T013) arrive.
 
 ### ADR-018: Webhook endpoints, capture tokens, and lifecycle semantics
@@ -396,7 +396,7 @@
 - **Health (product owner: tied to the database loop):**
   - The dispatcher touches `/tmp/dispatcher-heartbeat` after every settled record and after every pass in which the database answered, including passes whose publish failed.
   - Compose requires the heartbeat within `HEARTBEAT_MAX_AGE` (120 s ≥ 60 s maximum backoff + 50 s slowest publish; pinned to the Compose file by a unit test).
-  - A broker outage or a wrong Redis password does not make the dispatcher unhealthy. Restarting it would not help. These problems show up in `outbox_publish_failed` logs and rising `publish_attempts`, and T061 adds metrics and alerts.
+  - A broker outage or a wrong Redis password does not make the dispatcher unhealthy. Restarting it would not help. These problems show up in `outbox_publish_failed` logs and rising `publish_attempts`, and in metrics and alerts (ADR-042).
 - **Shutdown:** `SIGTERM`/`SIGINT` set a stop event from a helper thread, because `Event.set()` inside a signal handler can deadlock against `Event.wait()`. The current publish finishes, unpublished claimed records are released, and the engine is disposed.
 - **Logs:**
   - `outbox_published` (count);
@@ -425,7 +425,7 @@
   - **T031:** an environment for the dispatcher without `SECRET_KEY`, which it never uses but `Settings` requires in deployed environments.
   - **T035:** re-enqueue events that were published but never claimed.
   - **T044:** per-tenant fairness. Done: tenants take turns, with a limit each (ADR-029). This changes the claim, the indexes and the role's grants described above.
-  - **T061:** metrics for pending outbox, oldest unpublished `available_at`, publish failures and lost claims.
+  - **T060 (done, ADR-042):** metrics for pending outbox, its oldest record, publish failures and lost claims.
   - **T065:** outbox retention.
 
 **Reason:** FR-09, FR-10, ADR-002, ADR-005, ADR-017, ADR-020, the ADR-023 follow-ups, CLAUDE.md (PostgreSQL authoritative, atomic claims with leases, at-least-once, least privilege), and the T025 security and code reviews (2026-12-09: code 2 HIGH, 7 MEDIUM; security 2 MEDIUM; all addressed or tracked above).
@@ -793,7 +793,7 @@
 **Reason:** ADR-008, ADR-026, NFR-04, docs/PRD.md (SSRF acceptance criteria), and the T040 security review.
 
 ### ADR-038: Hiding secrets in queries, bodies and answers
-**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):** the events API also hides secrets in the captured query string, the captured body and the destination's stored answer, by field name, in the dashboard too. This extends ADR-032, which hid only header values.
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; approved on 2026-12-27):** the events API also hides secrets in the captured query string, the captured body and the destination's stored answer, by field name, in the dashboard too. This extends ADR-032, which hid only header values.
 - **Only what is shown changes.** Stored bytes, deliveries, replays and signature checks are untouched, so a field that is hidden wrongly costs nothing but its view.
 - **Which names:** one rule for logs, headers, queries and bodies (`is_sensitive_key`). It now also understands `camelCase` and other separators, and covers private, signing and encryption keys and passphrases. Added whole names: `auth`, `cvc`, `cvv`, `otp`, `pin`, `pwd`, `sig`.
 - **`key` and `code`** are hidden in a query string (`?key=`, `?code=`) but shown in a body, where they are usually identifiers (Jira, S3).
@@ -814,7 +814,7 @@
 **Reason:** FR-21, docs/security.md, ADR-020, ADR-032.
 
 ### ADR-039: Request IDs and the access log
-**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):**
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; approved on 2026-12-27):**
 - **One ID per request.** Nginx creates it and overwrites what a client sends (`X-WG-Request-ID`). The API uses it if it looks like one of Nginx's, and otherwise creates its own. It is on every log line of the request (`correlation_id`), and the answer returns it as `X-Request-ID`, so a customer can quote it to support.
 - **Access log:** `http_request` with method, route template, status, duration and `completed` (`false` if the answer broke off or the client left while we were reading its request; a client that leaves later is not noticed). Never the path, query string, headers, client address or account: paths hold capture tokens. Successful health checks are left out.
 - **From request to delivery:** `event_captured` has the request's ID and the event's ID. The dispatcher, worker and sweeper already log the event's ID, so no ID has to travel through the outbox or Redis.
@@ -827,7 +827,7 @@
 **Reason:** FR-24, ADR-011, ADR-013.
 
 ### ADR-040: Recording logins
-**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):**
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; approved on 2026-12-27):**
 - **Logins and logouts** are audit records, `session.created` and `session.revoked`, with the session's ID, written in the same transaction as the change. A login that replaces another session records both. If that session belonged to another account, the record goes to that account. Ending a session twice is recorded once. Ending one that had already expired is recorded, because it was never revoked.
 - **Failed logins** are log lines only: `login_failed` with the reason (`wrong_password`, `unknown_email`, `inactive`) and the account's ID if there is one. The answer to the client stays the same for all of them.
 - **The email address typed is never logged:** people type passwords into that field.
@@ -843,7 +843,7 @@
 **Reason:** FR-23, ADR-015, ADR-019.
 
 ### ADR-041: The dashboard
-**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; to be reviewed):**
+**Decision (made by Claude under the product owner's instruction of 2026-12-26 to work through the night without approval; approved on 2026-12-27):**
 - **Next.js serves pages only.** Its server holds no secrets, reads no session and calls nothing. The browser calls the API on the same origin, so the session cookie, `Origin` check and tenant rules of ADR-015 stay the only access control. Nginx removes `Cookie` and `Authorization` before a request reaches the dashboard, and the container is on a network of its own. It reaches neither the database nor the internet, and the API only as any visitor does, through Nginx.
 - **Routing:** `/api/`, `/webhooks/`, `/health` and, outside production, `/docs` and `/openapi.json` go to the API. Everything else goes to the dashboard.
 - **Signed-out visitors** are sent to `/login` by the page itself, after `GET /auth/me` answers `401`. That is convenience, not protection: the pages contain no customer data. After signing in, only addresses of the dashboard's own pages are followed. When the account changes, in another tab too, everything the browser held of the earlier one is dropped.
@@ -860,9 +860,31 @@
 
 **Reason:** FR-01, ADR-013, ADR-015, docs/design.md, docs/security.md.
 
+### ADR-042: Metrics and alerts
+**Decision (design approved by the product owner on 2026-12-27):**
+- **A monitor process** (`app/workers/monitor.py`) reads the state of deliveries from PostgreSQL every 15 seconds: events due, scheduled, in progress and dead, expired leases, the outbox, and the attempts of the last 5 minutes with their duration. PostgreSQL is the authority (ADR-002), so nothing is lost when a process crashes. It has its own database role, which reads states and times only: no payloads, destinations or email addresses. Nothing depends on the monitor.
+- **Counters in the processes** only for what PostgreSQL does not know: requests, answer times and pool use of the API; publish failures and lost claims of the dispatcher; events queued again by the sweeper.
+- **Heartbeats:** every background process exposes the age of its health-check file. A process that runs but does no work is therefore noticed. For the worker, a fresh file means that it is connected to Redis (ADR-023).
+- **A port of its own (9100)** on the internal `monitoring` network. Nginx never forwards to it. Prometheus is on that network only.
+- **Prometheus and Grafana are optional:** the Compose profile `monitoring`. Prometheus keeps 15 days, up to 1 GB. Grafana needs a password, listens on this computer only and keeps nothing: its dashboard comes from the repository.
+- **Labels** never name an event, customer, endpoint, path or address (NFR-08).
+- **Alerts** (`infrastructure/prometheus/alerts.yml`) have starting values, because the product has no targets yet. They have tests of their own. A single customer's broken destination does not raise the alerts on backlog or our own failures: customers wait in turn by design (ADR-029).
+- **New dependency:** `prometheus-client`. Migration `0016` adds two partial indexes.
+
+**Rejected:** counters alone (a crash loses them, and they cannot show what is stuck); ready-made exporters for PostgreSQL and Redis (wide rights, and no idea of a stuck delivery); the number of messages in Redis (one more credential, and the queue is not the authority).
+
+**Limits:**
+- **Alerts are only visible in Grafana. Nobody gets a message.** Sending them needs an email or chat provider, and noticing that the whole server is down needs a check from outside (T064).
+- Replaying dead events lowers their number, which can hide new ones. One customer whose destination stays broken can raise `DeadEvents`: those events are lost unless someone acts.
+- A replayed event counts as waiting since it was first received.
+- The age of the outbox is measured from `created_at`, not from `available_at` as planned in T060: every failed try moves `available_at` into the future.
+- The API's counters are per process. With several server processes in one container, `prometheus-client` needs its multiprocess mode.
+- Grafana's port needs a normal Docker network, so Grafana itself could reach the internet. Its update checks, news, statistics and plugin downloads are off.
+
+**Reason:** FR-24, NFR-08, ADR-002, ADR-024, ADR-029.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
-- Row-level security in PostgreSQL (`docs/rls-review.md`).
 - Payload encryption and retention defaults.
 - Numeric SLOs, daily event and storage quotas, and pricing.
 - Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.

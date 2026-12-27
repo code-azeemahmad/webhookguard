@@ -8,6 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="wg-smoke-$$"
 PORT="${SMOKE_HTTP_PORT:-18080}"
+GRAFANA_PORT="${SMOKE_GRAFANA_PORT:-13001}"
 OCTET=$(( (RANDOM % 200) + 20 ))
 SUBNET="10.243.${OCTET}.0/24"
 NGINX_IP="10.243.${OCTET}.10"
@@ -26,6 +27,9 @@ sed -e "s|^SECRET_KEY=.*|SECRET_KEY=$(rand)|" \
     -e "s|^WG_DISPATCHER_DB_PASSWORD=.*|WG_DISPATCHER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_WORKER_DB_PASSWORD=.*|WG_WORKER_DB_PASSWORD=$(rand)|" \
     -e "s|^WG_SWEEPER_DB_PASSWORD=.*|WG_SWEEPER_DB_PASSWORD=$(rand)|" \
+    -e "s|^WG_MONITOR_DB_PASSWORD=.*|WG_MONITOR_DB_PASSWORD=$(rand)|" \
+    -e "s|^WG_GRAFANA_ADMIN_PASSWORD=.*|WG_GRAFANA_ADMIN_PASSWORD=$(rand)|" \
+    -e "s|^GRAFANA_PORT=.*|GRAFANA_PORT=${GRAFANA_PORT}|" \
     -e "s|^WG_REDIS_API_PASSWORD=.*|WG_REDIS_API_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_WORKER_PASSWORD=.*|WG_REDIS_WORKER_PASSWORD=$(rand)|" \
     -e "s|^WG_REDIS_DISPATCHER_PASSWORD=.*|WG_REDIS_DISPATCHER_PASSWORD=$(rand)|" \
@@ -218,13 +222,13 @@ networks_of() {
   docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(dc ps -q "$1")"
 }
 [ "$(networks_of frontend)" = "${PROJECT}_web " ] || fail "frontend networks: '$(networks_of frontend)'"
-[ "$(networks_of worker)" = "${PROJECT}_backend ${PROJECT}_delivery " ] \
+[ "$(networks_of worker)" = "${PROJECT}_backend ${PROJECT}_delivery ${PROJECT}_monitoring " ] \
   || fail "worker networks: '$(networks_of worker)'"
-[ "$(networks_of dispatcher)" = "${PROJECT}_backend " ] \
+[ "$(networks_of dispatcher)" = "${PROJECT}_backend ${PROJECT}_monitoring " ] \
   || fail "dispatcher networks: '$(networks_of dispatcher)'"
 [ "$(networks_of egress-proxy)" = "${PROJECT}_delivery ${PROJECT}_egress " ] \
   || fail "egress-proxy networks: '$(networks_of egress-proxy)'"
-[ "$(networks_of sweeper)" = "${PROJECT}_backend " ] \
+[ "$(networks_of sweeper)" = "${PROJECT}_backend ${PROJECT}_monitoring " ] \
   || fail "sweeper networks: '$(networks_of sweeper)'"
 dc exec -T sweeper printenv REDIS_URL >/dev/null 2>&1 && fail "sweeper must not be given REDIS_URL"
 for svc in worker dispatcher sweeper; do
@@ -683,6 +687,89 @@ for n, line in enumerate(sys.stdin, 1):
 ' <<<"$svc_logs" || fail "$svc logs contain non-JSON lines"
 done
 pass "worker, dispatcher and sweeper logs are all JSON and contain no passwords or payload"
+
+# --- Metrics and alerts (T060, ADR-042) -----------------------------------------------------
+# From here on every dc call, the cleanup included, also covers the monitoring services.
+export COMPOSE_PROFILES=monitoring
+dc up --detach --wait --wait-timeout 180 >/dev/null || fail "the monitoring services do not start"
+prom() { dc exec -T prometheus promtool query instant http://127.0.0.1:9090 "$1" 2>/dev/null || true; }
+reporting=""
+for _ in $(seq 1 60); do
+  if contains "$(prom 'count(up == 1)')" "=> 5 @" && contains "$(prom 'wg_events_due')" 'state="pending"'; then
+    reporting=1
+    break
+  fi
+  sleep 1
+done
+[ -n "$reporting" ] || fail "not every process reports to Prometheus: $(prom up)"
+contains "$(prom 'sum(wg_http_requests_total{route="/webhooks/in/{token}",status="202"}) > 0')" "=>" \
+  || fail "captures are not counted"
+contains "$(prom 'sum(wg_outbox_published_total) > 0')" "=>" || fail "published records are not counted"
+pass "metrics: API, worker, dispatcher, sweeper and monitor report to Prometheus"
+
+for svc in api worker dispatcher sweeper monitor; do
+  metrics="$(dc exec -T "$svc" python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=5).read().decode())")"
+  contains "$metrics" "wg_" || fail "$svc serves no metrics"
+  for secret in "$capture_token" "$flooded_token" "$token" "$api_key" "$dest_secret" "$payload_secret" \
+                "$captured_event" "$endpoint_id" "smoke@example.com" "receiver.example.com"; do
+    contains "$metrics" "$secret" && fail "the metrics of $svc name a customer, an event or a secret"
+  done
+done
+contains "$(curl -s "$BASE/metrics")" "wg_" && fail "nginx must not serve metrics"
+pass "metrics name no customer, event or secret, and are not reachable through nginx"
+
+[ "$(networks_of monitor)" = "${PROJECT}_backend ${PROJECT}_monitoring " ] || fail "monitor networks: '$(networks_of monitor)'"
+[ "$(networks_of prometheus)" = "${PROJECT}_monitoring " ] || fail "prometheus networks: '$(networks_of prometheus)'"
+[ "$(networks_of grafana)" = "${PROJECT}_monitoring ${PROJECT}_operators " ] || fail "grafana networks: '$(networks_of grafana)'"
+[ "$(docker port "$(dc ps -q grafana)")" = "3000/tcp -> 127.0.0.1:${GRAFANA_PORT}" ] \
+  || fail "grafana must listen on this computer only: $(docker port "$(dc ps -q grafana)")"
+for unused in REDIS_URL SECRET_KEY ENCRYPTION_KEYS; do
+  dc exec -T monitor printenv "$unused" >/dev/null 2>&1 && fail "monitor must not be given $unused"
+done
+for svc in monitor prometheus grafana; do
+  [ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' "$(dc ps -q "$svc")")" = "true [ALL]" ] \
+    || fail "$svc hardening"
+  [ "$(dc exec -T "$svc" id -u)" != "0" ] || fail "$svc must not run as root"
+done
+monitor_psql() {
+  (PGPASSWORD="$(env_value WG_MONITOR_DB_PASSWORD)"
+   dc exec -T -e PGPASSWORD postgres psql -h 127.0.0.1 -U "$(env_value WG_MONITOR_DB_USER)" \
+     -d "$DB_NAME" -v ON_ERROR_STOP=1 -tAc "$1")
+}
+[ "$(monitor_psql 'SELECT count(status) > 0 FROM delivery_attempts')" = "t" ] || fail "monitor role must read attempts"
+for denied in 'SELECT body FROM webhook_events' 'SELECT destination_url FROM webhook_endpoints' \
+              'SELECT email FROM users' 'SELECT response_body_excerpt FROM delivery_attempts' \
+              'SELECT id FROM endpoint_signing_secrets' 'SELECT id FROM audit_logs' 'DELETE FROM outbox' \
+              "UPDATE webhook_events SET status = 'dead'" 'CREATE TABLE smoke_should_fail (i int)'; do
+  if monitor_psql "$denied" >/dev/null 2>&1; then fail "monitor role must not be able to: $denied"; fi
+done
+contains "$(dc exec -T monitor printenv DATABASE_URL)" "postgresql://$(env_value WG_MONITOR_DB_USER):" \
+  || fail "monitor must connect as its own database role"
+pass "monitoring services: own networks, no secrets, non-root, read-only; the monitor's role only counts"
+
+GRAFANA="http://127.0.0.1:${GRAFANA_PORT}"
+[ "$(http_status "$GRAFANA/api/search")" = "401" ] || fail "grafana must ask for a password"
+grafana_get() {  # the password goes through stdin, never argv
+  curl -s -K - "$GRAFANA$1" <<<"user = \"admin:$(env_value WG_GRAFANA_ADMIN_PASSWORD)\""
+}
+contains "$(grafana_get /api/dashboards/uid/webhookguard)" "WebhookGuard operations" || fail "grafana does not show the dashboard"
+contains "$(grafana_get '/api/datasources/proxy/uid/prometheus/api/v1/query?query=up')" '"job":"monitor"' \
+  || fail "grafana cannot query prometheus"
+pass "grafana: password required, dashboard loaded, prometheus reachable"
+
+dc stop worker >/dev/null
+fired=""
+for _ in $(seq 1 50); do
+  if contains "$(prom 'ALERTS{alertname="NoWorkerConnected",alertstate="firing"}')" "=> 1 @"; then
+    fired=1
+    break
+  fi
+  sleep 5
+done
+[ -n "$fired" ] || fail "no alert after the worker stopped: $(prom ALERTS)"
+contains "$(prom 'ALERTS{alertstate="firing",alertname=~"CapturesFailing|DatabasePoolFull|ProcessStuck|QueueUnreachable"}')" "=>" \
+  && fail "alerts about healthy parts: $(prom ALERTS)"
+pass "alert NoWorkerConnected fires after the worker stops"
 
 # Captures must not depend on the dashboard, not even when Nginx starts (ADR-041).
 dc stop frontend >/dev/null

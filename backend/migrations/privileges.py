@@ -7,7 +7,8 @@ The dispatcher role gets no default privileges: only the outbox columns its clai
 write (ADR-024), and the state it needs to count deliveries in progress (ADR-029), so the
 process cannot read event bodies, destinations or accounts' details. The worker
 role works the same way: it gets the event state and endpoint settings its claims use (ADR-025).
-So does the sweeper role, which can only read state and add outbox records (ADR-027).
+So does the sweeper role, which can only read state and add outbox records (ADR-027), and the
+monitor role, which can only read state (ADR-042).
 """
 
 import re
@@ -136,6 +137,22 @@ SWEEPER_SELECT = {
 }
 # Not the times: the database sets them, so a record cannot jump the queue or lie in the future.
 SWEEPER_OUTBOX_INSERT = ("id", "user_id", "event_id")
+# What DeliveryStateReader counts. IDs only to join and to count customers.
+MONITOR_SELECT = {
+    "webhook_events": (
+        "id",
+        "user_id",
+        "endpoint_id",
+        "status",
+        "received_at",
+        "next_attempt_at",
+        "lease_expires_at",
+    ),
+    "webhook_endpoints": ("id", "user_id", "paused_at", "deleted_at"),
+    "users": ("id", "is_active"),
+    "outbox": ("created_at", "published_at"),
+    "delivery_attempts": ("status", "completed_at", "duration_ms"),
+}
 
 
 def _quoted_role(connection: Connection, role: str, setting: str) -> str:
@@ -241,3 +258,13 @@ def grant_sweeper_role(connection: Connection, role: str) -> None:
     for table, columns in SWEEPER_SELECT.items():
         _grant(connection, quoted, "SELECT", table, columns)
     _grant(connection, quoted, "INSERT", "outbox", SWEEPER_OUTBOX_INSERT)
+
+
+def grant_monitor_role(connection: Connection, role: str) -> None:
+    """Column-level read access for the monitor. Replaces earlier grants; none before 0011."""
+    quoted = _quoted_role(connection, role, "MIGRATION_MONITOR_ROLE")
+    _revoke_all(connection, quoted, MONITOR_SELECT)
+    if not _has_column(connection, "delivery_attempts", "id"):
+        return
+    for table, columns in MONITOR_SELECT.items():
+        _grant(connection, quoted, "SELECT", table, columns)

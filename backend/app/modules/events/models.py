@@ -117,6 +117,8 @@ class WebhookEvent(TenantOwned, Base):
             "lease_expires_at",
             postgresql_where="status = 'processing'",
         ),
+        # Counted by the monitor (ADR-042).
+        Index("ix_webhook_events_dead", "id", postgresql_where="status = 'dead'"),
     )
 
     # id and user_id (tenant owner) come from TenantOwned.

@@ -1,0 +1,193 @@
+# promtool test rules alerts.test.yml (scripts/check-monitoring.sh)
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+
+tests:
+  - name: work is due and nothing is sent
+    interval: 15s
+    input_series:
+      - {series: 'wg_events_due{state="pending"}', values: '2x40'}
+      - {series: 'wg_events_due{state="processing"}', values: '0x40'}
+      - {series: 'wg_last_attempt_age_seconds', values: '0+15x40'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: DeliveriesStopped, exp_alerts: []}
+      - eval_time: 7m
+        alertname: DeliveriesStopped
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Events are waiting, but none has been sent for 5 minutes."}
+
+  - name: a quiet night, then one event that is sent soon
+    interval: 15s
+    input_series:
+      - {series: 'wg_events_due{state="pending"}', values: '0x30 1 0x20'}
+      - {series: 'wg_last_attempt_age_seconds', values: '9000+15x30 9465 0+15x20'}
+    alert_rule_test:
+      - {eval_time: 7m, alertname: DeliveriesStopped, exp_alerts: []}
+      - {eval_time: 7m45s, alertname: DeliveriesStopped, exp_alerts: []}
+      - {eval_time: 12m, alertname: DeliveriesStopped, exp_alerts: []}
+
+  - name: never a delivery since the installation
+    interval: 15s
+    input_series:
+      - {series: 'wg_events_due{state="pending"}', values: '1x40'}
+      - {series: 'wg_last_attempt_age_seconds', values: '1e12x40'}
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: DeliveriesStopped
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Events are waiting, but none has been sent for 5 minutes."}
+
+  - name: one customer's broken destination
+    interval: 15s
+    input_series:
+      - {series: 'wg_customers_waiting_long', values: '1x60'}
+      - {series: 'wg_events_due{state="pending"}', values: '500x60'}
+      - {series: 'wg_last_attempt_age_seconds', values: '10x60'}
+      - {series: 'wg_attempts_recent{outcome="failed"}', values: '30x60'}
+      - {series: 'wg_attempts_recent{outcome="succeeded"}', values: '0x60'}
+      - {series: 'wg_attempts_recent{outcome="lost"}', values: '0x60'}
+      - {series: 'wg_attempts_recent{outcome="not_sent"}', values: '0x60'}
+    alert_rule_test:
+      - {eval_time: 14m, alertname: Backlog, exp_alerts: []}
+      - {eval_time: 14m, alertname: OwnFailures, exp_alerts: []}
+      - {eval_time: 14m, alertname: DeliveriesStopped, exp_alerts: []}
+
+  - name: several customers wait
+    interval: 15s
+    input_series:
+      - {series: 'wg_customers_waiting_long', values: '3x60'}
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: Backlog
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "3 customers have waited over 15 minutes for a delivery."}
+
+  - name: the egress proxy is down
+    interval: 15s
+    input_series:
+      - {series: 'wg_attempts_recent{outcome="failed"}', values: '1x60'}
+      - {series: 'wg_attempts_recent{outcome="succeeded"}', values: '20x60'}
+      - {series: 'wg_attempts_recent{outcome="lost"}', values: '1x60'}
+      - {series: 'wg_attempts_recent{outcome="not_sent"}', values: '3x60'}
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OwnFailures
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "4 of the last 5 minutes' attempts failed through our own fault."}
+
+  - name: a lost worker's delivery stays where it is
+    interval: 15s
+    input_series:
+      - {series: 'wg_expired_lease_oldest_age_seconds', values: '0+15x60'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: StuckDeliveries, exp_alerts: []}
+      - eval_time: 7m
+        alertname: StuckDeliveries
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "A delivery whose worker stopped has not been picked up again for 5 minutes."}
+
+  - name: many events are given up, seen by a monitor that was replaced
+    interval: 1m
+    input_series:
+      - {series: 'wg_events_dead{instance="a"}', values: '10x60 _x40'}
+      - {series: 'wg_events_dead{instance="b"}', values: '_x61 160x40'}
+    alert_rule_test:
+      - {eval_time: 50m, alertname: DeadEvents, exp_alerts: []}
+      - eval_time: 70m
+        alertname: DeadEvents
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "150 more events were given up than an hour ago."}
+
+  - name: one of two workers is enough
+    interval: 15s
+    input_series:
+      - {series: 'wg_heartbeat_age_seconds{job="worker",instance="a"}', values: '5x40'}
+      - {series: 'wg_heartbeat_age_seconds{job="worker",instance="b"}', values: '0+15x40'}
+    alert_rule_test:
+      - {eval_time: 8m, alertname: NoWorkerConnected, exp_alerts: []}
+
+  - name: the worker is gone, the dispatcher hangs
+    interval: 15s
+    input_series:
+      - {series: 'up{job="api"}', values: '1x40'}
+      - {series: 'up{job="dispatcher"}', values: '1x40'}
+      - {series: 'up{job="sweeper"}', values: '1x40'}
+      - {series: 'up{job="monitor"}', values: '1x40'}
+      - {series: 'wg_heartbeat_age_seconds{job="dispatcher"}', values: '0+15x40'}
+      - {series: 'wg_heartbeat_age_seconds{job="sweeper"}', values: '5x40'}
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NoWorkerConnected
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: No worker is running and connected to Redis.}
+      - eval_time: 5m
+        alertname: ProcessNotReporting
+        exp_alerts:
+          - exp_labels: {severity: critical, job: worker}
+            exp_annotations: {summary: No worker process reports its metrics.}
+      - eval_time: 5m
+        alertname: ProcessStuck
+        exp_alerts:
+          - exp_labels: {severity: critical, job: dispatcher}
+            exp_annotations: {summary: The dispatcher process runs but has done nothing for 2 minutes.}
+
+  - name: a process is still known but does not answer
+    interval: 15s
+    input_series:
+      - {series: 'up{job="api"}', values: '0x40'}
+      - {series: 'up{job="worker"}', values: '1x40'}
+      - {series: 'up{job="dispatcher"}', values: '1x40'}
+      - {series: 'up{job="sweeper"}', values: '1x40'}
+      - {series: 'up{job="monitor"}', values: '1x40'}
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ProcessNotReporting
+        exp_alerts:
+          - exp_labels: {severity: critical, job: api}
+            exp_annotations: {summary: No api process reports its metrics.}
+
+  - name: Redis refuses the dispatcher
+    interval: 15s
+    input_series:
+      - {series: 'wg_outbox_publish_failures_total{job="dispatcher"}', values: '0x8 1+1x40'}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: QueueUnreachable, exp_alerts: []}
+      - eval_time: 6m
+        alertname: QueueUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: The dispatcher cannot send events to Redis.}
+
+  - name: captures fail, are slow, and the pool is full
+    interval: 15s
+    input_series:
+      - {series: 'wg_http_requests_total{route="/webhooks/in/{token}",status="202"}', values: '0+90x60'}
+      - {series: 'wg_http_requests_total{route="/webhooks/in/{token}",status="503"}', values: '0+10x60'}
+      - {series: 'wg_http_request_duration_seconds_bucket{route="/webhooks/in/{token}",le="1.0"}', values: '0+50x60'}
+      - {series: 'wg_http_request_duration_seconds_bucket{route="/webhooks/in/{token}",le="2.5"}', values: '0+100x60'}
+      - {series: 'wg_http_request_duration_seconds_bucket{route="/webhooks/in/{token}",le="+Inf"}', values: '0+100x60'}
+      - {series: 'wg_db_pool_connections_in_use{job="api"}', values: '10x60'}
+      - {series: 'wg_db_pool_connections_max{job="api"}', values: '10x60'}
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CapturesFailing
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: 10% of the captured webhooks are answered with an error.}
+      - eval_time: 8m
+        alertname: CapturesSlow
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: The slowest 5% of captures take over 2.35s.}
+      - eval_time: 8m
+        alertname: DatabasePoolFull
+        exp_alerts:
+          - exp_labels: {severity: critical, job: api}
+            exp_annotations: {summary: "The API uses all of its database connections, so requests have to wait."}

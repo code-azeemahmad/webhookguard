@@ -17,6 +17,7 @@ dependencies = [
     "uvicorn[standard]>=0.56.0",
     "celery[redis]>=5.7.0",
     "cryptography>=51.0.1",
+    "prometheus-client>=0.23",
 ]
 
 [dependency-groups]

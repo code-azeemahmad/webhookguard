@@ -26,10 +26,12 @@ from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
+from prometheus_client import CollectorRegistry, Counter
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.common.config import DispatcherSettings
+from app.common.metrics import add_heartbeat_age, new_registry, serve_metrics
 from app.db.engine import create_sync_db_engine
 from app.modules.outbox.claims import ClaimedRecord, OutboxClaimer
 from app.workers.celery_app import (
@@ -88,6 +90,21 @@ class BatchResult:
     held_back: bool = False  # due records remain, over their tenant's limit
 
 
+class DispatcherMetrics:
+    """What only this process sees; the monitor reads the rest from PostgreSQL (ADR-042)."""
+
+    def __init__(self, registry: CollectorRegistry) -> None:
+        self.published = Counter(
+            "wg_outbox_published", "Outbox records sent to the queue", registry=registry
+        )
+        self.publish_failures = Counter(
+            "wg_outbox_publish_failures", "Failed tries to send a record", registry=registry
+        )
+        self.claims_lost = Counter(
+            "wg_outbox_claims_lost", "Records another dispatcher took over", registry=registry
+        )
+
+
 class OutboxDispatcher:
     def __init__(
         self,
@@ -101,6 +118,7 @@ class OutboxDispatcher:
         monotonic: Callable[[], float] = time.monotonic,
         rng: Callable[[], float] = random.random,
         heartbeat_path: Path = HEARTBEAT_PATH,
+        metrics: DispatcherMetrics | None = None,
     ) -> None:
         self._sessions = sessions
         self._publish = publish
@@ -111,6 +129,7 @@ class OutboxDispatcher:
         self._monotonic = monotonic
         self._rng = rng
         self._heartbeat_path = heartbeat_path
+        self._metrics = metrics or DispatcherMetrics(CollectorRegistry())
 
     @staticmethod
     def new_claim_token() -> uuid.UUID:
@@ -138,6 +157,7 @@ class OutboxDispatcher:
                 return BatchResult(len(claimed), published, failed=True)
             if self._mark(token, record, claimed[index + 1 :]):
                 published += 1
+                self._metrics.published.inc()
             touch(self._heartbeat_path)  # alive: a long pass must not look stale
 
         if published:
@@ -189,6 +209,7 @@ class OutboxDispatcher:
             self._release_best_effort(token, rest)
             raise
         if not marked:  # lease expired and another dispatcher re-claimed it: a duplicate
+            self._metrics.claims_lost.inc()
             logger.warning("outbox_claim_lost", extra=_ids(record))
         return marked
 
@@ -205,6 +226,7 @@ class OutboxDispatcher:
         exc: Exception,
         rest: list[ClaimedRecord],
     ) -> None:
+        self._metrics.publish_failures.inc()
         attempts = record.publish_attempts + 1
         backoff = publish_backoff(attempts, self._rng)
         error_type = type(exc).__name__
@@ -214,6 +236,7 @@ class OutboxDispatcher:
             claimer.release(token, [r.id for r in rest], backoff)
             session.commit()
         if not recorded:
+            self._metrics.claims_lost.inc()
             logger.warning("outbox_claim_lost", extra=_ids(record))
         # Never the exception message: broker errors can embed connection details.
         logger.warning(
@@ -242,14 +265,18 @@ def main() -> None:
     install_worker_logging(settings)
     engine = create_sync_db_engine(settings)
     celery_app = create_celery_app(settings)
+    registry = new_registry()
+    add_heartbeat_age(registry, HEARTBEAT_PATH)
     dispatcher = OutboxDispatcher(
         sessionmaker(engine, expire_on_commit=False),
         partial(enqueue_delivery, celery_app),
         tenant_limit=settings.tenant_delivery_limit,
         stop=stop_on_signals(),
+        metrics=DispatcherMetrics(registry),
     )
     logger.info("outbox_dispatcher_started")
     try:
+        serve_metrics(settings, registry)
         dispatcher.run()
     except Exception:
         # Through the JSON formatter (which withholds exception messages in deployed

@@ -56,6 +56,7 @@ The tenant is the user. Every tenant-owned table, including children such as `we
 - Index `(status, lease_expires_at)` for lease recovery.
 - Partial index on pending outbox records by availability time (`available_at, id`), and per tenant on pending and on published ones (ADR-029).
 - Index attempts by `(event_id, generation, attempt_number)`.
+- Partial indexes for the monitor (migration `0016`, ADR-042): attempts by `completed_at`, and dead events.
 
 ## Sessions and transactions (implemented, T003)
 - API code gets a request-scoped `AsyncSession` from `app.db.session.get_db_session`. The session autobegins; dependencies (e.g. current user) may query it before the service runs.
