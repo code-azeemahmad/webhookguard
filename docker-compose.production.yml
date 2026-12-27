@@ -29,7 +29,11 @@ services:
     # Finishes what it is doing instead of being killed after 10 seconds.
     stop_grace_period: 60s
   redis: *settings
-  egress-proxy: *settings
+  egress-proxy:
+    <<: *settings
+    # Servers that know public names only: the host's own may know private ones, and customers
+    # could find out which exist (ADR-037). scripts/firewall.sh allows no others.
+    dns: [1.1.1.1, 9.9.9.9]
   prometheus: *settings
   grafana: *settings
 
@@ -99,8 +103,28 @@ services:
     networks: [acme]
     restart: unless-stopped
 
+  # Run by scripts/deploy.sh from the proxy's place in the network: is the firewall on?
+  egress-check:
+    profiles: [check]
+    image: certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc
+    entrypoint: ["python3", "-I", "/check.py"]
+    volumes:
+      - ./infrastructure/egress/check.py:/check.py:ro
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [egress]
+    restart: "no"
+
 networks:
   acme: {}
+  # Fixed names for scripts/firewall.sh. At most 15 characters.
+  egress:
+    driver_opts:
+      com.docker.network.bridge.name: ${WG_BRIDGE_PREFIX:-wg}-egress
+  operators:
+    driver_opts:
+      com.docker.network.bridge.name: ${WG_BRIDGE_PREFIX:-wg}-operators
 
 volumes:
   letsencrypt:

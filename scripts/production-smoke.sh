@@ -2,6 +2,7 @@
 # Runs the production stack (docker-compose.production.yml) with a certificate of its own and
 # checks what differs from development (ADR-046). Isolated, and always removed afterwards.
 # Usage: SMOKE_IMAGE_TAG=<tag of built images> scripts/production-smoke.sh
+# SMOKE_FIREWALL=yes also changes the firewall of this computer: only where that does no harm (CI).
 # Not covered: getting a certificate from Let's Encrypt, which needs a public name.
 set -euo pipefail
 
@@ -11,6 +12,7 @@ PROJECT="wg-prod-smoke-$$"
 DOMAIN=app.example.com
 HTTP="${SMOKE_HTTP_PORT:-18081}"
 HTTPS="${SMOKE_HTTPS_PORT:-18443}"
+BRIDGES="wgs$(( RANDOM % 1000 ))"
 OCTET=$(( (RANDOM % 200) + 20 ))
 WORK="$(mktemp -d)"
 [ -d "$WORK" ] || exit 1
@@ -33,6 +35,7 @@ WG_FRONTEND_IMAGE=webhookguard-frontend:$TAG
 WG_HTTP_PORT=$HTTP
 WG_HTTPS_PORT=$HTTPS
 WG_CERTIFICATE_CHECK_SECONDS=2
+WG_BRIDGE_PREFIX=$BRIDGES
 SETTINGS
 
 dc() {
@@ -106,6 +109,27 @@ dc run --rm --no-deps -T --entrypoint /bin/sh certbot -c \
 [ "$(curl -s -H "$host" "http://127.0.0.1:$HTTP/.well-known/acme-challenge/token")" = "proof" ] \
   || fail "certbot's answer for Let's Encrypt is not served"
 pass "certificate checks are answered"
+
+if [ "${SMOKE_FIREWALL:-no}" = "yes" ]; then
+  # Through the egress proxy, as deliveries go. A name shows that DNS works too.
+  through_proxy() {
+    dc exec -T worker python -c '
+import socket, sys
+with socket.create_connection(("egress-proxy", 4750), 15) as conn:
+    conn.sendall(f"CONNECT {sys.argv[1]} HTTP/1.1\r\nHost: {sys.argv[1]}\r\n\r\n".encode())
+    print(conn.recv(100).split()[1].decode())
+' "$1"
+  }
+  dc run --rm --no-deps -T egress-check >/dev/null 2>&1 && fail "the check must notice a missing firewall"
+  [ "$(through_proxy 1.1.1.1:80)" = "200" ] || fail "port 80 must be reachable before the firewall is on"
+  # Twice: a second run must change nothing.
+  for _ in 1 2; do sudo WG_BRIDGE_PREFIX="$BRIDGES" "$ROOT/scripts/firewall.sh" apply; done
+  [ "$(sudo iptables -S DOCKER-USER | grep -c -- "-i $BRIDGES-egress ")" = "1" ] || fail "the rules must exist once"
+  dc run --rm --no-deps -T egress-check || fail "the check must accept the firewall"
+  [ "$(through_proxy example.com:443)" = "200" ] || fail "deliveries must still go out"
+  [ "$(through_proxy 1.1.1.1:80)" != "200" ] || fail "port 80 must be closed"
+  pass "the firewall lets deliveries out and nothing else"
+fi
 
 # A failed migration must leave the running version alone; the settings differ, so that everything
 # would be replaced.

@@ -62,6 +62,8 @@ WG_SETTINGS_VERSION="$(git rev-parse HEAD:infrastructure)"
 export WG_SETTINGS_VERSION
 dc pull --quiet
 
+dc run --rm --no-deps -T egress-check || fail "the firewall for outgoing connections"
+
 certificate="$(dc run --rm --no-deps -T --entrypoint /bin/sh certbot -c 'cat /certs/fullchain.pem 2>/dev/null || true')"
 if ! openssl x509 -noout -checkhost "$DOMAIN" <<<"$certificate" 2>/dev/null | grep 'does match' >/dev/null; then
   [ -z "$(dc ps --quiet nginx)" ] || fail "the certificate is not for $DOMAIN, and getting one needs port 80.

@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Outgoing connections, daily scans (T064, third part)
+### Security
+- On a server, a firewall limits the egress proxy to HTTPS ports on public addresses, and Grafana to nothing. The proxy asks public DNS servers only. ADR-047.
+- The newest published images are scanned every day.
+
 ## 2026-12-27 — Production server (T064, second part)
 ### Added
 - `docker-compose.production.yml` and `scripts/deploy.sh`: one server with HTTPS and a certificate that renews itself. ADR-046, `docs/deployment.md`.

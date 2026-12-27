@@ -238,7 +238,7 @@ jobs:
       - name: Start the stack, run security checks
         run: SMOKE_IMAGE_TAG="$GITHUB_SHA" scripts/compose-smoke.sh
       - name: Start the production stack, check HTTPS and deploying
-        run: SMOKE_IMAGE_TAG="$GITHUB_SHA" scripts/production-smoke.sh
+        run: SMOKE_FIREWALL=yes SMOKE_IMAGE_TAG="$GITHUB_SHA" scripts/production-smoke.sh
       - name: Hand the tested images to the publish job
         if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
