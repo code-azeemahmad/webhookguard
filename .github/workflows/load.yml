@@ -1,0 +1,43 @@
+# Load tests (T062): by hand, and when the load test itself changes. Not on every pull request:
+# the numbers vary from run to run, so they are for reading and are not a gate. A lost webhook or
+# a failed delivery does fail the run.
+#
+# The security invariants at the top of ci.yml apply here too.
+name: Load test
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tests/load/**
+      - .github/workflows/load.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  load:
+    name: Load test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Describe the computer
+        run: |
+          {
+            echo "$(nproc) processors ($(lscpu | sed -n 's/^Model name: *//p')), $(free -g | awk '/^Mem/ {print $2}') GB of memory"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the load test
+        run: |
+          status=0
+          tests/load/run.sh "$RUNNER_TEMP/load.md" || status=$?
+          # Also to the log, where it can be read with the command line.
+          if [ -f "$RUNNER_TEMP/load.md" ]; then tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/load.md"; fi
+          exit "$status"

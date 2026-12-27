@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from app.common.config import AppEnv, Settings
 from app.db.engine import create_migration_engine
@@ -259,3 +259,33 @@ async def test_requires_authentication_and_same_origin_for_cookie_writes(app: Fa
         assert cross_site.status_code == 403
         view = (await owner.get(f"{ENDPOINTS}/{created['id']}")).json()["data"]
         assert view["status"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("PATCH", "", {"name": "Live"}),
+        ("POST", "/pause", None),
+        ("POST", "/resume", None),
+        ("POST", "/rotate-token", None),
+    ],
+)
+async def test_nothing_can_fail_after_a_change_is_committed(
+    app: FastAPI, method: str, path: str, body: dict[str, str] | None
+) -> None:
+    # A query after the commit needs a connection again. If none is free, the answer is an error,
+    # although the change was made: a new capture token, shown only once, would be lost.
+    async with _owner(app) as owner:
+        url = f"{ENDPOINTS}/{(await _create(owner))['id']}"
+        if path == "/resume":
+            assert (await owner.post(f"{url}/pause")).status_code == 200
+        steps: list[str] = []
+        engine = app.state.db_engine.sync_engine
+        event.listen(engine, "before_cursor_execute", lambda *args: steps.append(args[2]))
+        event.listen(engine, "commit", lambda _: steps.append("COMMIT"))
+
+        response = await owner.request(method, url + path, json=body)
+
+    assert response.status_code == 200, response.text
+    assert any("UPDATE webhook_endpoints" in step for step in steps)
+    assert steps[-1] == "COMMIT"

@@ -885,6 +885,18 @@
 
 **Reason:** FR-24, NFR-08, ADR-002, ADR-024, ADR-029.
 
+### ADR-043: Load tests
+**Decision (2026-12-27, T062):**
+- **k6 in a container**, pinned by digest, against a Compose stack of its own. It is a tool for tests: nothing of it is in the product.
+- **Not a gate on speed.** Shared runners vary too much. A lost webhook, a stored but refused one, a failed delivery or an unexpected answer fails the run. It runs by hand and when the test itself changes.
+- **Straight to the API**, because Nginx limits each address (ADR-033) and the test has only one. That limit is tested separately.
+- **Deliveries take the real path** through the egress proxy, to a receiver with a public-looking address on a network without internet. The worker trusts a throwaway certificate there; the product has no setting to weaken TLS.
+- **No free database connection within `DB_POOL_TIMEOUT`: `503 SERVICE_BUSY`** with `Retry-After: 5`, on every route, logged as one line without a traceback. It was a `500`. Endpoint changes read everything they need for the answer before they commit, so that this error always means that nothing was changed.
+
+**Limits:** see `docs/load-baseline.md`. Dependabot does not see the k6 image (`tests/load/compose.load.yml`): update it by hand.
+
+**Reason:** NFR-06, `docs/testing.md`.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption and retention defaults.

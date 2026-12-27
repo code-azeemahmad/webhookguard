@@ -2,6 +2,13 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Load tests (T062)
+### Added
+- Load tests with k6 (`make load`, or the workflow "Load test") and a first baseline: `docs/load-baseline.md`. ADR-043.
+### Fixed
+- An overloaded API answered `500` when no database connection became free in time. It now answers `503 SERVICE_BUSY` with `Retry-After: 5`.
+- Changing, pausing or resuming an endpoint, or replacing its capture address, could answer with an error after the change was saved. A new capture address, shown only once, was then lost.
+
 ## 2026-12-27 — Metrics and alerts (T060)
 ### Added
 - Metrics of all processes, a monitor process, Prometheus with 14 alerts, and a Grafana dashboard. Optional: `docker compose --profile monitoring up --build --wait`, then http://127.0.0.1:3001. ADR-042.
