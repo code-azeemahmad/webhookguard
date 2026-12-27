@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # During a deployment the previous version of the application runs on the new database schema.
 # Runs the integration tests of the previous version with the migrations of this one (T063).
-# It does not see narrower rights of the database roles, because the tests connect as the owner.
+# Those tests connect as the owner, so scripts/check-role-rights.py compares the roles' rights.
 # Usage: scripts/check-old-app.sh [previous commit] [pytest arguments]
-# The previous commit is HEAD^1 by default: main, for a merge commit. Only committed changes
+# The previous commit is HEAD^1 by default: main, for a merge commit. Before deploying several
+# changes at once, give it the commit that is deployed. Only committed changes
 # count. Needs uv, and TEST_DATABASE_URL and TEST_REDIS_URL (or Docker). The database must be
 # empty: after a run with other migrations, create it again.
 set -euo pipefail
@@ -27,11 +28,13 @@ cleanup() {
 }
 trap cleanup EXIT
 git worktree add --quiet --detach "$WORK/old" "$OLD"
-git -C "$WORK/old" checkout --quiet --no-overlay "$NEW" -- backend/migrations
-
-cd "$WORK/old/backend"
 unset VIRTUAL_ENV
-uv sync --quiet
+(cd "$WORK/old/backend" && uv sync --quiet)
+
+(cd backend && uv run python ../scripts/check-role-rights.py "$WORK/old/backend" .)
+
+git -C "$WORK/old" checkout --quiet --no-overlay "$NEW" -- backend/migrations
+cd "$WORK/old/backend"
 echo "Tests of $OLD with the migrations of $NEW:"
 # Not the tests of the migrations themselves, which compare the schema with the models, nor those
 # of the egress proxy, which use no database.
