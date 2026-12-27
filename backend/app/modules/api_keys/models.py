@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String
+from sqlalchemy import CheckConstraint, DateTime, Index, LargeBinary, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.text import DISPLAY_NAME_MAX_LENGTH
@@ -21,6 +21,8 @@ class ApiKey(TenantOwned, Base):
             "expires_at IS NULL OR expires_at > created_at", name="expires_after_created"
         ),
         CheckConstraint("length(name) > 0", name="name_not_empty"),
+        # To delete old ones (ADR-051).
+        Index("ix_api_keys_revoked_at", "revoked_at", postgresql_where="revoked_at IS NOT NULL"),
     )
 
     # id and user_id (tenant owner) come from TenantOwned.

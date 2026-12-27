@@ -16,7 +16,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T012 Add tenant-scoped repository/service patterns and isolation tests. `done` (ADR-017)
 - [x] T013 Implement endpoint model, capture token generation/hash lookup. `done` (ADR-018; domain layer only, routes in T014)
 - [x] T014 Implement endpoint CRUD, pause/resume, audit records. `done` (ADR-018, ADR-019)
-- [ ] T015 `started`: ended sessions are deleted (ADR-051). Left: retention for revoked API keys (needs a period) and a partial index `api_keys (user_id) WHERE revoked_at IS NULL`; consider a limit on sessions per user, "log out other sessions", and revoking all sessions on deactivation.
+- [ ] T015 `started`: ended sessions and revoked API keys are deleted (ADR-051). Left: consider a limit on sessions per user, "log out other sessions", and revoking all sessions on deactivation.
 
 ## Ingestion and asynchronous processing
 - [x] T020 Implement bounded raw request capture and metadata preservation. `done` (ADR-020; merged with T023, migration `0006`) Resolve endpoints with `CaptureTokenLookup`; decide paused (reject per ADR-018) and deactivated-user captures (open question). Re-read the endpoint `FOR SHARE` (token hash, `deleted_at IS NULL`) inside the ingestion transaction so a rotation or delete that commits first always wins; test the interleaving (ADR-018).
@@ -50,7 +50,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 
 ## Frontend
 - [x] T050 Build auth pages and authenticated dashboard shell. `done` (ADR-041).
-- [ ] T051 Build overview metrics and recent activity.
+- [x] T051 Build overview metrics and recent activity. `done` (ADR-052)
 - [x] T052 Build endpoint list/create/edit/detail/pause/resume. `done`, with the capture address, signing secrets and signature checks.
 - [x] T053 Build event list, filters, and cursor pagination. `done`
 - [x] T054 Build event details and attempt timeline. `done`

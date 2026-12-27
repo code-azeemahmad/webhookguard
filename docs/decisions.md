@@ -1009,11 +1009,12 @@
 
 **Reason:** NFR-10, FR-22, ADR-022, ADR-024, ADR-027.
 
-### ADR-051: Audit records are deleted after one year, ended sessions after a day
-**Decision (one year decided by the product owner, 2026-12-27; T015):**
+### ADR-051: Audit records and revoked API keys are deleted after one year, ended sessions after a day
+**Decision (both periods of one year decided by the product owner, 2026-12-27; T015):**
 - **An audit record is deleted one year after it was written.**
 - **A session is deleted one day after its absolute lifetime ended,** also if it was revoked before. It has been useless since then, and the audit log keeps the login.
-- **The sweeper calls two database functions** (`delete_old_audit_logs`, `delete_ended_sessions`, migration `0018`), which run with the schema owner's rights and contain the periods. Its role has no rights on either table. A compromised process can therefore neither erase recent audit records nor end sessions in use, and the audit log stays append-only for every service (ADR-019).
+- **An API key is deleted one year after it was revoked.** One that only expired stays, because its owner still sees it in the list.
+- **The sweeper calls three database functions** (`delete_old_audit_logs`, `delete_ended_sessions`, `delete_revoked_keys`, migrations `0018` and `0019`), which run with the schema owner's rights and contain the periods. Its role has no rights on these tables. A compromised process can therefore neither erase recent audit records nor end sessions in use, and the audit log stays append-only for every service (ADR-019).
 - **The functions fix the time zone.** PostgreSQL accepts invented ones, and with one of those "1 day ago" lay 13 days in the future.
 - **The application may no longer delete users.** It never did, and their audit records would have gone with them. Account deletion will need a way of its own.
 - **The periods are not settings.** Changing one takes a migration, so that nobody shortens the audit log by editing a file on the server.
@@ -1021,14 +1022,29 @@
 **Limits:**
 - Backups keep deleted records for about five more weeks (ADR-049).
 - Logging out with a session that was already deleted is not recorded.
-- Revoked API keys are kept without limit.
 
 **Rejected:** `DELETE` on the tables for the sweeper (simpler, but it could erase its own traces).
 
 **Reason:** FR-23, NFR-10, ADR-015, ADR-019, ADR-050.
 
+### ADR-052: Figures of the overview page
+**Decision (formulas and periods approved by the product owner, 2026-12-27; T051):**
+- **Which webhooks count:** those received in the last 24 hours, 7 days or 30 days, by their state now. Webhooks are not kept longer (ADR-050).
+- **Success rate:** delivered / (delivered + given up). Waiting webhooks are shown separately, cancelled ones are left out. The dashboard rounds down, so that one failure never shows as 100%.
+- **Delivery time:** from receipt to successful delivery, retries included: the median, and the time within which 95% arrived. An average would be distorted by a few slow ones.
+- **Replayed webhooks count for the rate but not for the time** (added while implementing): someone may replay one days later, which says nothing about the destination.
+- **Counted when asked,** in one query over the customer's own events, with the limit of the other event routes (`EVENT_READS`). It took about 0.3 s with 200,000 webhooks on a development machine.
+- **Counting must not hold up captures,** which use the same few database connections. One count per customer and three in all run at once, each for 5 seconds at most. Others are refused, not kept waiting, because a waiting request holds a connection too. The dashboard tries again by itself.
+- **The overview is the first page after signing in.**
+
+**Limits:**
+- The time grows with the number of webhooks. A customer with a few million in 30 days gets no figures for that period, only for shorter ones, until figures are counted in advance (T056).
+- With `EVENT_RETENTION_DAYS` below 30, "Last 30 days" covers only what is still there.
+
+**Reason:** PRD section 5, ADR-017, ADR-032.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
-- Payload encryption; how long revoked API keys are kept.
+- Payload encryption.
 - Numeric SLOs, daily event and storage quotas, and pricing.
 - Provider, region, domain, alert address, and secrets manager. Whether losing up to an hour is acceptable (ADR-049).

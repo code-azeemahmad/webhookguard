@@ -14,6 +14,7 @@ from app.common.errors import register_exception_handlers
 from app.common.rate_limits import RateLimiter
 from app.common.redis_client import create_redis_client
 from app.db.engine import create_async_db_engine, create_async_session_factory
+from app.modules.analytics.service import OverviewSlots
 from app.modules.ingestion.router import router as ingestion_router
 
 Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db_session_factory = None
     app.state.redis = None
     app.state.rate_limiter = RateLimiter(None)
+    app.state.overview_slots = OverviewSlots()
 
     register_exception_handlers(app)
     app.add_middleware(RequestLogMiddleware, metrics=metrics)  # last added: outermost (ADR-011)

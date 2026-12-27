@@ -57,7 +57,7 @@ groups:
         for: 15m
         labels: {severity: warning}
         annotations:
-          summary: Deleting old webhooks, audit records or sessions keeps failing.
+          summary: Deleting old webhooks, audit records, sessions or API keys keeps failing.
 
   - name: processes
     rules:

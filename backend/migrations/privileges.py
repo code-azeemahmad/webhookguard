@@ -146,6 +146,7 @@ SWEEPER_OUTBOX_INSERT = ("id", "user_id", "event_id")
 SWEEPER_FUNCTIONS = (
     "public.delete_old_audit_logs(integer)",
     "public.delete_ended_sessions(integer)",
+    "public.delete_revoked_keys(integer)",
 )
 # What DeliveryStateReader counts. IDs only to join and to count customers.
 MONITOR_SELECT = {
@@ -273,7 +274,7 @@ def grant_sweeper_role(connection: Connection, role: str) -> None:
     connection.execute(text(f"GRANT DELETE ON webhook_events TO {quoted}"))
     for function in SWEEPER_FUNCTIONS:
         found = connection.execute(text("SELECT to_regprocedure(:f)"), {"f": function}).scalar()
-        if found is not None:  # since 0018
+        if found is not None:  # since 0018 or 0019
             connection.execute(text(f"GRANT EXECUTE ON FUNCTION {function} TO {quoted}"))
 
 

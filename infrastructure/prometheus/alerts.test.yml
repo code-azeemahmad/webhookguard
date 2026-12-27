@@ -128,7 +128,7 @@ tests:
         alertname: OldDataNotDeleted
         exp_alerts:
           - exp_labels: {severity: warning}
-            exp_annotations: {summary: "Deleting old webhooks, audit records or sessions keeps failing."}
+            exp_annotations: {summary: "Deleting old webhooks, audit records, sessions or API keys keeps failing."}
 
   - name: one of two workers is enough
     interval: 15s

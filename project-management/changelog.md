@@ -2,8 +2,19 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-27 — Overview page (T051)
+### Added
+- The dashboard opens with an overview: success rate, delivery time, counts by state and the latest events, for the last 24 hours, 7 days or 30 days. `GET /analytics/overview`, also for API keys. ADR-052.
+### Operations
+- PostgreSQL's container gets 256 MB of shared memory instead of 64 MB. A manual `VACUUM` of a large table failed with less.
+
+## 2026-12-27 — Stopping during a backup
+### Fixed
+- The backup container could end before restic had removed its lock, in about one of four stops during a backup. The lock then held up cleaning up old backups for up to 30 minutes. Found by the production smoke test.
+
 ## 2026-12-27 — Audit records are deleted after one year
 ### Added
+- The sweeper deletes API keys a year after they were revoked. ADR-051. Migration `0019`.
 - The sweeper deletes audit records after one year and sessions a day after they expired. ADR-051. Migration `0018` stops logins for a moment.
 ### Changed
 - The alert `OldWebhooksNotDeleted` is now `OldDataNotDeleted`.

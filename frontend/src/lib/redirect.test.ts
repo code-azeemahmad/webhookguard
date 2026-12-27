@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 
 import { safeNext } from "./redirect";
 
-test.each(["/events?status=dead", "/endpoints/1"])("keeps the local path %s", (path) => {
+test.each(["/overview?period=7d", "/events?status=dead", "/endpoints/1"])("keeps the local path %s", (path) => {
   expect(safeNext(path)).toBe(path);
 });
 
@@ -27,5 +27,5 @@ test.each([
   "/login",
   "/endpointsx",
 ])("refuses %j", (next) => {
-  expect(safeNext(next)).toBe("/endpoints");
+  expect(safeNext(next)).toBe("/overview");
 });

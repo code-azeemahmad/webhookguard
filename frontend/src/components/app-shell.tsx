@@ -8,6 +8,7 @@ import { ErrorAlert } from "@/components/ui/alert";
 import { useSession, useSignOut } from "@/lib/session";
 
 const SECTIONS = [
+  { href: "/overview", label: "Overview" },
   { href: "/endpoints", label: "Endpoints" },
   { href: "/events", label: "Events" },
   { href: "/api-keys", label: "API keys" },
@@ -55,7 +56,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
       <header className="border-b border-line bg-paper">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
-          <Link href="/endpoints" className="font-semibold">
+          <Link href="/overview" className="font-semibold">
             WebhookGuard
           </Link>
           <nav aria-label="Main" className="flex gap-1">
