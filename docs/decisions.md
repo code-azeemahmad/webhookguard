@@ -932,7 +932,7 @@
 - **Certbot** gets and renews the certificate from Let's Encrypt over port 80. It never touches Docker or Nginx: it puts the files into a volume, and Nginx's container notices them and reloads.
 - **IPv4 only**, because Docker can hide the caller's address over IPv6, and all callers would share one rate limit.
 - **`scripts/deploy.sh` runs on the server** and accepts only images, by digest, that CI built on `main` from the commit that is checked out. GitHub has no access to the server.
-- **Migrations run before anything is replaced**, and the API and Nginx are replaced last (`scripts/rollout.sh`). `docker compose up` alone removes the old containers first, so a failed migration would take the site down.
+- **Migrations run before anything is replaced**, then the background processes are replaced, the API and Nginx, and last the dashboard (`scripts/rollout.sh`). `docker compose up` alone removes the old containers first, so a failed migration would take the site down.
 - **Going back does not touch the database.** An earlier version would stop at migrations it does not know, so `--rollback` skips them.
 - **Nginx looks names up while running** (extends ADR-041 to the API), because a deployment can move a container to another address.
 
@@ -976,14 +976,14 @@
 **Decision (2026-12-27, first part of T065; interval and number of copies are starting values):**
 - **`pg_dump` into `restic`,** every hour, into S3-compatible storage at another provider. `restic` encrypts before anything leaves the server, stores only what changed, and keeps nothing of a dump that failed.
 - **Restoring is tested, not assumed.** The service restores the newest backup into a scratch database every week. In CI, `scripts/production-smoke.sh` deletes the database, restores it with owners and rights, and signs in with an account from before.
-- **A role that can only read** (`webhookguard_backup`, `pg_read_all_data`). The service reaches the database and the internet, as no other does. Nothing can connect to it, and it can change nothing in the database.
+- **A role that can only read** (`webhookguard_backup`, `pg_read_all_data`). The service reaches the database and the internet, as no other does. Nothing can connect to it, and it can change no data. It can read the stored verifiers of the database passwords; these are long random values.
 - **`scripts/deploy.sh` refuses to deploy without working storage** outside the server, on staging too.
 - **The image is built on the server** from two images pinned by digest, and downloads nothing else. Publishing a third image of our own would add more than it protects.
 
 **Rejected:** continuous archiving with pgBackRest or WAL-G (minutes instead of an hour can be lost, but it changes the database's image and is harder to operate; look at it again when an hour is too much); the provider's snapshots alone (same provider, not tested, not readable elsewhere).
 
 **Limits:**
-- Up to an hour is lost, and events delivered after the backup are sent again.
+- About an hour is lost, and events delivered after the backup are sent again.
 - Each dump reads the whole database: with a large one, raise the interval.
 - The key on the server can delete backups, because old ones are removed from there. Only versioning or object lock at the provider protects against that.
 - The backup service's connections are not limited by the firewall (ADR-047).

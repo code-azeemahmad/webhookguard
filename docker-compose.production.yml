@@ -123,6 +123,7 @@ services:
       RESTIC_REPOSITORY: ${WG_BACKUP_REPOSITORY:?where backups go}
       RESTIC_PASSWORD: ${WG_BACKUP_PASSWORD:?encrypts the backups}
       RESTIC_CACHE_DIR: /var/cache/restic
+      TMPDIR: /var/cache/restic  # files on their way to the storage, too big for /tmp
       AWS_ACCESS_KEY_ID: ${WG_BACKUP_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${WG_BACKUP_KEY_SECRET:-}
       WG_BACKUP_INTERVAL_SECONDS: ${WG_BACKUP_INTERVAL_SECONDS:-3600}
@@ -142,6 +143,8 @@ services:
     cap_drop: [ALL]
     mem_limit: 512m
     networks: [backend, offsite]
+    # To finish or cancel a backup and remove its lock in the storage.
+    stop_grace_period: 60s
     restart: unless-stopped
 
   # Run by scripts/deploy.sh, in the places of the egress proxy and of Grafana: is the firewall on?

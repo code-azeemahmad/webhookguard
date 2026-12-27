@@ -84,6 +84,8 @@ if ! openssl x509 -noout -checkhost "$DOMAIN" <<<"$certificate" 2>/dev/null | gr
 fi
 
 roll_out "$database" || fail "not deployed. 'docker compose ps' shows what is running"
+dc exec -T backup sh /backup.sh once || fail "the new version runs, but the database cannot be backed up"
+echo "PASS  a backup was made"
 curl -sf --retry 5 --retry-delay 2 --retry-all-errors --resolve "$DOMAIN:443:127.0.0.1" \
   "https://$DOMAIN/health" >/dev/null || fail "this server does not answer for https://$DOMAIN"
 echo "PASS  this server runs commit ${COMMIT:0:12}"

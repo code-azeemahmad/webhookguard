@@ -10,7 +10,7 @@ roll_out() {
   listed="$(dc config --services)" || return 1
   for service in $listed; do
     case "$service" in
-      migrate | postgres | api | nginx) ;;
+      migrate | postgres | api | nginx | frontend) ;;
       *) background+=("$service") ;;
     esac
   done
@@ -22,11 +22,13 @@ roll_out() {
   fi
   # A worker may need two minutes to finish its requests, so the API is replaced separately.
   dc up --detach --wait --wait-timeout 300 --no-deps "${background[@]}" || return 1
-  dc up --detach --wait --wait-timeout 120 --no-deps api nginx
+  dc up --detach --wait --wait-timeout 120 --no-deps api nginx || return 1
+  # Last: a dashboard that does not start must not keep webhooks from being received (ADR-041).
+  dc up --detach --wait --wait-timeout 120 --no-deps frontend
 }
 
 # Only into an empty database: never over existing data. In one transaction: all or nothing.
-restore_backup() {
+restore_backup() { # [ID of the backup]
   local tables
   dc up --detach --wait --wait-timeout 120 postgres || return 1
   # shellcheck disable=SC2016 # expanded in the container
@@ -37,6 +39,6 @@ restore_backup() {
     return 1
   fi
   # shellcheck disable=SC2016
-  dc run --rm --no-deps -T backup fetch | dc exec -T postgres sh -c \
+  dc run --rm --no-deps -T backup fetch "${1:-latest}" | dc exec -T postgres sh -c \
     'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --exit-on-error --single-transaction'
 }

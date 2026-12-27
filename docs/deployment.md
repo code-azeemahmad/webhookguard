@@ -62,7 +62,7 @@ One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.
 2. Copy both images with their digests from the summary of that commit's CI run into `.env` (`WG_BACKEND_IMAGE`, `WG_FRONTEND_IMAGE`).
 3. `scripts/deploy.sh`
 
-The script stops before changing anything if a setting is missing, the firewall for outgoing connections is off, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, and the API and Nginx last. Captures are interrupted only during that last step, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
+The script stops before changing anything if a setting is missing, the firewall for outgoing connections is off, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, then the API and Nginx, and the dashboard last. Captures are interrupted only while the API and Nginx are replaced, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
 
 **Going back:** check out the earlier commit, put its digests into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
 
@@ -152,26 +152,27 @@ Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Aler
 - Alerts for dead-letter growth, backlog, repeated failures, expired leases, Redis outage, DB pool exhaustion, and ingestion latency.
 
 ## Backup, restore, retention
-On a server, the `backup` service (ADR-049) stores an encrypted copy of the database every hour (`WG_BACKUP_INTERVAL_SECONDS`), and keeps 24 hourly, 14 daily and 4 weekly ones. **A loss costs up to an hour of webhooks and changes.**
+On a server, the `backup` service (ADR-049) stores an encrypted copy of the database every hour (`WG_BACKUP_INTERVAL_SECONDS`), and keeps all of the last day, 14 daily and 4 weekly ones. **A loss costs about an hour of webhooks and changes.**
 
-- After every start and then every week it restores the newest backup into a scratch database of its own, and logs `backup_drill_done` with the schema version and the number of users and events. That needs free disk space of about twice the database. It also reads a part of the stored files back.
+- An hour after a start, and then every week, it restores the newest backup into a scratch database of its own, and logs `backup_drill_done` with the schema version and the number of users and events. It skips this, and reports a failure, if less than three times the size of the database is free. It also reads a part of the stored files back.
 - `backup_failed` or `backup_drill_failed` in its log needs attention at once. After two missed backups the service shows as `unhealthy` in `docker compose ps`. Nobody gets a message yet (T064).
 - By hand, for example before a risky change: `docker compose exec backup sh /backup.sh once`. List them: `docker compose exec backup restic snapshots`.
 - **On a database from before T065,** create the role by hand first, as in `infrastructure/postgres/init/02-backup-role.sh`.
+- A migration that has to wait for a running backup gives up after 5 seconds; the old version keeps running. Deploy again when the backup is done.
 - Changing `WG_BACKUP_PASSWORD` in `.env` alone locks the service out: use `restic key` first.
 
 ### Restoring after a loss
-1. Set up a new server as above, but with the saved `.env`. The database passwords in it are used for the new database.
+1. Set up a new server as above, but with the saved `.env`, and **stop before the last step: do not deploy yet.** Otherwise a backup of the new, empty database becomes the newest one.
 2. Check out the commit that ran before, and put its images into `.env`.
-3. `scripts/restore.sh`. It refuses a database that is not empty, and restores everything or nothing.
+3. `scripts/restore.sh` lists the backups; `scripts/restore.sh latest`, or an ID instead of `latest`, restores one. It refuses a database that is not empty, and restores everything or nothing.
 4. Change DNS to the new server, then `scripts/deploy.sh`.
 
 Events that were delivered after the backup was made are delivered again, with the same event ID.
 
-If only the data is damaged and the server still works, first save the damaged database: `docker compose exec backup sh /backup.sh once`, then note the older snapshot you need (`restic snapshots`). `restore.sh` takes the newest one; for another, use `restic dump <id> /webhookguard.dump`.
+If only the data is damaged: take a snapshot of the server at the provider, find the ID of a backup from before the damage (`scripts/restore.sh`), then `docker compose down`, `docker volume rm webhookguard_postgres-data`, `scripts/restore.sh <ID>` and `scripts/deploy.sh`. **The second command deletes the database for good.**
 
 ### Retention
-Webhooks, attempts and audit records are kept without limit until the periods are decided (T065). Deleted data stays in backups for up to about five weeks.
+Webhooks, attempts and audit records are kept without limit until the periods are decided (T065). Deleted data stays in backups for about five weeks, and longer if versioning or object lock keeps old files at the provider.
 
 ## Clock synchronisation
 Hosts running the API or the worker must keep their clocks synchronised (NTP). The worker's clock gives signed deliveries their timestamp (ADR-034): if it is wrong by more than the receivers' tolerance, they refuse those deliveries, which use up their attempts and end as `dead`. Stripe signature verification rejects timestamps more than 300 s from the API's clock, in either direction (ADR-021): endpoints that check Stripe signatures then refuse genuine events. Also, sessions, API key expiry and retry scheduling all depend on accurate time. Alert on clock skew.
