@@ -234,8 +234,11 @@ jobs:
             sha256sum -- *
             echo "END"
           } >> "$GITHUB_OUTPUT"
+      # One after the other: together they overload a small machine, and checks then time out.
       - name: Start the stack, run security checks
         run: SMOKE_IMAGE_TAG="$GITHUB_SHA" scripts/compose-smoke.sh
+      - name: Start the production stack, check HTTPS and deploying
+        run: SMOKE_IMAGE_TAG="$GITHUB_SHA" scripts/production-smoke.sh
       - name: Hand the tested images to the publish job
         if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -283,7 +286,12 @@ jobs:
             remote="ghcr.io/${GITHUB_REPOSITORY,,}/$part"
             docker load --input "images/webhookguard-$part.tar"
             docker tag "$local_name" "$remote:$GITHUB_SHA"
-            docker push "$remote:$GITHUB_SHA"
+            # ghcr.io sometimes refuses a push for a moment, as it did for the very first one.
+            for attempt in 1 2 3; do
+              docker push "$remote:$GITHUB_SHA" && break
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 10
+            done
             digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$local_name" \
               | sed -n "s|^$remote@||p" | head -1)"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "No digest for $part" >&2; exit 1; }

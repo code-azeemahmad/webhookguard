@@ -26,10 +26,11 @@ webhookguard/
 │   ├── Dockerfile
 │   └── alembic.ini
 ├── frontend/
-├── infrastructure/{nginx,prometheus,grafana}/
+├── infrastructure/{nginx,certbot,egress,postgres,redis,prometheus,grafana}/
 ├── scripts/
 ├── tests/
 ├── docker-compose.yml
+├── docker-compose.production.yml
 ├── .env.example
 └── Makefile
 ```

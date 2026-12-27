@@ -925,8 +925,28 @@
 
 **Reason:** ADR-019, ADR-041.
 
+### ADR-046: One server with Docker Compose
+**Decision (2026-12-27, T064; hosting confirmed by the product owner):**
+- **One Linux server, Docker Compose.** `docker-compose.production.yml` changes only what differs from development, so both run the same services, networks and limits. Provider, region, domain and alert address are still open.
+- **Nginx ends TLS** (1.2 and 1.3, HTTP/2, HSTS for a year without subdomains). Plain HTTP serves certificate checks and redirects `GET` and `HEAD`; everything else gets `403`, because a redirect would hide that a webhook travelled unencrypted. Requests for unknown names get no answer, or `421` if only the `Host` header is wrong.
+- **Certbot** gets and renews the certificate from Let's Encrypt over port 80. It never touches Docker or Nginx: it puts the files into a volume, and Nginx's container notices them and reloads.
+- **IPv4 only**, because Docker can hide the caller's address over IPv6, and all callers would share one rate limit.
+- **`scripts/deploy.sh` runs on the server** and accepts only images, by digest, that CI built on `main` from the commit that is checked out. GitHub has no access to the server.
+- **Migrations run before anything is replaced**, and the API and Nginx are replaced last (`scripts/rollout.sh`). `docker compose up` alone removes the old containers first, so a failed migration would take the site down.
+- **Going back does not touch the database.** An earlier version would stop at migrations it does not know, so `--rollback` skips them.
+- **Nginx looks names up while running** (extends ADR-041 to the API), because a deployment can move a container to another address.
+
+**Rejected:** Kubernetes or several servers (more to operate than the first customers justify); a managed platform (the egress proxy and separate networks are hard to keep there); Caddy or Traefik (Nginx already holds the limits, the token redaction and the trusted client address); deploying from GitHub (it would hold a key to the server).
+
+**Limits:**
+- The server is a single point of failure, and a deployment interrupts captures for seconds. Senders that do not retry lose webhooks then.
+- `.env` holds all secrets in one file, readable by its owner only. Whoever controls Docker on the server can read everything.
+- Getting a certificate from Let's Encrypt is not tested in CI, which has no public name. Everything after that is (`scripts/production-smoke.sh`).
+
+**Reason:** ADR-013, ADR-044, ADR-045.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption and retention defaults.
 - Numeric SLOs, daily event and storage quotas, and pricing.
-- Deployment target, secrets manager, TLS/certificate automation, and backup RPO/RTO.
+- Provider, region, domain, alert address, secrets manager, and backup RPO/RTO.

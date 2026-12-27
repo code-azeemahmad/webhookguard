@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Runs the production stack (docker-compose.production.yml) with a certificate of its own and
+# checks what differs from development (ADR-046). Isolated, and always removed afterwards.
+# Usage: SMOKE_IMAGE_TAG=<tag of built images> scripts/production-smoke.sh
+# Not covered: getting a certificate from Let's Encrypt, which needs a public name.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TAG="${SMOKE_IMAGE_TAG:?the tag of the images to test}"
+PROJECT="wg-prod-smoke-$$"
+DOMAIN=app.example.com
+HTTP="${SMOKE_HTTP_PORT:-18081}"
+HTTPS="${SMOKE_HTTPS_PORT:-18443}"
+OCTET=$(( (RANDOM % 200) + 20 ))
+WORK="$(mktemp -d)"
+[ -d "$WORK" ] || exit 1
+
+while IFS= read -r line; do
+  case "$line" in
+    APP_ENV=*) echo "APP_ENV=production" ;;
+    ENCRYPTION_KEYS=*) echo "ENCRYPTION_KEYS=smoke:$(openssl rand -base64 32)" ;;
+    *=change-me*) echo "${line%%=*}=$(openssl rand -hex 24)" ;;
+    WG_PROXY_SUBNET=*) echo "WG_PROXY_SUBNET=10.246.${OCTET}.0/24" ;;
+    WG_NGINX_PROXY_IP=*) echo "WG_NGINX_PROXY_IP=10.246.${OCTET}.10" ;;
+    *) echo "$line" ;;
+  esac
+done < "$ROOT/.env.example" > "$WORK/.env"
+cat >> "$WORK/.env" <<SETTINGS
+WG_DOMAIN=$DOMAIN
+WG_ACME_EMAIL=ops@example.com
+WG_BACKEND_IMAGE=webhookguard-backend:$TAG
+WG_FRONTEND_IMAGE=webhookguard-frontend:$TAG
+WG_HTTP_PORT=$HTTP
+WG_HTTPS_PORT=$HTTPS
+WG_CERTIFICATE_CHECK_SECONDS=2
+SETTINGS
+
+dc() {
+  docker compose --project-directory "$ROOT" --project-name "$PROJECT" --env-file "$WORK/.env" \
+    -f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.production.yml" "$@"
+}
+# shellcheck source=scripts/rollout.sh
+. "$ROOT/scripts/rollout.sh"
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then dc logs --no-color --tail 30 >&2 || true; fi
+  dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -f "${WORK:?}/.env" "${WORK:?}/privkey.pem" "${WORK:?}/fullchain.pem" "${WORK:?}/old.pem" \
+    "${WORK:?}/headers"
+  rmdir "${WORK:?}" || true
+  exit "$status"
+}
+trap cleanup EXIT
+pass() { echo "PASS  $1"; }
+fail() { echo "FAIL  $1" >&2; exit 1; }
+status_of() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@" || true; }
+https() {
+  curl -s --max-time 10 --cacert "$WORK/fullchain.pem" --resolve "$DOMAIN:$HTTPS:127.0.0.1" "$@"
+}
+# As after a renewal: certbot's hook hands the files over, with the rights of the real service.
+hand_over_certificate() {
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN" \
+    -keyout "$WORK/privkey.pem" -out "$WORK/fullchain.pem" 2>/dev/null
+  dc run --rm --no-deps -T --entrypoint /bin/sh -e RENEWED_LINEAGE=/new \
+    -v "$WORK/privkey.pem:/new/privkey.pem:ro" -v "$WORK/fullchain.pem:/new/fullchain.pem:ro" \
+    certbot /copy-certificate.sh >/dev/null 2>&1 || fail "copy-certificate.sh"
+}
+
+hand_over_certificate
+roll_out migrate >/dev/null 2>&1 || fail "the stack does not start"
+pass "the stack starts with APP_ENV=production"
+
+[ "$(https "https://$DOMAIN:$HTTPS/health")" = '{"success":true,"data":{"status":"ok"}}' ] || fail "GET /health over HTTPS"
+https -D "$WORK/headers" -o /dev/null "https://$DOMAIN:$HTTPS/login"
+grep -qi '^strict-transport-security: max-age=31536000' "$WORK/headers" || fail "no HSTS header"
+grep -q '^HTTP/2 200' "$WORK/headers" || fail "the dashboard over HTTP/2: $(head -1 "$WORK/headers")"
+for path in /docs /openapi.json; do
+  [ "$(https -o /dev/null -w '%{http_code}' "https://$DOMAIN:$HTTPS$path")" = "404" ] || fail "$path must not exist"
+done
+[ "$(https -o /dev/null -w '%{http_code}' "https://$DOMAIN:$HTTPS/health/ready")" = "403" ] || fail "/health/ready must be 403"
+https --tls-max 1.1 -o /dev/null "https://$DOMAIN:$HTTPS/health" 2>/dev/null && fail "TLS 1.1 must be refused"
+pass "HTTPS: dashboard and API, HSTS, no docs, no old TLS"
+
+credentials='{"email":"smoke@example.com","password":"smoke-test-password-123"}'
+for action in register login; do
+  https -D "$WORK/headers" -o /dev/null -X POST "https://$DOMAIN:$HTTPS/api/v1/auth/$action" \
+    -H "Origin: https://$DOMAIN" -H 'Content-Type: application/json' -d "$credentials"
+done
+grep -qiE '^set-cookie: __Host-wg_session=.*secure' "$WORK/headers" || fail "sign-in must set a secure cookie"
+pass "signing in sets a cookie that is only sent over HTTPS"
+
+host="Host: $DOMAIN"
+[ "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "$host" "http://127.0.0.1:$HTTP/login?a=1")" \
+  = "301 https://$DOMAIN/login?a=1" ] || fail "plain HTTP must redirect to HTTPS"
+[ "$(status_of -X POST -H "$host" "http://127.0.0.1:$HTTP/webhooks/in/x" -d '{}')" = "403" ] \
+  || fail "plain HTTP must not accept or redirect webhooks"
+[ "$(status_of "http://127.0.0.1:$HTTP/health")" = "000" ] || fail "unknown names must get no answer over HTTP"
+[ "$(status_of -k "https://127.0.0.1:$HTTPS/health")" = "000" ] || fail "unknown names must get no certificate"
+[ "$(https -H 'Host: other.example' -o /dev/null -w '%{http_code}' "https://$DOMAIN:$HTTPS/health" || true)" = "421" ] \
+  || fail "a wrong Host header must be refused over HTTPS"
+pass "plain HTTP only redirects; unknown names get nothing"
+
+dc run --rm --no-deps -T --entrypoint /bin/sh certbot -c \
+  'certbot --version && mkdir -p /var/www/acme/.well-known/acme-challenge && echo proof > /var/www/acme/.well-known/acme-challenge/token' \
+  >/dev/null 2>&1 || fail "certbot does not run"
+[ "$(curl -s -H "$host" "http://127.0.0.1:$HTTP/.well-known/acme-challenge/token")" = "proof" ] \
+  || fail "certbot's answer for Let's Encrypt is not served"
+pass "certificate checks are answered"
+
+# A failed migration must leave the running version alone; the settings differ, so that everything
+# would be replaced.
+api="$(dc ps --quiet api)"
+MIGRATION_LOCK_TIMEOUT=nonsense WG_SETTINGS_VERSION=next roll_out migrate >/dev/null 2>&1 \
+  && fail "a failed migration must stop the deployment"
+[ "$(dc ps --quiet api)" = "$api" ] || fail "a failed migration must not replace the API"
+https --fail -o /dev/null "https://$DOMAIN:$HTTPS/health" || fail "a failed migration must not stop the API"
+pass "a failed migration leaves the running version alone"
+
+nginx="$(dc ps --quiet nginx)"
+WG_SETTINGS_VERSION=next roll_out keep-database >/dev/null 2>&1 || fail "the next version does not start"
+[ "$(dc ps --quiet nginx)" != "$nginx" ] || fail "changed settings must replace Nginx"
+https --fail -o /dev/null "https://$DOMAIN:$HTTPS/health" || fail "the next version does not answer"
+pass "changed settings reach the containers"
+
+# A deployment can give the API a new address.
+api="$(dc ps --quiet api)"
+docker network disconnect "${PROJECT}_proxy" "$api"
+docker network connect --alias api --ip "10.246.${OCTET}.77" "${PROJECT}_proxy" "$api"
+for _ in $(seq 1 15); do
+  if https --fail -o /dev/null "https://$DOMAIN:$HTTPS/health"; then moved=yes; break; fi
+  sleep 1
+done
+[ "${moved:-}" = "yes" ] || fail "Nginx does not find the API at its new address"
+pass "Nginx follows the API to a new address"
+
+cp "$WORK/fullchain.pem" "$WORK/old.pem"
+hand_over_certificate
+for _ in $(seq 1 15); do
+  # --cacert is the new certificate, so this fails for as long as Nginx shows the old one.
+  if https -o /dev/null "https://$DOMAIN:$HTTPS/health"; then renewed=yes; break; fi
+  sleep 1
+done
+[ "${renewed:-}" = "yes" ] || fail "Nginx does not pick up a new certificate"
+cmp -s "$WORK/old.pem" "$WORK/fullchain.pem" && fail "the certificate did not change"
+pass "a renewed certificate is used without a restart"
+echo "Production smoke test passed."

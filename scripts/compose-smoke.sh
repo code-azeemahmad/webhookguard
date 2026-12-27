@@ -113,7 +113,7 @@ dc exec -T frontend node -e "fetch('http://api:8000/health').then(() => process.
 dc exec -T frontend node -e "require('net').connect({host: '1.1.1.1', port: 443, timeout: 3000}).on('connect', () => process.exit(0)).on('error', () => process.exit(1)).on('timeout', () => process.exit(1))" \
   >/dev/null 2>&1 && fail "frontend must not have internet egress"
 [ "$(http_status -X POST "$BASE/login" -d 'password=typed-too-early')" = "403" ] || fail "pages must not accept POST"
-rendered="$(dc exec -T nginx cat /tmp/webhookguard.conf)"
+rendered="$(dc exec -T nginx cat /etc/nginx/wg_locations.conf)"
 for header in Cookie Authorization; do
   contains "$rendered" "proxy_set_header $header \"\";" || fail "nginx must not send $header to the dashboard"
 done
