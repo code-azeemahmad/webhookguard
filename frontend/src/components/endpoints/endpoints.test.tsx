@@ -28,6 +28,7 @@ const ENDPOINT: Endpoint = {
   timeout_seconds: 10,
   dedupe_strategy: "none",
   dedupe_header: null,
+  hidden_fields: [],
   status: "active",
   paused_at: null,
   created_at: "2026-12-26T10:00:00Z",
@@ -103,6 +104,7 @@ test("creates an endpoint and shows its address once", async () => {
     destination_url: "https://shop.example/hooks",
     max_attempts: 3,
     dedupe_strategy: "none",
+    hidden_fields: [],
   });
 
   await click("I have saved it");
@@ -181,6 +183,20 @@ test("sends both dedupe settings together", async () => {
 
   await screen.findByText("Saved.");
   expect(calls[1].body).toEqual(saved);
+});
+
+test("sends the fields to hide, one from each line", async () => {
+  const { calls } = await showDetail(
+    { ...ENDPOINT, hidden_fields: ["phone"] },
+    { "PATCH /endpoints/e1": ok({ ...ENDPOINT, hidden_fields: ["phone", "tax_id"] }) },
+  );
+
+  expect(screen.getByLabelText("Fields to hide")).toHaveValue("phone");
+  await userEvent.type(screen.getByLabelText("Fields to hide"), "{Enter}{Enter} tax_id ");
+  await click("Save changes");
+
+  await screen.findByText("Saved.");
+  expect(calls[1].body).toEqual({ hidden_fields: ["phone", "tax_id"] });
 });
 
 test("asks before pausing, not before resuming", async () => {

@@ -804,7 +804,7 @@
 - **Cost:** tens of milliseconds for a 64 KiB body made to be slow (up to 72 ms measured on a busy machine), normally far less. The work grows only with the size.
 
 **Limits:**
-- Names can never be complete: `{"partner_ref": "<secret>"}` is shown. Customers cannot add their own names yet (T049).
+- Names can never be complete: `{"partner_ref": "<secret>"}` is shown. Customers can add their own (ADR-057).
 - Shown: secrets in JSON inside a JSON string (such as the `Message` of AWS SNS), in name/value pairs (`{"name": "token", "value": "…"}`), in XML, multipart and UTF-16 bodies, in free text, and in a URL inside a body.
 - A whole object is hidden if its name matches, even if most of it is harmless (GitHub's `secret_scanning_alert`). Some harmless fields are hidden as well, such as Stripe's `authorization_code` and `tokenization_method`.
 - The database keeps the original values (retention and encryption: T065).
@@ -1122,6 +1122,16 @@
 **Limits:**
 - A customer at 100% every day still takes about 3 GB, an estimate. Watch the disk when many customers do.
 - **One capture address can use up the whole account's day.** Whoever knows an address without signature checks can send about 50 requests of 1 MB, and then all endpoints of the account refuse webhooks until midnight UTC, also those that check signatures. Replacing the address does not give the amount back; the operator can raise the limit for that customer (`docs/deployment.md`). Whether unsigned webhooks should get only a part of the day's limit is a question for the product owner (`docs/assumptions-and-open-questions.md`).
+
+### ADR-057: Fields to hide, chosen by customers
+**Decision (Claude, to be reviewed):** every endpoint has a list `hidden_fields`. Fields with these names are hidden when its requests and the destination's answers are shown, in addition to the built-in names (ADR-038).
+- **For each endpoint,** because field names depend on the provider. The list also applies to events from before the change and to those of deleted endpoints.
+- **Whole names, whatever the case and separators:** `tax_id` also hides `taxId` and `Tax-ID`, but not `tax_id_type`. A part of a name would hide too much.
+- **In headers, query strings, JSON and form bodies.** Unlike with the built-in names, `true`, `false` and `null` are hidden too: for a field someone chose, they can be the secret.
+- **Only the view changes** (ADR-038). Deliveries, replays and the database keep the values. The limits of ADR-038 apply, such as XML and JSON inside a JSON string.
+- **At most 50 names of 100 characters.** Changes are in the audit log, with the names.
+
+**Rejected:** patterns and paths such as `customer.*.id` (easy to get wrong, and a mistake shows data); one list for the whole account (can be added later); removing the fields before storing (would change what is delivered).
 
 ## Decisions requiring confirmation
 - Cancellation semantics.

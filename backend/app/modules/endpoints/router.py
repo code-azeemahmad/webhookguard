@@ -87,6 +87,7 @@ async def create_endpoint(
         body.max_attempts,
         body.timeout_seconds,
         dedupe=body.dedupe,
+        hidden_fields=body.hidden_fields,
     )
     return success(_issued_out(issued, NO_SECRETS))
 

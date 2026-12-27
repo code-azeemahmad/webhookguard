@@ -28,6 +28,7 @@ export type Endpoint = {
   timeout_seconds: number;
   dedupe_strategy: DedupeStrategy;
   dedupe_header: string | null;
+  hidden_fields: string[];
   status: "active" | "paused";
   paused_at: string | null;
   created_at: string;
@@ -42,6 +43,7 @@ export type EndpointSettings = {
   timeout_seconds?: number;
   dedupe_strategy: DedupeStrategy;
   dedupe_header?: string;
+  hidden_fields: string[];
 };
 type IssuedEndpoint = Endpoint & { capture_token: string; capture_url: string };
 

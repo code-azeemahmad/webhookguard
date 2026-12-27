@@ -1,12 +1,14 @@
 """Hides secrets in captured requests and stored answers when they are shown (ADR-038).
 
-Pure functions. Fields are recognised by name, never by what a value looks like. The text is
+Pure functions. Customers can add names of their own (``chosen``, ADR-057), as plain_name()
+gives them. Fields are recognised by name, never by what a value looks like. The text is
 scanned and not parsed: a preview may be cut anywhere, and what is not hidden must look exactly
 as it was received. What is stored and delivered never changes.
 """
 
 import json
 import re
+from collections.abc import Set as AbstractSet
 from urllib.parse import quote_plus, unquote_plus
 
 from app.common.logging import is_sensitive_key, words_of
@@ -42,6 +44,15 @@ _MAYBE_SECRET = re.compile(
 )
 
 
+_NOT_LETTERS = re.compile(r"[\W_]+")
+NONE_CHOSEN: frozenset[str] = frozenset()
+
+
+def plain_name(name: str) -> str:
+    """Only the letters and digits: ``taxId``, ``tax_id`` and ``Tax-ID`` are the same field."""
+    return _NOT_LETTERS.sub("", name).casefold()
+
+
 def _has_secret_part(key: str) -> bool:
     return not key.endswith(_IDEMPOTENCY_KEY) and not _SECRET_PARTS.isdisjoint(key.split("-"))
 
@@ -63,58 +74,63 @@ def _is_secret_parameter(name: str) -> bool:
     )
 
 
-def redact_header(name: str, value: str) -> str:
-    if _is_secret_header(name):
+def redact_header(name: str, value: str, chosen: AbstractSet[str] = NONE_CHOSEN) -> str:
+    if _is_secret_header(name) or plain_name(name) in chosen:
         return HIDDEN_VALUE
     if header_key(name) in _ADDRESS_HEADERS:
         value = _USER_INFO.sub(rf"\1{HIDDEN_VALUE}@", value)
         return "".join(
-            part if part in "?#&" else _redact_pair(part, in_body=False)
+            part if part in "?#&" else _redact_pair(part, chosen, in_body=False)
             for part in re.split(r"([?#&])", value)
         )
     return value
 
 
-def redact_query(query: str) -> str:
-    return "&".join(_redact_pair(pair, in_body=False) for pair in query.split("&"))
+def redact_query(query: str, chosen: AbstractSet[str] = NONE_CHOSEN) -> str:
+    return "&".join(_redact_pair(pair, chosen, in_body=False) for pair in query.split("&"))
 
 
-def redact_body(text: str, content_type: str | None) -> str:
+def redact_body(text: str, content_type: str | None, chosen: AbstractSet[str] = NONE_CHOSEN) -> str:
     """``text`` is a body or the start of one. JSON is recognised whatever type is declared."""
     is_form = (content_type or "").partition(";")[0].strip().lower() == _FORM_TYPE
     if is_form and not text.lstrip("\ufeff \t\r\n").startswith(("{", "[")):
-        return "&".join(_redact_pair(pair, in_body=True) for pair in text.split("&"))
-    return _redact_json(text)
+        return "&".join(_redact_pair(pair, chosen, in_body=True) for pair in text.split("&"))
+    return _redact_json(text, chosen)
 
 
-def _redact_pair(pair: str, *, in_body: bool) -> str:
+def _redact_pair(pair: str, chosen: AbstractSet[str], *, in_body: bool) -> str:
     name, _, value = pair.partition("=")
     if not value:
         return pair
     full_name = unquote_plus(name)
     own_name = full_name.rstrip("[]").rpartition("[")[2]  # "cvc" in "card[cvc]"
     is_secret = _is_secret_field if in_body else _is_secret_parameter
-    if is_secret(own_name) or is_sensitive_key(full_name):
+    if (
+        is_secret(own_name)
+        or is_sensitive_key(full_name)
+        or not chosen.isdisjoint((plain_name(own_name), plain_name(full_name)))
+    ):
         return f"{name}={HIDDEN_VALUE}"
     if in_body and value.startswith(("{", "[", "%7B", "%7b", "%5B", "%5b")):
         nested = unquote_plus(value)
-        shown = _redact_json(nested)
+        shown = _redact_json(nested, chosen)
         return pair if shown == nested else f"{name}={quote_plus(shown)}"
     return pair
 
 
-def _redact_json(text: str) -> str:
+def _redact_json(text: str, chosen: AbstractSet[str]) -> str:
     shown: list[str] = []
     copied = 0
     for match in _STRING_OR_NAME.finditer(text):
         name, colon = match.groups()
-        if colon is None or not _MAYBE_SECRET.search(name) or match.start() < copied:
+        if colon is None or match.start() < copied:
             continue
-        if not _is_secret_field(_unquoted(name)):
+        is_chosen = bool(chosen) and plain_name(_unquoted(name)) in chosen
+        if not is_chosen and not (_MAYBE_SECRET.search(name) and _is_secret_field(_unquoted(name))):
             continue
         start = match.end()
         end = _value_end(text, start)
-        if end == start or text[start:end] in _NOT_SECRET:
+        if end == start or (not is_chosen and text[start:end] in _NOT_SECRET):
             continue
         shown += (text[copied:start], _HIDDEN_JSON)
         copied = end

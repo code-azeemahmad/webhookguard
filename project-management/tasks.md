@@ -47,7 +47,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T046 Audit logins and logouts, and log failed logins. `done` (ADR-040). Open: showing customers failed logins to their account.
 - [x] T047 Daily limits per customer: 10,000 webhooks and 50 MB, others for single customers. `done` (ADR-056)
 - [ ] T048 Serve customers in turn when they share a busy destination host. Today the customer being served can keep its place (ADR-033). Needs a design, probably with a schema change.
-- [ ] T049 Let customers name more fields to hide (`docs/security.md`: "configured sensitive fields"). Needs a list per endpoint, so a schema and API change (ADR-038).
+- [x] T049 Let customers name more fields to hide, for each endpoint. `done` (ADR-057)
 
 ## Frontend
 - [x] T050 Build auth pages and authenticated dashboard shell. `done` (ADR-041).

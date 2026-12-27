@@ -97,17 +97,22 @@ class EventService:
 
     async def list_attempts(
         self, tenant: TenantContext, event_id: uuid.UUID, cursor: str | None, limit: int
-    ) -> Page[DeliveryAttempt]:
+    ) -> tuple[Page[DeliveryAttempt], list[str]]:
+        """With the names of the fields to hide in the destination's answers."""
         try:
             after = AttemptCursor.decode(cursor) if cursor is not None else None
         except InvalidCursorError:
             raise invalid_cursor() from None
-        if not await EventRepository(self._session, tenant).exists(event_id):
+        hidden_fields = await EventRepository(self._session, tenant).hidden_fields(event_id)
+        if hidden_fields is None:
             raise event_not_found()
         rows = await AttemptRepository(self._session, tenant).list_for_event(
             event_id, (after.generation, after.attempt_number) if after else None, limit + 1
         )
-        return _page(rows, limit, lambda a: AttemptCursor(a.generation, a.attempt_number).encode())
+        attempts = _page(
+            rows, limit, lambda a: AttemptCursor(a.generation, a.attempt_number).encode()
+        )
+        return attempts, hidden_fields
 
     async def replay(self, tenant: TenantContext, actor: Actor, event_id: uuid.UUID) -> Replay:
         """Deliver a finished event again, as its next generation (ADR-031).
