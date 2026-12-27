@@ -131,7 +131,7 @@ Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Aler
 | Alert | What to look at first |
 |---|---|
 | `DeliveriesStopped` | Are the worker, dispatcher and egress proxy running? `delivery_not_sent` in the worker's log means that the proxy or an encryption key is missing |
-| `Backlog` | More workers (`WORKER_CONCURRENCY`), or many slow destinations at once: see "Delivery duration" |
+| `Backlog` | More workers (`WORKER_CONCURRENCY`; first do T048 if customers share destinations), or many slow destinations at once: see "Delivery duration" |
 | `StuckDeliveries` | The sweeper: `sweep_failed` in its log |
 | `OwnFailures` | `delivery_not_sent` in the worker's log; workers that are killed or run out of memory |
 | `NothingCanBeSent` | As for `OwnFailures`: the egress proxy or an encryption key |

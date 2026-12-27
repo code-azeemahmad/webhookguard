@@ -1,5 +1,5 @@
 # Local equivalents of the CI jobs (.github/workflows/ci.yml).
-.PHONY: help sync lint format typecheck test test-unit frontend monitoring load old-app smoke check
+.PHONY: help sync lint format typecheck test test-unit frontend monitoring load old-app smoke journey check
 
 BACKEND := backend
 UV := cd $(BACKEND) && uv run --locked
@@ -38,6 +38,10 @@ old-app: ## Run the previous version's tests on the new schema, if the migration
 
 smoke: ## Build image, start isolated Compose stack, run security checks
 	scripts/compose-smoke.sh
+
+journey: ## Go through the dashboard in Chrome against an isolated Compose stack
+	cd frontend && npm ci --ignore-scripts
+	scripts/journey.sh
 
 load: ## Load test an isolated Compose stack (docs/load-baseline.md)
 	tests/load/run.sh

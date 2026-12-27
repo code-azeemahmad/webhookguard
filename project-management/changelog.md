@@ -2,6 +2,10 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-28 — Dashboard journey in CI (T066)
+
+- CI goes through the dashboard as a customer, in a real browser against the whole stack (`scripts/journey.sh`). New development dependency `playwright-core`, ADR-058.
+
 ## 2026-12-28 — Python version, crossed logins (T068)
 
 - Tests and image use the same exact Python version, and CI checks it.

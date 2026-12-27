@@ -46,7 +46,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T045 Complete tenant isolation and security test matrix. Tests done: other customers (`RESOURCE_FAMILIES`) and bad credentials, both for every operation. Row-level security was approved for later: T069 (`docs/rls-review.md`). Includes the PostgreSQL row-level security design review deferred by ADR-017 (worker/dispatcher/sweeper bypass, per-transaction tenant setting).
 - [x] T046 Audit logins and logouts, and log failed logins. `done` (ADR-040). Open: showing customers failed logins to their account.
 - [x] T047 Daily limits per customer: 10,000 webhooks and 50 MB, others for single customers. `done` (ADR-056)
-- [ ] T048 Serve customers in turn when they share a busy destination host. Today the customer being served can keep its place (ADR-033). Needs a design, probably with a schema change.
+- [ ] T048 Serve customers in turn when they share a busy destination host. Today the customer being served can keep its place (ADR-033). Needs a design, probably with a schema change. **Wait until there are more than 2 workers:** with 2 the limit per host (2) is never reached, so it would change nothing. Do it before raising `WORKER_CONCURRENCY` above `DESTINATION_HOST_LIMIT`.
 - [x] T049 Let customers name more fields to hide, for each endpoint. `done` (ADR-057)
 
 ## Frontend
@@ -65,7 +65,7 @@ Statuses: `not_started`, `in_progress`, `blocked`, `done`. All tasks begin `not_
 - [x] T063 Build, scan and publish images in CI, and check migrations against the previous version. `done` (ADR-044). Smoke tests on a staging server moved to T064.
 - [ ] T064 Configure production deployment, TLS, private networks. `started`: migrations refuse to run without the restricted roles, and `/docs` is off in staging (ADR-045). One server with Docker Compose, HTTPS and a deploy script that verifies the images (ADR-046). Still to do, partly waiting for provider, domain and alert address: run the smoke tests on staging; One API process for now (ADR-048): one stores 130 to 200 webhooks a second (`docs/load-baseline.md`), and several in one container need the multiprocess mode of `prometheus-client` (ADR-042). Send alerts by email or chat, and check from outside that the server is up. Consider shipping audit records to an external append-only store (ADR-019). `real_ip` handling only if a load balancer fronts Nginx. Done: outgoing connections, DNS and daily scans (ADR-047); lost rights of database roles, secrets stay in `.env` (ADR-048).
 - [x] T065 Configure encrypted backups, restore drill, retention. `done` (ADR-049, ADR-050). Webhooks, attempts and outbox records are deleted after 30 days. Open: how long audit records are kept, a real storage provider (with T064), and telling customers about the period in the dashboard.
-- [ ] T066 Verify end-to-end Definition of Done. The dashboard journey was run once by hand (2026-12-27); consider running it in CI, which needs a browser there (Playwright, a new development dependency).
+- [ ] T066 Verify end-to-end Definition of Done. The dashboard journey runs in CI in a real browser (`scripts/journey.sh`, ADR-058). Left: the same on staging (T064).
 - [ ] T067 Enable branch protection on `main` requiring `lint`, `test`, `security`, `smoke` checks (repository settings; needs owner action).
 - [x] T068 Pin the exact Python version: `backend/.python-version`, checked against the image in CI. `done` (ADR-009)
 - [ ] T069 Add row-level security before team workspaces (FR-26), as described in `docs/rls-review.md`.

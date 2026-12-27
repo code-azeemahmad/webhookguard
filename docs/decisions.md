@@ -1134,6 +1134,15 @@
 
 **Rejected:** patterns and paths such as `customer.*.id` (easy to get wrong, and a mistake shows data); one list for the whole account (can be added later); removing the fields before storing (would change what is delivered).
 
+### ADR-058: The customer's journey in a real browser, in CI
+**Decision (Claude, to be reviewed):** `scripts/journey.sh` starts the whole stack with the tested images and goes through the dashboard in Chrome: account, endpoint, delivery, replay, pause, signature check, API key, usage, deletion, signing out and in. It runs in CI after the smoke tests, so images are published only if it passes.
+- **New development dependency: `playwright-core`.** It has no dependencies of its own and downloads nothing: it uses the Chrome that GitHub's runners have. It is not part of the image. The component tests cannot replace it: they have no real browser, content security policy, Nginx or API.
+- **One journey and no more.** It proves that the parts fit together. Details belong in the component and integration tests, which are faster.
+- **The destination** is the load test's stand-in, on a network without internet access. The script checks that it got the original webhook twice: delivered and replayed.
+- **Any error in the browser's console fails it,** such as something the content security policy blocks. So does any failed request of a page, except the one that finds out that nobody is signed in.
+
+**Rejected:** `@playwright/test` with its own browsers (a large download in every run, for one journey); running it by hand only, as before (nobody notices when it breaks).
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption.

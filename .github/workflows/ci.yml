@@ -203,7 +203,7 @@ jobs:
     outputs:
       checksums: ${{ steps.checksums.outputs.checksums }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: .
@@ -246,6 +246,15 @@ jobs:
         run: SMOKE_IMAGE_TAG="$GITHUB_SHA" scripts/compose-smoke.sh
       - name: Start the production stack, check HTTPS and deploying
         run: SMOKE_FIREWALL=yes SMOKE_IMAGE_TAG="$GITHUB_SHA" scripts/production-smoke.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0 # as in frontend/Dockerfile
+          package-manager-cache: false
+      # With the Chrome of the runner. The images were saved and recorded above, before npm runs.
+      - name: Go through the dashboard in a browser
+        run: |
+          npm --prefix frontend ci --ignore-scripts --no-fund --no-audit
+          JOURNEY_IMAGE_TAG="$GITHUB_SHA" scripts/journey.sh
       - name: Hand the tested images to the publish job
         if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
