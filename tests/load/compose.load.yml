@@ -1,0 +1,62 @@
+# Added to docker-compose.yml by tests/load/run.sh (T062). Not for any other use: it makes the
+# worker trust a throwaway certificate.
+services:
+  worker:
+    volumes:
+      # Instead of the public authorities: only the receiver below is trusted.
+      - ${LOAD_DIR:?}/cert.pem:/app/.venv/lib/python3.12/site-packages/certifi/cacert.pem:ro
+
+  # The customers' servers. A public-looking address, because the egress proxy refuses others;
+  # the network is internal, so nothing leaves this computer.
+  receiver:
+    image: webhookguard-backend:${BACKEND_IMAGE_TAG:-dev}
+    command: ["python", "/receiver.py"]
+    environment:
+      RECEIVER_DELAY_SECONDS: "0.05"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 443), 2)"]
+      interval: 2s
+      retries: 10
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    volumes:
+      - ./tests/load/receiver.py:/receiver.py:ro
+      - ${LOAD_DIR:?}:/tls:ro
+    networks:
+      egress:
+        aliases:
+          - r0.example.com
+          - r1.example.com
+          - r2.example.com
+          - r3.example.com
+          - r4.example.com
+          - r5.example.com
+          - r6.example.com
+          - r7.example.com
+          - r8.example.com
+          - r9.example.com
+          - r10.example.com
+          - r11.example.com
+          - r12.example.com
+          - r13.example.com
+          - r14.example.com
+          - r15.example.com
+          - r16.example.com
+          - r17.example.com
+          - r18.example.com
+          - r19.example.com
+
+  k6:
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    profiles: [load]
+    volumes:
+      - ./tests/load/capture.js:/capture.js:ro
+      - ${LOAD_DIR:?}/tokens.json:/tokens.json:ro
+    networks: [proxy]
+
+networks:
+  egress:
+    internal: true
+    ipam:
+      config:
+        - subnet: 11.99.98.0/24

@@ -1,0 +1,64 @@
+// Sends webhooks (T062). TARGET: where to; and either
+//   VUS + DURATION: that many senders, each sending the next as soon as the last is answered,
+//   RATE + DURATION: that many per second, however long the answers take, or
+//   COUNT: exactly that many.
+import http from "k6/http";
+import { Counter } from "k6/metrics";
+
+const tokens = JSON.parse(open("/tokens.json"));
+const { TARGET, VUS, DURATION, RATE, COUNT } = __ENV;
+// About 2 KB, like a typical event of a payment provider.
+const body = JSON.stringify({ id: "evt_load", type: "invoice.paid", data: "x".repeat(2000) });
+const accepted = new Counter("accepted");
+const limited = new Counter("limited");
+const failed = new Counter("failed");
+
+function scenario() {
+  if (COUNT) {
+    return { executor: "shared-iterations", vus: 10, iterations: Number(COUNT), maxDuration: "2m" };
+  }
+  if (RATE) {
+    return {
+      executor: "constant-arrival-rate",
+      rate: Number(RATE),
+      duration: DURATION,
+      preAllocatedVUs: 100,
+      maxVUs: 200,
+    };
+  }
+  return { executor: "constant-vus", vus: Number(VUS), duration: DURATION, gracefulStop: "35s" };
+}
+
+export const options = {
+  scenarios: { capture: scenario() },
+  summaryTrendStats: ["med", "p(95)", "p(99)", "max"],
+};
+
+export default function () {
+  const token = tokens[(__VU + __ITER) % tokens.length];
+  const answer = http.post(`${TARGET}/webhooks/in/${token}`, body, {
+    headers: { "Content-Type": "application/json", Host: "localhost" },
+    tags: { name: "capture" }, // the address holds a token
+    timeout: "30s",
+  });
+  if (answer.status === 202) accepted.add(1);
+  else if (answer.status === 429) limited.add(1);
+  else failed.add(1);
+}
+
+export function handleSummary(data) {
+  const m = data.metrics;
+  const count = (name) => (m[name] ? m[name].values.count : 0);
+  const time = m.http_req_duration.values;
+  const result = {
+    accepted: count("accepted"),
+    limited: count("limited"),
+    failed: count("failed"),
+    per_second: Math.round(m.http_reqs.values.rate),
+    median_ms: Math.round(time.med),
+    p95_ms: Math.round(time["p(95)"]),
+    p99_ms: Math.round(time["p(99)"]),
+    max_ms: Math.round(time.max),
+  };
+  return { stdout: `${JSON.stringify(result)}\n` };
+}
