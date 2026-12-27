@@ -5,7 +5,7 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { isNotAuthenticated, request } from "./api";
 
 export type User = { id: string; email: string; created_at: string };
-export type Credentials = { email: string; password: string };
+export type Credentials = { email: string; password: string; end_other_sessions?: boolean };
 
 export const SESSION_KEY = ["session"] as const;
 

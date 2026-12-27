@@ -10,7 +10,7 @@ import { Confirm } from "@/components/ui/confirm";
 import { Section } from "@/components/ui/section";
 import { Time } from "@/components/ui/time";
 import { useSession } from "@/lib/session";
-import { type OpenSession, useEndOtherSessions, useSessions } from "@/lib/sessions";
+import { MAX_LISTED, type OpenSession, useEndOtherSessions, useSessions } from "@/lib/sessions";
 
 export function Account() {
   const user = useSession().data;
@@ -35,6 +35,11 @@ function Sessions() {
       <ErrorAlert error={sessions.error} onRetry={() => void sessions.refetch()} />
       {sessions.isPending && <p role="status">Loading sessions…</p>}
       {sessions.data && <SessionTable sessions={sessions.data} />}
+      {sessions.data && sessions.data.length >= MAX_LISTED && (
+        <p className="text-sm text-muted">
+          Only the {MAX_LISTED} most recently used sessions are listed.
+        </p>
+      )}
       <p ref={result} tabIndex={-1} role="status">
         {ended !== undefined &&
           (ended === 1 ? "1 other session was signed out." : `${ended} other sessions were signed out.`)}
@@ -49,7 +54,8 @@ function Sessions() {
         <Link href="/api-keys" className="text-action underline">
           API keys
         </Link>
-        : they keep working until you revoke them.
+        : they keep working until you revoke them. If you are signed out again and again, choose
+        “Sign out everywhere else” when you sign in.
       </p>
       {asking && (
         <Confirm

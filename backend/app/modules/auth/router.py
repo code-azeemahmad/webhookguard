@@ -59,7 +59,9 @@ async def login(
     settings: AppSettings,
     presented: SessionToken,
 ) -> dict[str, Any]:
-    issued = await service.login(body.email, body.password, presented)
+    issued = await service.login(
+        body.email, body.password, presented, end_others=body.end_other_sessions
+    )
     response.set_cookie(
         value=issued.token,
         max_age=settings.session_absolute_timeout_seconds,

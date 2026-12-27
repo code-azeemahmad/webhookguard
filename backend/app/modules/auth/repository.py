@@ -4,7 +4,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, select, update
+from sqlalchemy import ColumnElement, and_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth.models import User, UserSession
@@ -28,8 +28,10 @@ class UserRepository:
         result = await self._session.execute(select(User).where(User.email == email))
         return result.scalar_one_or_none()
 
-    async def lock(self, user_id: uuid.UUID) -> None:
-        """Until the end of the transaction. Signing in is not held up by it."""
+    async def lock(self, user_id: uuid.UUID, timeout_ms: int) -> None:
+        """Until the end of the transaction. Captures and ordinary logins do not wait for it."""
+        # An int from a constant, so not a bind parameter (SET does not accept them).
+        await self._session.execute(text(f"SET LOCAL lock_timeout = {timeout_ms:d}"))
         await self._session.execute(
             select(User.id).where(User.id == user_id).with_for_update(key_share=True)
         )
@@ -92,16 +94,24 @@ class SessionRepository:
         )
         return found is not None
 
-    async def revoke_others(
-        self, user_id: uuid.UUID, token_hash: bytes, now: datetime, seen_after: datetime
-    ) -> list[uuid.UUID]:
-        result = await self._session.scalars(
+    async def revoke_all(
+        self, user_id: uuid.UUID, now: datetime, except_token_hash: bytes | None = None
+    ) -> list[tuple[uuid.UUID, datetime]]:
+        """The IDs and times of last use. Includes sessions that have been idle for too long: a
+        request at the same moment could still find one open and prolong it."""
+        others = [] if except_token_hash is None else [UserSession.token_hash != except_token_hash]
+        result = await self._session.execute(
             update(UserSession)
-            .where(_is_open(user_id, now, seen_after), UserSession.token_hash != token_hash)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.revoked_at.is_(None),
+                UserSession.expires_at > now,
+                *others,
+            )
             .values(revoked_at=now)
-            .returning(UserSession.id)
+            .returning(UserSession.id, UserSession.last_seen_at)
         )
-        return list(result)
+        return [(row[0], row[1]) for row in result]
 
     async def touch(self, user_session: UserSession, now: datetime) -> None:
         # Targeted UPDATE: changes only this row's last_seen_at.

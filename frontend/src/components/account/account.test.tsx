@@ -49,8 +49,8 @@ test("with this session only, there is nothing to sign out", async () => {
   expect(screen.queryByRole("button", BUTTON)).not.toBeInTheDocument();
 });
 
-test("a failure is shown in the dialog, and nothing is claimed", async () => {
-  fakeApi({
+test("a failure is shown in the dialog, nothing is claimed, and the list is read again", async () => {
+  const api = fakeApi({
     ...ME,
     "GET /auth/sessions": ok([HERE, ELSEWHERE]),
     [END]: refused(500, "INTERNAL_ERROR", "Something went wrong."),
@@ -60,4 +60,20 @@ test("a failure is shown in the dialog, and nothing is claimed", async () => {
   await userEvent.click(screen.getAllByRole("button", BUTTON).at(-1)!);
   expect(await screen.findByText("Something went wrong.")).toBeVisible();
   expect(screen.queryByText(/signed out\./)).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await userEvent.click(screen.getByRole("button", BUTTON));
+  expect(screen.queryByText("Something went wrong.")).not.toBeInTheDocument();
+
+  api.handlers["GET /auth/sessions"] = ok([HERE]); // they ended, but the answer is lost
+  await userEvent.click(screen.getAllByRole("button", BUTTON).at(-1)!);
+  await waitFor(() =>
+    expect(screen.queryByRole("rowheader", { name: "Another browser" })).not.toBeInTheDocument(),
+  );
+});
+
+test("says so when the list is cut", async () => {
+  fakeApi({ ...ME, "GET /auth/sessions": ok([HERE, ...Array(99).fill(ELSEWHERE)]) });
+  render(<Account />, { wrapper: Providers });
+  expect(await screen.findByText(/Only the 100 most recently used/)).toBeVisible();
 });

@@ -5,6 +5,7 @@ All notable project changes should be recorded here. Use date and concise Added/
 ## 2026-12-27 — Signing out other sessions (T015)
 ### Added
 - An account page, behind the email address at the top of the dashboard: it lists the open sessions and can sign out all others. `GET /auth/sessions`, `POST /auth/sessions/end-others`. ADR-054.
+- The sign-in form can sign out all other sessions (`end_other_sessions`).
 
 ## 2026-12-27 — Analytics page (T056)
 ### Added
