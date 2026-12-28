@@ -1,0 +1,4 @@
+# Files that Cloudflare serves without running the dashboard's code (ADR-059).
+/_next/static/*
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
