@@ -75,10 +75,16 @@ The dashboard is a Worker (`frontend/wrangler.jsonc`). Its name, `WG_DASHBOARD_D
 - Going back: `npx wrangler rollback` in `frontend/`. Protect the Cloudflare account with a second factor: it controls the dashboard and the backups.
 - Workers' free plan allows 10 ms of processor time for each page. If pages fail with error 1102, the paid plan is needed.
 
+### The running installation
+Live since 2026-12-28: dashboard https://webhookguard.azeemahmad.me, API and capture addresses https://api.webhookguard.azeemahmad.me.
+- Server: one EC2 instance with 2 processors and 8 GB in Sydney (`ap-southeast-2`), the only region this AWS account may use. Backups: Cloudflare R2. DNS: Namecheap.
+- **It runs on AWS credits. Upgrade the AWS account to the paid plan before they run out (estimated for early February 2027), or AWS closes it and the API is down.**
+- There is no SSH. Open a shell in the AWS console: EC2, the instance, Connect, Session Manager. Then `sudo -iu ubuntu` and `cd webhookguard`.
+
 ### Afterwards
 - With `COMPOSE_FILE` in `.env`, `docker compose ps` and `docker compose logs` work as usual. Start containers with the script only.
 - Another domain: change DNS and `WG_DOMAIN`, stop Nginx (`docker compose stop nginx`), and deploy. The site is down until the script has a new certificate.
-- Grafana listens on the server itself. From your computer: `ssh -L 3001:127.0.0.1:3001 <server>`, then http://127.0.0.1:3001.
+- Grafana listens on the server itself. With SSH, from your computer: `ssh -L 3001:127.0.0.1:3001 <server>`, then http://127.0.0.1:3001.
 - Certificate: checked twice a day. `certificate renewal failed` in the log of `certbot` needs attention within days; nobody is told yet, and Let's Encrypt sends no reminders. Nginx uses a new one within an hour.
 - Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
 
