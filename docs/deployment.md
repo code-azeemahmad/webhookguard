@@ -39,7 +39,7 @@
 - **Upgrading to T060:** on an existing volume, create the monitor's role by hand first, even without the profile: `migrate` fails without it. As described for the dispatcher above, with `WG_MONITOR_DB_USER`/`WG_MONITOR_DB_PASSWORD`. Compose also needs `WG_GRAFANA_ADMIN_PASSWORD` in `.env`. Migration `0016` stops writes, and so captures and deliveries, while its two indexes are built.
 
 ## Production server
-One Linux server runs everything but the dashboard with Docker Compose (ADR-046): `docker-compose.yml` plus `docker-compose.production.yml`. Only ports 80 and 443 are public. The certificate comes from Let's Encrypt and renews itself. The dashboard runs on Vercel (ADR-059): see "Dashboard on Vercel".
+One Linux server runs everything but the dashboard with Docker Compose (ADR-046): `docker-compose.yml` plus `docker-compose.production.yml`. Only ports 80 and 443 are public. The certificate comes from Let's Encrypt and renews itself. The dashboard runs on Cloudflare (ADR-059): see "Dashboard on Cloudflare".
 
 **If this server fails, WebhookGuard is down until it is back, and webhooks sent meanwhile are lost unless the sender repeats them.** Before real customers use it: alerts that reach somebody, and the open points below.
 
@@ -53,7 +53,7 @@ One Linux server runs everything but the dashboard with Docker Compose (ADR-046)
    - set `APP_ENV=production` (or `staging`), `WG_DOMAIN`, `WG_DASHBOARD_DOMAIN`, `WG_ACME_EMAIL` and `COMPOSE_FILE` (see the end of the file);
    - for metrics, set `COMPOSE_PROFILES=monitoring`.
 6. Keep a copy of `.env` in a password manager. **Without `WG_BACKUP_PASSWORD` no backup can be read, and without `ENCRYPTION_KEYS` a backup cannot give the signing secrets back.** Update the copy after every change.
-7. Backups: create a bucket in S3-compatible storage **at another provider**, with a key that is valid for this bucket only. Turn on versioning or object lock, so that somebody who takes over the server cannot destroy the backups too. Fill in the `WG_BACKUP_…` lines at the end of `.env`.
+7. Backups: create a bucket in S3-compatible storage **at another provider**, with a key that is valid for this bucket only. Turn on versioning or object lock, so that somebody who takes over the server cannot destroy the backups too. Cloudflare R2 has no versioning, and its bucket locks stop `restic` from removing old backups: there, copy the bucket elsewhere now and then. Fill in the `WG_BACKUP_…` lines at the end of `.env`.
 8. `sudo scripts/firewall.sh install` limits what the containers can reach, now and after every restart. Needs `iptables`. Run it again if the script changes: it installs a copy of itself.
 9. Deploy as below. The first run also gets the certificate.
 
@@ -66,11 +66,13 @@ The script stops before changing anything if a setting is missing, the firewall 
 
 **Going back:** check out the earlier commit, put its digest into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
 
-### Dashboard on Vercel
-The Vercel project uses the directory `frontend/` and the domain `WG_DASHBOARD_DOMAIN`. Its only setting is `NEXT_PUBLIC_API_ORIGIN=https://<WG_DOMAIN>`, for production.
-- Deploy from a clean checkout of the commit that runs on the server, after the server: `cd frontend && vercel deploy --prod`.
-- Changing `NEXT_PUBLIC_API_ORIGIN` has an effect only after a new deployment.
-- Going back: `vercel rollback`. Protect the Vercel account with a second factor: whoever controls it controls the dashboard.
+### Dashboard on Cloudflare
+The dashboard is a Worker (`frontend/wrangler.jsonc`) on the domain `WG_DASHBOARD_DOMAIN`. The domain's DNS must be at Cloudflare.
+- Once, on your own computer: `cd frontend && npx wrangler login`.
+- Deploy the commit that runs on the server, after the server: `scripts/deploy-dashboard.sh <WG_DASHBOARD_DOMAIN> <WG_DOMAIN>`. It refuses a commit for which CI on `main` has not passed.
+- The API's record must be "DNS only" (grey cloud). Behind Cloudflare's proxy, all visitors would share its addresses and so one limit.
+- Going back: `npx wrangler rollback` in `frontend/`. Protect the Cloudflare account with a second factor: it controls the dashboard, DNS and backups.
+- Workers' free plan allows 10 ms of processor time for each page. If pages fail with error 1102, the paid plan is needed.
 
 ### Afterwards
 - With `COMPOSE_FILE` in `.env`, `docker compose ps` and `docker compose logs` work as usual. Start containers with the script only.

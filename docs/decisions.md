@@ -1143,24 +1143,29 @@
 
 **Rejected:** `@playwright/test` with its own browsers (a large download in every run, for one journey); running it by hand only, as before (nobody notices when it breaks).
 
-### ADR-059: The dashboard on Vercel, everything else on an AWS server
-**Decision (2026-12-28, T064; hosting chosen by the product owner, the details by Claude):**
-- **The dashboard runs on Vercel** as `app.<domain>`, **everything else on one EC2 server** (`ap-southeast-2`) as `api.<domain>`. This replaces the dashboard's part of ADR-046; the rest of it stays. Development still serves both from one address.
-- **The browser calls the API directly.** Vercel gets neither passwords nor the session cookie, which belongs to the API's host only. The limits per address keep seeing the visitor's own address.
+### ADR-059: The dashboard on Cloudflare, everything else on an AWS server
+**Decision (2026-12-28, T064; hosting chosen by the product owner, the details by Claude):** Vercel was chosen first, and replaced by Cloudflare on the same day, before anything was deployed.
+- **The dashboard runs on Cloudflare Workers** as `app.<domain>`, **everything else on one EC2 server** (`ap-southeast-2`) as `api.<domain>`. This replaces the dashboard's part of ADR-046; the rest of it stays. Development still serves both from one address.
+- **The browser calls the API directly.** Cloudflare gets neither passwords nor the session cookie, which belongs to the API's host only. The limits per address keep seeing the visitor's own address.
 - **Both names are under one domain.** The cookie stays `SameSite=Lax`, which browsers send only within one site. `scripts/deploy.sh` checks it, but only the last two parts of the names.
 - **Nginx lets the dashboard's exact origin read answers under `/api/`** (CORS), also errors that it gives itself. It answers the browser's questions before the limits, so they use up no attempt to sign in. `Authorization` is never allowed: API keys stay unusable from pages (ADR-016). Capture addresses are not included.
 - **`DASHBOARD_ORIGIN`** is the only origin that may write with a session. `PUBLIC_BASE_URL` is the API's address, and that of the capture addresses.
-- **`NEXT_PUBLIC_API_ORIGIN`** is part of the dashboard's build and of its content security policy. A production build on Vercel fails without it.
-- **Pages refuse everything but `GET` and `HEAD`** in the dashboard itself, as Nginx does in development. The content security policy forbids the browser to submit forms by itself (`form-action 'none'`): one sent before its script has loaded would carry a password to Vercel.
+- **`NEXT_PUBLIC_API_ORIGIN`** is part of the dashboard's build and of its content security policy. `scripts/deploy-dashboard.sh` sets it.
+- **Pages refuse everything but `GET` and `HEAD`** in the dashboard itself, as Nginx does in development. The content security policy forbids the browser to submit forms by itself (`form-action 'none'`): one sent before its script has loaded would carry a password to Cloudflare.
+- **New development dependencies:** `@opennextjs/cloudflare`, which turns the build of Next.js into a Worker, and `wrangler`, which deploys it. Its support for `proxy.ts` is marked experimental: it was checked in Cloudflare's runtime with a browser, and CI builds it.
+- **DNS is at Cloudflare. The API's name is "DNS only"**, not proxied: webhooks go straight to the server. The CDN serves the dashboard's files; there is nothing to cache on the API.
+- **Backups go to Cloudflare R2,** another provider than the server's, as ADR-049 asks.
+- **The Worker keeps no logs,** has no address on `workers.dev`, and tells Cloudflare not to change its pages (`no-transform`).
 
-**Rejected:** Vercel forwarding `/api/` to the server (passwords, cookies and payloads would pass through Vercel, and all visitors would share Vercel's addresses and so one limit); `SameSite=None` (weaker, and browsers block such cookies more and more).
+**Rejected:** Cloudflare's proxy in front of the API (passwords, cookies and payloads would pass through it, a firewall rule could refuse genuine webhooks, and Nginx would need `real_ip` for its limits); vinext, which Cloudflare recommends (a beta that rebuilds Next.js); `SameSite=None` (weaker, and browsers block such cookies more and more).
 
 **Limits:**
-- Preview deployments on `vercel.app` cannot sign in: they have another origin.
+- The server's address is public, so Cloudflare does not protect it against floods.
+- R2 has no versioning: whoever takes over the server can delete the backups with its key.
 - Two parts are deployed separately. A change of the API that the dashboard needs goes to the server first.
-- Somebody who takes over the Vercel account can change the dashboard's scripts, and so act as every customer who opens it.
+- Somebody who takes over the Cloudflare account can change the dashboard's scripts and DNS, and so act as every customer, and delete the backups.
 - Another page under the same domain is not trusted: the `Origin` check refuses its writes.
-- Somebody who types a capture address with the dashboard's host sends the webhook, and the address's token, to Vercel, whose logs we cannot redact. The dashboard shows the right address. If it happens, replace the capture address.
+- Somebody who types a capture address with the dashboard's host sends the webhook, and the address's token, to Cloudflare. The Worker does not log it. The dashboard shows the right address. If it happens, replace the capture address.
 
 **Reason:** ADR-013, ADR-015, ADR-016, ADR-041, ADR-046.
 

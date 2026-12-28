@@ -21,7 +21,9 @@ build/
 # Node / frontend
 node_modules/
 .next/
-.vercel/
+.open-next/
+.wrangler/
+.dev.vars
 
 # Editors / OS
 .idea/

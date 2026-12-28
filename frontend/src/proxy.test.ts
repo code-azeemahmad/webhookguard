@@ -46,7 +46,7 @@ test("every page gets its own nonce, and is not cached", () => {
 
   expect(policies[0]).toMatch(/script-src 'nonce-[A-Za-z0-9+/]{22}==' 'strict-dynamic'/);
   expect(policies[0]).not.toBe(policies[1]);
-  expect(answers[0].headers.get("Cache-Control")).toBe("no-store");
+  expect(answers[0].headers.get("Cache-Control")).toBe("no-store, no-transform");
 });
 
 test.each([

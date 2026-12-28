@@ -7,9 +7,9 @@ const securityHeaders = [
   { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=()" },
 ];
 
-// Without it the dashboard would look for the API on its own host, where there is none (ADR-059).
-if (process.env.VERCEL_ENV === "production" && !process.env.NEXT_PUBLIC_API_ORIGIN) {
-  throw new Error("Set NEXT_PUBLIC_API_ORIGIN in the Vercel project");
+// In production the dashboard is on a host of its own (ADR-059). Elsewhere Nginx decides.
+if (process.env.NEXT_PUBLIC_API_ORIGIN) {
+  securityHeaders.push({ key: "Strict-Transport-Security", value: "max-age=31536000" });
 }
 
 const nextConfig: NextConfig = {

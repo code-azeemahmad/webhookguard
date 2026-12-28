@@ -42,7 +42,8 @@ export function proxy(request: NextRequest): NextResponse {
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
-  response.headers.set("Cache-Control", "no-store");
+  // no-transform: Cloudflare must not add its own scripts, which the policy would block.
+  response.headers.set("Cache-Control", "no-store, no-transform");
   return response;
 }
 

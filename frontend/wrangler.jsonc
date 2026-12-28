@@ -1,0 +1,15 @@
+// The dashboard on Cloudflare Workers (ADR-059). Deploy with scripts/deploy-dashboard.sh only: it
+// adds the domain, and the address of the API to the build.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "webhookguard-dashboard",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  // Only on our own domain: elsewhere nobody could sign in.
+  "workers_dev": false,
+  "preview_urls": false,
+  // A capture address typed with the dashboard's host would leave its token in the logs.
+  "observability": { "enabled": false }
+}
