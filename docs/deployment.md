@@ -145,6 +145,7 @@ The service `report` tells Healthchecks.io once a minute which alerts fire, and 
 - Set up: at healthchecks.io, a check with a period of 1 minute and a grace time of 5 minutes. Put its ping URL into `.env` as `WG_ALERT_PING_URL`, set `COMPOSE_PROFILES=monitoring`, and deploy.
 - Try it: `docker compose exec report python3 -I /report.py test` causes an email with `TestAlert`. Within a minute, another says that all is well.
 - What would be reported now: the same with `problems`.
+- **Between two emails there is silence.** After the first problem, no email comes for a second one, not even if the server then goes down. So look into every alert soon, also a mere `DeadEvents`: the names of all current problems are in the check's events at healthchecks.io.
 
 Their limits are starting values.
 
@@ -164,8 +165,8 @@ Their limits are starting values.
 | `BackupTooOld` | `backup_failed` or `backup_drill_failed` in the backup's log; access to the storage |
 | `DiskAlmostFull` | Under 10% free: `df -h`, `docker system df`. PostgreSQL stops when it is full |
 | `QueueUnreachable` | Redis: running, out of memory, password. Captures go on and wait in the outbox |
-| `ProcessNotReporting` | `docker compose ps`: the process named in the alert is down |
-| `ProcessStuck` | The log of that process: usually PostgreSQL is unreachable or a grant is missing |
+| `ProcessNotReporting` | `docker compose ps`: which process is down? Grafana names it, the email does not |
+| `ProcessStuck` | The log of that process (Grafana names it): usually PostgreSQL is unreachable or a grant is missing |
 | `DeliveryStateUnknown` | The monitor's log: `monitor_read_failed`. With SQLSTATE `57014`, its queries take over 5 s. The alerts on deliveries cannot fire meanwhile |
 | `CapturesFailing` | **Webhooks are being refused.** The API's log, PostgreSQL, disk space |
 | `CapturesSlow`, `DatabasePoolFull` | Slow statements or locks in PostgreSQL; `DB_POOL_SIZE` |
@@ -192,7 +193,7 @@ Counting starts at zero with the version that brings it (migration `0021`). An o
 On a server, the `backup` service (ADR-049) stores an encrypted copy of the database every hour (`WG_BACKUP_INTERVAL_SECONDS`), and keeps all of the last day, 14 daily and 4 weekly ones. **A loss costs about an hour of webhooks and changes.**
 
 - An hour after a start, and then every week, it restores the newest backup into a scratch database of its own, and logs `backup_drill_done` with the schema version and the number of users and events. It skips this, and reports a failure, if less than three times the size of the database is free. It also reads a part of the stored files back.
-- `backup_failed` or `backup_drill_failed` in its log needs attention at once. After two missed backups the service shows as `unhealthy` in `docker compose ps`. Nobody gets a message yet (T064).
+- `backup_failed` or `backup_drill_failed` in its log needs attention at once. After two missed backups the service shows as `unhealthy` in `docker compose ps`. Then comes the alert `BackupTooOld`.
 - By hand, for example before a risky change: `docker compose exec backup sh /backup.sh once`. List them: `docker compose exec backup restic snapshots`.
 - **On a database from before T065,** create the role by hand first, as in `infrastructure/postgres/init/02-backup-role.sh`.
 - A migration that has to wait for a running backup gives up after 5 seconds; the old version keeps running. Deploy again when the backup is done.

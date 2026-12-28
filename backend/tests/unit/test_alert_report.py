@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -17,7 +18,9 @@ NOW = 1_800_000_000.0
 
 
 @pytest.fixture
-def report() -> ModuleType:
+def report(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    # scripts/deploy.sh refuses extra files in infrastructure/.
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
     spec = importlib.util.spec_from_file_location("alert_report", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -30,6 +33,7 @@ def report() -> ModuleType:
 class Stub(BaseHTTPRequestHandler):
     alerts: list[dict[str, Any]]
     received: list[tuple[str, str]]
+    reply = "OK"
 
     def do_GET(self) -> None:
         self._answer(json.dumps({"status": "success", "data": {"alerts": self.alerts}}))
@@ -37,7 +41,7 @@ class Stub(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         length = int(self.headers["Content-Length"])
         self.received.append((self.path, self.rfile.read(length).decode()))
-        self._answer("OK")
+        self._answer(self.reply)
 
     def _answer(self, body: str) -> None:
         self.send_response(200)
@@ -71,11 +75,11 @@ def test_only_the_names_of_firing_alerts_are_reported(
         {"state": "firing", "labels": {"alertname": "Backlog", "job": "api"}},
         {"state": "pending", "labels": {"alertname": "DeadEvents"}},
     ]
-    assert report.firing_alerts(url) == ["Backlog"]
+    assert report.firing_alerts(url, []) == ["Backlog"]
 
 
 def test_prometheus_that_does_not_answer_is_a_problem(report: ModuleType) -> None:
-    assert report.firing_alerts("http://127.0.0.1:1") == ["AlertsUnavailable"]
+    assert report.firing_alerts("http://127.0.0.1:1", []) is None
 
 
 def test_an_address_that_does_not_answer_is_a_problem(report: ModuleType) -> None:
@@ -125,21 +129,91 @@ def test_a_problem_counts_only_when_it_lasts(report: ModuleType) -> None:
     assert report.lasting(counts) == []
 
 
-def test_success_and_failure_go_to_different_addresses(
+def cycle(
+    report: ModuleType, url: str, state: Any, own: list[str], prometheus: str | None = None
+) -> Any:
+    return report.cycle(
+        f"{url}/id", state, report.firing_alerts(prometheus or url, state.alerts), own
+    )
+
+
+def test_problems_are_reported_until_they_are_gone(
     report: ModuleType, stub: tuple[str, type[Stub]]
 ) -> None:
     url, handler = stub
-    assert report.send(f"{url}/id", [])
-    assert report.send(f"{url}/id", ["Backlog", "DiskAlmostFull"])
-    assert handler.received == [("/id", "OK"), ("/id/fail", "Backlog\nDiskAlmostFull")]
+    state = cycle(report, url, report.START, [])
+    handler.alerts = [{"state": "firing", "labels": {"alertname": "Backlog"}}]
+    state = cycle(report, url, state, [])
+    handler.alerts = []
+    cycle(report, url, state, [])
+    assert handler.received == [("/id", "OK"), ("/id/fail", "Backlog"), ("/id", "OK")]
+
+
+def test_a_first_failure_is_neither_good_nor_bad_news(
+    report: ModuleType, stub: tuple[str, type[Stub]]
+) -> None:
+    # Otherwise a restart of this service would report that all is well while a problem lasts.
+    url, handler = stub
+    state = report.START
+    for _ in range(3):
+        state = cycle(report, url, state, ["BackupTooOld"])
+    assert [path for path, _ in handler.received] == ["/id/log", "/id/log", "/id/fail"]
+    assert handler.received[0][1] == "Waiting: BackupTooOld"
+
+
+def test_an_alert_lasts_while_prometheus_restarts(
+    report: ModuleType, stub: tuple[str, type[Stub]]
+) -> None:
+    url, handler = stub
+    handler.alerts = [{"state": "firing", "labels": {"alertname": "Backlog"}}]
+    state = cycle(report, url, report.START, [])
+    state = cycle(report, url, state, [], prometheus="http://127.0.0.1:1")
+    # Prometheus waits again before it calls the alert firing.
+    handler.alerts = [{"state": "pending", "labels": {"alertname": "Backlog"}}]
+    cycle(report, url, state, [])
+    assert handler.received == [("/id/fail", "Backlog")] * 3
+
+
+def test_prometheus_that_stays_away_is_a_problem(
+    report: ModuleType, stub: tuple[str, type[Stub]]
+) -> None:
+    url, handler = stub
+    state = report.START
+    for _ in range(3):
+        state = cycle(report, url, state, [], prometheus="http://127.0.0.1:1")
+    assert handler.received[-1] == ("/id/fail", "AlertsUnavailable")
+
+
+@pytest.mark.parametrize("reply", ["OK (not found)", "OK (rate limited)", ""])
+def test_an_address_the_service_does_not_know_is_a_failure(
+    report: ModuleType, stub: tuple[str, type[Stub]], reply: str
+) -> None:
+    # It answers 200 all the same.
+    url, handler = stub
+    handler.reply = reply
+    assert not report.post(f"{url}/id", "OK")
+
+
+@pytest.mark.parametrize("address", ["hc-ping.com/private-id", "http://hc-ping.com/private-id"])
+@pytest.mark.parametrize("command", ["run", "greet"])
+def test_a_wrong_address_is_refused_and_not_shown(
+    report: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    address: str,
+) -> None:
+    monkeypatch.setenv("WG_ALERT_PING_URL", address)
+    assert report.main(command) == 1
+    output = capsys.readouterr()
+    assert "private-id" not in output.out + output.err
 
 
 def test_a_greeting_does_not_change_the_state(
-    report: ModuleType, stub: tuple[str, type[Stub]], monkeypatch: pytest.MonkeyPatch
+    report: ModuleType, stub: tuple[str, type[Stub]]
 ) -> None:
     url, handler = stub
-    monkeypatch.setenv("WG_ALERT_PING_URL", f"{url}/id")
-    assert report.main("greet") == 0
+    assert report.greet(f"{url}/id")
     assert handler.received == [("/id/log", "Deployed")]
 
 
@@ -153,7 +227,8 @@ def test_without_an_address_a_greeting_fails(
 def test_a_failed_report_does_not_show_the_address(
     report: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert not report.send("http://127.0.0.1:1/private-id", ["Backlog"])
+    assert not report.post("http://127.0.0.1:1/private-id", "OK")
+    assert not report.post("127.0.0.1/private-id", "OK")
     output = capsys.readouterr()
     assert "report_failed" in output.err
     assert "private-id" not in output.out + output.err

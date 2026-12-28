@@ -1173,7 +1173,7 @@
 ### ADR-060: Emails about alerts through Healthchecks.io
 **Decision (2026-12-28, T064; approved by the product owner):** a small service on the server (`report`, `infrastructure/alerts/report.py`) tells Healthchecks.io once a minute whether all is well. That service sends the emails: when a problem is reported, when none comes any more, and when all is well again.
 - **It also notices when the whole server is gone,** which nothing on the server can report.
-- **It reports** every alert of Prometheus that fires, and what Prometheus does not see: the public address over HTTPS, a certificate that ends within 14 days, the age of the last backup, and the disk. Its own checks count after three failures in a row.
+- **It reports** every alert of Prometheus that fires, and what Prometheus does not see: the public address over HTTPS, a certificate that ends within 14 days, the age of the last backup, and the disk. Its own checks count after three failures in a row. Until then it reports neither good nor bad news, so that a restart cannot end an alert too early.
 - **Only names of problems leave the server,** no numbers, customers or texts. Healthchecks.io also sees the server's address and the email address that the product owner entered there.
 - **`WG_ALERT_PING_URL` is a secret:** whoever has it can report that all is well. It is never logged. `scripts/deploy.sh` checks that it works.
 - **Its own network.** It can reach Prometheus, Grafana and the internet; nothing listens in it. It uses Python's standard library in the image of certbot, which is on the server anyway.
