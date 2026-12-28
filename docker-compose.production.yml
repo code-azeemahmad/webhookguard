@@ -149,6 +149,31 @@ services:
     stop_grace_period: 60s
     restart: unless-stopped
 
+  # Tells a service outside this server once a minute how things are; that service sends the
+  # emails, also when it hears nothing any more (ADR-060). Nothing can connect to it.
+  report:
+    <<: *settings
+    profiles: [monitoring]
+    image: certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc  # for its Python
+    entrypoint: ["python3", "-I", "/report.py"]
+    command: ["run"]
+    init: true
+    # The backup's own: only it may read the time of the last backup.
+    user: "70:70"
+    environment:
+      WG_ALERT_PING_URL: ${WG_ALERT_PING_URL:-}
+      WG_DOMAIN: ${WG_DOMAIN:?}
+      WG_BACKUP_INTERVAL_SECONDS: ${WG_BACKUP_INTERVAL_SECONDS:-3600}
+    volumes:
+      - ./infrastructure/alerts/report.py:/report.py:ro
+      - backup-cache:/backup-cache:ro
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 64m
+    networks: [dashboards, alerting]
+    restart: unless-stopped
+
   # Run by scripts/deploy.sh, in the places of the egress proxy and of Grafana: is the firewall on?
   egress-check: &check
     profiles: [check]
@@ -172,6 +197,7 @@ services:
 networks:
   acme: {}
   offsite: {}
+  alerting: {}
   # Fixed names for scripts/firewall.sh. At most 15 characters.
   delivery:
     driver_opts:

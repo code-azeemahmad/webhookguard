@@ -51,7 +51,7 @@ One Linux server runs everything but the dashboard with Docker Compose (ADR-046)
 5. Clone the repository. `cp .env.example .env && chmod 600 .env`, then:
    - replace every `change-me` with a value of its own (`openssl rand -hex 24`), and create `ENCRYPTION_KEYS` as described below;
    - set `APP_ENV=production` (or `staging`), `WG_DOMAIN`, `WG_DASHBOARD_DOMAIN`, `WG_ACME_EMAIL` and `COMPOSE_FILE` (see the end of the file);
-   - for metrics, set `COMPOSE_PROFILES=monitoring`.
+   - for metrics and emails about alerts, set `COMPOSE_PROFILES=monitoring` and `WG_ALERT_PING_URL` (see Alerts).
 6. Keep a copy of `.env` in a password manager. **Without `WG_BACKUP_PASSWORD` no backup can be read, and without `ENCRYPTION_KEYS` a backup cannot give the signing secrets back.** Update the copy after every change.
 7. Backups: create a bucket in S3-compatible storage **at another provider**, with a key that is valid for this bucket only. Turn on versioning or object lock, so that somebody who takes over the server cannot destroy the backups too. Cloudflare R2 has no versioning, and its bucket locks stop `restic` from removing old backups: there, copy the bucket elsewhere now and then. Fill in the `WG_BACKUP_…` lines at the end of `.env`.
 8. `sudo scripts/firewall.sh install` limits what the containers can reach, now and after every restart. Needs `iptables`. Run it again if the script changes: it installs a copy of itself.
@@ -85,11 +85,11 @@ Live since 2026-12-28: dashboard https://webhookguard.azeemahmad.me, API and cap
 - With `COMPOSE_FILE` in `.env`, `docker compose ps` and `docker compose logs` work as usual. Start containers with the script only.
 - Another domain: change DNS and `WG_DOMAIN`, stop Nginx (`docker compose stop nginx`), and deploy. The site is down until the script has a new certificate.
 - Grafana listens on the server itself. With SSH, from your computer: `ssh -L 3001:127.0.0.1:3001 <server>`, then http://127.0.0.1:3001.
-- Certificate: checked twice a day. `certificate renewal failed` in the log of `certbot` needs attention within days; nobody is told yet, and Let's Encrypt sends no reminders. Nginx uses a new one within an hour.
+- Certificate: checked twice a day. `certificate renewal failed` in the log of `certbot` needs attention within days; an alert comes 14 days before the end, and Let's Encrypt sends no reminders. Nginx uses a new one within an hour.
 - Browsers remember for a year that this name is HTTPS only. Going back to plain HTTP is not possible.
 
 ### Still open
-Sending alerts and a check from outside (T064).
+See T064 in `project-management/tasks.md`.
 
 ## Encryption keys
 `ENCRYPTION_KEYS` encrypts the endpoints' signing secrets (ADR-034) and the providers' secrets (ADR-036). It is a list of `id:key` pairs separated by commas. The first key encrypts, all of them decrypt. An ID is up to 32 of `a-z`, `0-9`, `_` and `-`; make a key with `openssl rand -base64 32`. The API and the worker must have the same value.
@@ -141,7 +141,13 @@ Every commit on `main` that passes CI is published as `ghcr.io/<owner>/<reposito
 During a deployment the previous version runs on the new schema for a while. A column or table can therefore only be removed or renamed in two releases: first stop using it, then remove it. `scripts/check-old-app.sh` runs the previous version's integration tests on the new schema whenever the migrations change. It also fails if a database role loses a right (`scripts/check-role-rights.py`, ADR-048). It compares with the commit before, not with what is deployed: before deploying several changes at once, run it with the deployed commit.
 
 ## Alerts
-Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Alerting). **Nobody gets a message until T064 adds a way to send them.** Their limits are starting values.
+The service `report` tells Healthchecks.io once a minute which alerts fire, and Healthchecks.io sends the emails (ADR-060). It also sends one if it hears nothing for 6 minutes: then the server, or its way to the internet, is down. Details are in Grafana (dashboard "WebhookGuard operations", or Alerting).
+- Set up: at healthchecks.io, a check with a period of 1 minute and a grace time of 5 minutes. Put its ping URL into `.env` as `WG_ALERT_PING_URL`, set `COMPOSE_PROFILES=monitoring`, and deploy.
+- Try it: `docker compose exec report python3 -I /report.py test` causes an email with `TestAlert`. Within a minute, another says that all is well.
+- What would be reported now: the same with `problems`.
+- **Between two emails there is silence.** After the first problem, no email comes for a second one, not even if the server then goes down. So look into every alert soon, also a mere `DeadEvents`: the names of all current problems are in the check's events at healthchecks.io.
+
+Their limits are starting values.
 
 | Alert | What to look at first |
 |---|---|
@@ -153,9 +159,14 @@ Alerts are visible in Grafana only (dashboard "WebhookGuard operations", or Aler
 | `DeadEvents` | Which endpoints fail. One customer's destination can be enough. Dead events can be replayed |
 | `OldDataNotDeleted` | The sweeper: `purge_failed` in its log. At ERROR, its role lacks a right. Deliveries go on, but the disk fills |
 | `NoWorkerConnected` | The worker's log: Redis unreachable, wrong password, or `worker_database_check_failed` |
+| `AlertsUnavailable` | Prometheus: running, out of memory? Until then, no other alert is seen |
+| `AddressUnreachable` | From outside: DNS, the provider's firewall, Nginx's log, the certificate |
+| `CertificateExpiring` | `certificate renewal failed` in certbot's log; port 80 must be open |
+| `BackupTooOld` | `backup_failed` or `backup_drill_failed` in the backup's log; access to the storage |
+| `DiskAlmostFull` | Under 10% free: `df -h`, `docker system df`. PostgreSQL stops when it is full |
 | `QueueUnreachable` | Redis: running, out of memory, password. Captures go on and wait in the outbox |
-| `ProcessNotReporting` | `docker compose ps`: the process named in the alert is down |
-| `ProcessStuck` | The log of that process: usually PostgreSQL is unreachable or a grant is missing |
+| `ProcessNotReporting` | `docker compose ps`: which process is down? Grafana names it, the email does not |
+| `ProcessStuck` | The log of that process (Grafana names it): usually PostgreSQL is unreachable or a grant is missing |
 | `DeliveryStateUnknown` | The monitor's log: `monitor_read_failed`. With SQLSTATE `57014`, its queries take over 5 s. The alerts on deliveries cannot fire meanwhile |
 | `CapturesFailing` | **Webhooks are being refused.** The API's log, PostgreSQL, disk space |
 | `CapturesSlow`, `DatabasePoolFull` | Slow statements or locks in PostgreSQL; `DB_POOL_SIZE` |
@@ -182,7 +193,7 @@ Counting starts at zero with the version that brings it (migration `0021`). An o
 On a server, the `backup` service (ADR-049) stores an encrypted copy of the database every hour (`WG_BACKUP_INTERVAL_SECONDS`), and keeps all of the last day, 14 daily and 4 weekly ones. **A loss costs about an hour of webhooks and changes.**
 
 - An hour after a start, and then every week, it restores the newest backup into a scratch database of its own, and logs `backup_drill_done` with the schema version and the number of users and events. It skips this, and reports a failure, if less than three times the size of the database is free. It also reads a part of the stored files back.
-- `backup_failed` or `backup_drill_failed` in its log needs attention at once. After two missed backups the service shows as `unhealthy` in `docker compose ps`. Nobody gets a message yet (T064).
+- `backup_failed` or `backup_drill_failed` in its log needs attention at once. After two missed backups the service shows as `unhealthy` in `docker compose ps`. Then comes the alert `BackupTooOld`.
 - By hand, for example before a risky change: `docker compose exec backup sh /backup.sh once`. List them: `docker compose exec backup restic snapshots`.
 - **On a database from before T065,** create the role by hand first, as in `infrastructure/postgres/init/02-backup-role.sh`.
 - A migration that has to wait for a running backup gives up after 5 seconds; the old version keeps running. Deploy again when the backup is done.

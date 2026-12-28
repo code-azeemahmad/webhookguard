@@ -39,8 +39,9 @@ print(services["certbot"]["environment"]["WG_DOMAIN"])
 print(one({s["image"] for s in backend}))
 print(one({s["environment"]["DASHBOARD_ORIGIN"] for s in backend}))
 print(services["backup"]["environment"]["RESTIC_REPOSITORY"])
+print("yes" if services.get("report", {}).get("environment", {}).get("WG_ALERT_PING_URL") else "no")
 ')" || fail "the settings cannot be read"
-{ read -r app_env; read -r DOMAIN; read -r backend_image; read -r dashboard; read -r backups; } <<<"$used"
+{ read -r app_env; read -r DOMAIN; read -r backend_image; read -r dashboard; read -r backups; read -r alerts; } <<<"$used"
 case "$app_env" in staging | production) ;; *) fail "APP_ENV must be staging or production" ;; esac
 [[ "$DOMAIN" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || fail "WG_DOMAIN must be one name in lower case"
 
@@ -99,3 +100,10 @@ echo "PASS  this server runs commit ${COMMIT:0:12}"
 curl -sf --retry 5 --retry-delay 2 --retry-all-errors "https://$DOMAIN/health" >/dev/null \
   || fail "https://$DOMAIN does not answer: check DNS and the firewall"
 echo "PASS  https://$DOMAIN answers"
+if [ "$alerts" = "yes" ]; then
+  dc exec -T report python3 -I /report.py greet \
+    || fail "the new version runs, but alerts cannot be sent: check WG_ALERT_PING_URL"
+  echo "PASS  alerts are sent"
+else
+  echo "WARN  alerts reach nobody: set WG_ALERT_PING_URL and COMPOSE_PROFILES=monitoring" >&2
+fi

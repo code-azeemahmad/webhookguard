@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-28 — Emails about alerts (T064)
+
+### Added
+- The server reports its alerts to Healthchecks.io, which sends emails, also when the server is down (ADR-060). New setting `WG_ALERT_PING_URL`. New alerts: public address, certificate, age of the backup, disk.
+
 ## 2026-12-28 — Live (T064)
 
 ### Operations
