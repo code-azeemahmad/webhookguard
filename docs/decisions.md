@@ -1143,8 +1143,29 @@
 
 **Rejected:** `@playwright/test` with its own browsers (a large download in every run, for one journey); running it by hand only, as before (nobody notices when it breaks).
 
+### ADR-059: The dashboard on Vercel, everything else on an AWS server
+**Decision (2026-12-28, T064; hosting chosen by the product owner, the details by Claude):**
+- **The dashboard runs on Vercel** as `app.<domain>`, **everything else on one EC2 server** (`ap-southeast-2`) as `api.<domain>`. This replaces the dashboard's part of ADR-046; the rest of it stays. Development still serves both from one address.
+- **The browser calls the API directly.** Vercel gets neither passwords nor the session cookie, which belongs to the API's host only. The limits per address keep seeing the visitor's own address.
+- **Both names are under one domain.** The cookie stays `SameSite=Lax`, which browsers send only within one site. `scripts/deploy.sh` checks it, but only the last two parts of the names.
+- **Nginx lets the dashboard's exact origin read answers under `/api/`** (CORS), also errors that it gives itself. It answers the browser's questions before the limits, so they use up no attempt to sign in. `Authorization` is never allowed: API keys stay unusable from pages (ADR-016). Capture addresses are not included.
+- **`DASHBOARD_ORIGIN`** is the only origin that may write with a session. `PUBLIC_BASE_URL` is the API's address, and that of the capture addresses.
+- **`NEXT_PUBLIC_API_ORIGIN`** is part of the dashboard's build and of its content security policy. A production build on Vercel fails without it.
+- **Pages refuse everything but `GET` and `HEAD`** in the dashboard itself, as Nginx does in development. The content security policy forbids the browser to submit forms by itself (`form-action 'none'`): one sent before its script has loaded would carry a password to Vercel.
+
+**Rejected:** Vercel forwarding `/api/` to the server (passwords, cookies and payloads would pass through Vercel, and all visitors would share Vercel's addresses and so one limit); `SameSite=None` (weaker, and browsers block such cookies more and more).
+
+**Limits:**
+- Preview deployments on `vercel.app` cannot sign in: they have another origin.
+- Two parts are deployed separately. A change of the API that the dashboard needs goes to the server first.
+- Somebody who takes over the Vercel account can change the dashboard's scripts, and so act as every customer who opens it.
+- Another page under the same domain is not trusted: the `Origin` check refuses its writes.
+- Somebody who types a capture address with the dashboard's host sends the webhook, and the address's token, to Vercel, whose logs we cannot redact. The dashboard shows the right address. If it happens, replace the capture address.
+
+**Reason:** ADR-013, ADR-015, ADR-016, ADR-041, ADR-046.
+
 ## Decisions requiring confirmation
 - Cancellation semantics.
 - Payload encryption.
 - Numeric SLOs and pricing.
-- Provider, region, domain, alert address, and secrets manager. Whether losing up to an hour is acceptable (ADR-049).
+- Domain, alert address, and secrets manager. Whether losing up to an hour is acceptable (ADR-049).

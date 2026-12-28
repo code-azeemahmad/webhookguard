@@ -26,7 +26,7 @@ This package is based on the supplied 2,325-line WebhookGuard implementation pla
 - ~~What are per-tenant rate limits?~~ Resolved: ADR-033; daily limits: ADR-056.
 - May webhooks to addresses without signature checks use up the whole daily limit of an account, or only a part of it, such as 80%? (ADR-056)
 - ~~What is the authentication/session model and frontend token storage strategy?~~ Resolved: ADR-015 (server-side sessions, no refresh, no email recovery in MVP). Still open: final session idle/absolute lifetimes.
-- ~~What will it run on?~~ Resolved: one Linux server with Docker Compose (ADR-046). Still open: provider and region, domain, where alerts are sent, secrets manager.
+- ~~What will it run on?~~ Resolved: one Linux server with Docker Compose (ADR-046) on AWS, and the dashboard on Vercel (ADR-059). Still open: domain, where alerts are sent, secrets manager.
 - ~~What are endpoint deletion, pause semantics?~~ Resolved: pause holds deliveries; delete is soft (ADR-018). Replay: ADR-031. Still open: event cancellation.
 - ~~Destination port policy?~~ Resolved: only 443 and 8443 (ADR-026).
 - Confirm provisional endpoint limits (100 per user; 1–20 attempts; 1–30 s timeout) and that destination URLs with credentials (userinfo) are rejected (ADR-018).

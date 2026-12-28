@@ -22,6 +22,7 @@ x-backend: &backend
 x-env: &env
   APP_ENV: ${APP_ENV:?staging or production}
   PUBLIC_BASE_URL: https://${WG_DOMAIN:?the name of this server}
+  DASHBOARD_ORIGIN: https://${WG_DASHBOARD_DOMAIN:?the name of the dashboard}
 
 services:
   postgres:
@@ -63,15 +64,16 @@ services:
     <<: *backend
     environment: *env
 
+  # Runs on Vercel instead (ADR-059).
   frontend:
-    <<: *logging
-    build: !reset null
-    image: ${WG_FRONTEND_IMAGE:?the frontend image with its digest}
+    profiles: [development]
 
   nginx:
     <<: *settings
     environment:
       WG_SERVER_NAMES: ${WG_DOMAIN:?}
+      WG_DASHBOARD_DOMAIN: ${WG_DASHBOARD_DOMAIN:?}
+      NGINX_ENVSUBST_FILTER: "^(MAX_REQUEST_SIZE|WG_SERVER_NAMES|WG_DASHBOARD_DOMAIN)$$"
       WG_CERTIFICATE_CHECK_SECONDS: ${WG_CERTIFICATE_CHECK_SECONDS:-3600}
     volumes:
       # Replaces the templates for development.

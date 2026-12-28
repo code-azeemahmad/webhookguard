@@ -6,7 +6,7 @@ Credential rules (ADR-015, ADR-016):
 - ``Authorization`` present: it is the credential. A session cookie on the same request, or
   a repeated ``Authorization`` header, is ambiguous (400). An unusable or invalid key is 401
   with ``WWW-Authenticate: Bearer``, never a fallback to the cookie. No CSRF check: browsers
-  cannot attach the header cross-site without a CORS preflight, which is never approved.
+  cannot attach the header cross-site without a CORS preflight, which never allows it (ADR-059).
 - Otherwise the session cookie is the credential, and unsafe methods must pass the
   same-origin check first (so anonymous cross-site writes get 403).
 """

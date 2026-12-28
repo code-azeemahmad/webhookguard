@@ -2,6 +2,13 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-28 — Dashboard on Vercel (T064)
+
+### Changed
+- In production the dashboard runs on Vercel, and the server serves only the API and the capture addresses (ADR-059). New settings: `WG_DASHBOARD_DOMAIN` on the server, `NEXT_PUBLIC_API_ORIGIN` on Vercel. `WG_FRONTEND_IMAGE` is gone.
+### Security
+- Only the dashboard's exact origin may use the API from a browser. Pages refuse everything but `GET` and `HEAD`.
+
 ## 2026-12-28 — Dashboard journey in CI (T066)
 
 - CI goes through the dashboard as a customer, in a real browser against the whole stack (`scripts/journey.sh`). New development dependency `playwright-core`, ADR-058.

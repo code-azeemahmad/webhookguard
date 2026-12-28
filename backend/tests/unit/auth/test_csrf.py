@@ -1,6 +1,9 @@
 import pytest
+from fastapi import Request
 
-from app.modules.auth.csrf import is_same_origin_request, normalize_origin
+from app.common.config import AppEnv, Settings
+from app.common.errors import AppError
+from app.modules.auth.csrf import is_same_origin_request, normalize_origin, verify_same_origin
 
 ALLOWED = "https://app.example.com"
 
@@ -59,3 +62,38 @@ def test_unsafe_methods_require_same_origin(
     method: str, headers: dict[str, str], expected: bool
 ) -> None:
     assert is_same_origin_request(method, headers, ALLOWED) is expected
+
+
+def _post_from(origin: str) -> Request:
+    return _post(b"origin", origin.encode())
+
+
+def _post(name: bytes, value: bytes) -> Request:
+    return Request({"type": "http", "method": "POST", "headers": [(name, value)]})
+
+
+def test_without_an_origin_a_page_of_the_api_host_is_not_the_dashboard() -> None:
+    request = _post(b"sec-fetch-site", b"same-origin")
+    one_host = Settings(app_env=AppEnv.TEST, public_base_url="https://app.example.com")
+    two_hosts = Settings(
+        app_env=AppEnv.TEST,
+        public_base_url="https://api.example.com",
+        dashboard_origin="https://app.example.com",
+    )
+
+    verify_same_origin(request, one_host)
+    with pytest.raises(AppError, match="Cross-site"):
+        verify_same_origin(request, two_hosts)
+
+
+def test_only_the_dashboard_may_write_when_it_has_an_origin_of_its_own() -> None:
+    settings = Settings(
+        app_env=AppEnv.TEST,
+        public_base_url="https://api.example.com",
+        dashboard_origin="https://app.example.com",
+    )
+
+    verify_same_origin(_post_from("https://app.example.com"), settings)
+    for other in ("https://api.example.com", "https://evil.example.com"):
+        with pytest.raises(AppError, match="Cross-site"):
+            verify_same_origin(_post_from(other), settings)

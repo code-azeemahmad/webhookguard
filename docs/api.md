@@ -18,7 +18,7 @@ Every answer from the API has an `X-Request-ID` header. Quote it when you ask fo
 | GET | `/api-keys` | List keys, never reveal secret |
 | DELETE | `/api-keys/{key_id}` | Revoke key |
 
-Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry an `Origin` matching `PUBLIC_BASE_URL`. Programmatic access uses API keys (`Authorization: Bearer`).
+Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State-changing cookie-authenticated requests must carry the `Origin` of the dashboard: `DASHBOARD_ORIGIN`, or `PUBLIC_BASE_URL` if that is not set (ADR-059). Programmatic access uses API keys (`Authorization: Bearer`).
 
 ### Endpoint contract (implemented, T014, ADR-018)
 - Accepts a dashboard session or an API key, except that only a session may change a destination, a capture token, a signing secret or the checking of signatures. All `/endpoints` responses send `Cache-Control: no-store`.
@@ -59,7 +59,7 @@ Sessions use an `HttpOnly` cookie (ADR-015); there is no refresh endpoint. State
 - `POST /auth/sessions/end-others` → `200` `{"ended": 2}`. Ends every open session of the account but the one that asks; API keys keep working. No limit per account. Session only. `401` if this session was ended in the meantime; `503 SERVICE_BUSY` after waiting 2 s for other such requests of the account.
 - `POST /auth/password` `{"current_password","new_password"}` → `200` `data: null` and a new `Set-Cookie`. Ends all sessions of the account, also the one that asks, which the new cookie replaces; API keys keep working. The new password must differ from the current one (`422`). `403 WRONG_PASSWORD`; `401` if this session was ended in the meantime; `429 RATE_LIMITED` after 5 attempts in 15 minutes, right or wrong; `503 SERVICE_BUSY`. Session only. ADR-055.
 - All `/auth/*` responses send `Cache-Control: no-store`.
-- Every state-changing `/api/v1` operation authenticated by cookie (or not authenticated) requires `Origin` equal to `PUBLIC_BASE_URL` (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations. Requests with an `Authorization` header are exempt (see API keys).
+- Every state-changing `/api/v1` operation authenticated by cookie (or not authenticated) requires `Origin` equal to that of the dashboard (bare serialized origin), or no `Origin` and `Sec-Fetch-Site: same-origin`; otherwise `403 CSRF_CHECK_FAILED`. Enforced by a test over all OpenAPI operations. Requests with an `Authorization` header are exempt (see API keys).
 
 | Code | Status | Meaning |
 |---|---|---|

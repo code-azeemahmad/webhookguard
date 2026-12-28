@@ -364,3 +364,36 @@ def test_only_the_worker_reads_the_egress_proxy_url(monkeypatch: pytest.MonkeyPa
     DispatcherSettings()
     with pytest.raises(ValidationError, match="EGRESS_PROXY_URL"):
         WorkerSettings()
+
+
+@pytest.mark.parametrize("unset", [None, ""])
+def test_the_dashboard_is_on_the_public_origin_by_default(unset: str | None) -> None:
+    settings = Settings(
+        app_env=AppEnv.DEV, public_base_url="https://api.example.com", dashboard_origin=unset
+    )
+
+    assert settings.browser_origin == "https://api.example.com"
+
+
+def test_the_dashboard_can_have_an_origin_of_its_own() -> None:
+    settings = Settings(
+        app_env=AppEnv.DEV,
+        public_base_url="https://api.example.com",
+        dashboard_origin="HTTPS://App.example.com/",
+    )
+
+    assert settings.browser_origin == "https://app.example.com"
+    assert settings.public_origin == "https://api.example.com"
+
+
+@pytest.mark.parametrize("url", ["app.example.com", "https://x/path", "https://user@x", "*"])
+def test_the_dashboard_origin_must_be_a_bare_http_origin(url: str) -> None:
+    with pytest.raises(ValidationError, match="DASHBOARD_ORIGIN"):
+        Settings(app_env=AppEnv.DEV, dashboard_origin=url)
+
+
+def test_deployed_environments_require_https_for_the_dashboard() -> None:
+    values: dict[str, Any] = {**PRODUCTION_REQUIRED, "dashboard_origin": "http://app.example.com"}
+
+    with pytest.raises(ValidationError, match="DASHBOARD_ORIGIN must use https"):
+        Settings(app_env=AppEnv.PRODUCTION, **values)
