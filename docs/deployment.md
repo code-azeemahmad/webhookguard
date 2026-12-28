@@ -67,11 +67,12 @@ The script stops before changing anything if a setting is missing, the firewall 
 **Going back:** check out the earlier commit, put its digest into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
 
 ### Dashboard on Cloudflare
-The dashboard is a Worker (`frontend/wrangler.jsonc`) on the domain `WG_DASHBOARD_DOMAIN`. The domain's DNS must be at Cloudflare.
-- Once, on your own computer: `cd frontend && npx wrangler login`.
+The dashboard is a Worker (`frontend/wrangler.jsonc`). Its name, `WG_DASHBOARD_DOMAIN`, belongs to a small front on Cloudflare Pages (`frontend/front/`), so the domain's DNS can stay at any provider.
+- Once, on your own computer, in `frontend/`: `npx wrangler login`, then `npx wrangler pages project create webhookguard-front --production-branch main`.
+- Once, in Cloudflare's dashboard: Workers & Pages, `webhookguard-front`, Custom domains: add `WG_DASHBOARD_DOMAIN`. Then, at the DNS provider, a `CNAME` record from it to the project's `pages.dev` address. In this order: otherwise visitors get error 522.
 - Deploy the commit that runs on the server, after the server: `scripts/deploy-dashboard.sh <WG_DASHBOARD_DOMAIN> <WG_DOMAIN>`. It refuses a commit for which CI on `main` has not passed.
-- The API's record must be "DNS only" (grey cloud). Behind Cloudflare's proxy, all visitors would share its addresses and so one limit.
-- Going back: `npx wrangler rollback` in `frontend/`. Protect the Cloudflare account with a second factor: it controls the dashboard, DNS and backups.
+- If the domain's DNS ever moves to Cloudflare, the API's record must be "DNS only" (grey cloud). Behind Cloudflare's proxy, all visitors would share its addresses and so one limit.
+- Going back: `npx wrangler rollback` in `frontend/`. Protect the Cloudflare account with a second factor: it controls the dashboard and the backups.
 - Workers' free plan allows 10 ms of processor time for each page. If pages fail with error 1102, the paid plan is needed.
 
 ### Afterwards

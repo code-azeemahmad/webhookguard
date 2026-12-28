@@ -30,4 +30,4 @@
 - Pin dependencies with a lockfile and update deliberately.
 - Avoid adding libraries when the selected stack already covers the need.
 - Select production-grade password hashing, cryptographic primitives, and SSRF-safe transport implementations after security review.
-- Hosting: Cloudflare for the dashboard, DNS and backups (R2), one AWS EC2 server for the rest (ADR-059). Secrets manager and email provider are not specified yet.
+- Hosting: Cloudflare for the dashboard and backups (R2), one AWS EC2 server for the rest (ADR-059). Secrets manager and email provider are not specified yet.

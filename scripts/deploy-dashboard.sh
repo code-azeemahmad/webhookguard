@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Deploys the dashboard to Cloudflare Workers (ADR-059). Runs on your own computer, in a checkout of
+# Deploys the dashboard to Cloudflare: a Worker, and the front on Pages that has our domain (ADR-059). Runs on your own computer, in a checkout of
 # the commit that runs on the server. Deploy the server first.
 # Usage: scripts/deploy-dashboard.sh <dashboard's name> <API's name>
 #        scripts/deploy-dashboard.sh app.example.com api.example.com
-# Needs Node 24, gh (signed in), and once: cd frontend && npx wrangler login
+# Needs Node 24, gh (signed in), and once what docs/deployment.md lists, "Dashboard on Cloudflare".
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,7 +34,8 @@ cd frontend
 npm ci --ignore-scripts --no-fund --no-audit
 export NEXT_PUBLIC_API_ORIGIN="https://$API" NEXT_TELEMETRY_DISABLED=1 WRANGLER_SEND_METRICS=false
 npx --no-install opennextjs-cloudflare build
-npx --no-install opennextjs-cloudflare deploy -- --domain "$DASHBOARD"
+npx --no-install opennextjs-cloudflare deploy
+(cd front && npx --no-install wrangler pages deploy --branch main --commit-hash "$COMMIT")
 
 policy="$(curl -s --retry 10 --retry-delay 6 --retry-all-errors --fail --max-time 20 -o /dev/null \
   -w '%header{content-security-policy}' "https://$DASHBOARD/login" || true)"

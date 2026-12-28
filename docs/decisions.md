@@ -1153,7 +1153,8 @@
 - **`NEXT_PUBLIC_API_ORIGIN`** is part of the dashboard's build and of its content security policy. `scripts/deploy-dashboard.sh` sets it.
 - **Pages refuse everything but `GET` and `HEAD`** in the dashboard itself, as Nginx does in development. The content security policy forbids the browser to submit forms by itself (`form-action 'none'`): one sent before its script has loaded would carry a password to Cloudflare.
 - **New development dependencies:** `@opennextjs/cloudflare`, which turns the build of Next.js into a Worker, and `wrangler`, which deploys it. Its support for `proxy.ts` is marked experimental: it was checked in Cloudflare's runtime with a browser, and CI builds it.
-- **DNS is at Cloudflare. The API's name is "DNS only"**, not proxied: webhooks go straight to the server. The CDN serves the dashboard's files; there is nothing to cache on the API.
+- **DNS stays where it is** (the product owner's wish). A Worker needs a domain whose DNS is at Cloudflare; Pages takes a name below it through a `CNAME`. So the dashboard's name points to a front on Pages (`frontend/front/`) that hands every request to the Worker, and answers `404` under `pages.dev`.
+- **Webhooks go straight to the server,** not through Cloudflare. The CDN serves the dashboard's files; there is nothing to cache on the API.
 - **Backups go to Cloudflare R2,** another provider than the server's, as ADR-049 asks.
 - **The Worker keeps no logs,** has no address on `workers.dev`, and tells Cloudflare not to change its pages (`no-transform`).
 
@@ -1163,7 +1164,7 @@
 - The server's address is public, so Cloudflare does not protect it against floods.
 - R2 has no versioning: whoever takes over the server can delete the backups with its key.
 - Two parts are deployed separately. A change of the API that the dashboard needs goes to the server first.
-- Somebody who takes over the Cloudflare account can change the dashboard's scripts and DNS, and so act as every customer, and delete the backups.
+- Somebody who takes over the Cloudflare account can change the dashboard's scripts, and so act as every customer, and delete the backups. So can, for the scripts, whoever takes over the DNS account.
 - Another page under the same domain is not trusted: the `Origin` check refuses its writes.
 - Somebody who types a capture address with the dashboard's host sends the webhook, and the address's token, to Cloudflare. The Worker does not log it. The dashboard shows the right address. If it happens, replace the capture address.
 
