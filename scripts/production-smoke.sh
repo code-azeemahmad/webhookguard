@@ -245,6 +245,12 @@ drill="$(dc exec -T backup sh /backup.sh drill)" || fail "restore drill"
 grep -q 'backup_drill_done schema=[0-9]* users=1 ' <<<"$drill" || fail "restore drill: $drill"
 restore_backup >/dev/null 2>&1 && fail "restoring must refuse a database with data"
 dc exec -T -e PGPASSWORD=wrong backup sh /backup.sh once >/dev/null 2>&1 && fail "a failed dump must be reported"
+# In its place it must be able to read when the last backup was. Prometheus does not run here.
+[ "$(WG_BACKUP_INTERVAL_SECONDS=-900 dc run --rm --no-deps -T report problems 2>/dev/null | tr '\n' ' ')" \
+  = "AlertsUnavailable AddressUnreachable BackupTooOld " ] || fail "the report must notice an old backup"
+[ "$(dc run --rm --no-deps -T report problems 2>/dev/null | tr '\n' ' ')" \
+  = "AlertsUnavailable AddressUnreachable " ] || fail "the report must see the backup"
+pass "the report on alerts sees the backups and the disk"
 [ "$(dc exec -T backup restic snapshots --json | python3 -c 'import json, sys; print(len(json.load(sys.stdin)) > 0)')" = "True" ] \
   || fail "no backups are kept"
 
