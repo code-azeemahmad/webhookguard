@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     # Public origin of the dashboard/API (scheme://host[:port]). Used for CSRF Origin checks
     # and, later, capture URLs (never derived from the request Host header; ADR-013/015).
     public_base_url: str = DEFAULT_PUBLIC_BASE_URL
+    # Origin of the dashboard if it is on another host (ADR-059). Only it may use a session.
+    dashboard_origin: str | None = None
 
     # Port for Prometheus, apart from the API's own; none by default (ADR-042).
     metrics_port: int | None = Field(default=None, gt=0, le=MAX_PORT)
@@ -134,6 +136,11 @@ class Settings(BaseSettings):
         return origin
 
     @property
+    def browser_origin(self) -> str:
+        """The only origin whose pages may write with a session cookie."""
+        return self.dashboard_origin or self.public_origin
+
+    @property
     def session_cookie_secure(self) -> bool:
         return self.is_deployed
 
@@ -144,14 +151,13 @@ class Settings(BaseSettings):
     @field_validator("public_base_url")
     @classmethod
     def _validate_public_base_url(cls, value: str) -> str:
-        parts = urlsplit(value.strip())
-        bare = parts.path in ("", "/") and not parts.query and not parts.fragment
-        no_userinfo = parts.username is None and parts.password is None
-        if normalize_origin(value) is None or not bare or not no_userinfo:
-            raise ValueError(
-                "PUBLIC_BASE_URL must be an http(s) origin without credentials, path, or query"
-            )
+        _bare_origin("PUBLIC_BASE_URL", value)
         return value.strip()
+
+    @field_validator("dashboard_origin")
+    @classmethod
+    def _validate_dashboard_origin(cls, value: str | None) -> str | None:
+        return _bare_origin("DASHBOARD_ORIGIN", value) if value else None
 
     @model_validator(mode="after")
     def _validate_session_lifetimes(self) -> Self:
@@ -206,9 +212,21 @@ class Settings(BaseSettings):
                 raise ValueError("REDIS_URL must name a Redis ACL user and password")
         if not self.public_origin.startswith("https://"):
             raise ValueError("PUBLIC_BASE_URL must use https in deployed environments")
+        if not self.browser_origin.startswith("https://"):
+            raise ValueError("DASHBOARD_ORIGIN must use https in deployed environments")
         if "SECRET_KEY" in required and len(required["SECRET_KEY"]) < MIN_SECRET_KEY_LENGTH:
             raise ValueError(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters")
         return self
+
+
+def _bare_origin(name: str, value: str) -> str:
+    parts = urlsplit(value.strip())
+    bare = parts.path in ("", "/") and not parts.query and not parts.fragment
+    no_userinfo = parts.username is None and parts.password is None
+    origin = normalize_origin(value)
+    if origin is None or not bare or not no_userinfo:
+        raise ValueError(f"{name} must be an http(s) origin without credentials, path, or query")
+    return origin
 
 
 def _plain(value: SecretStr | str | None) -> str:

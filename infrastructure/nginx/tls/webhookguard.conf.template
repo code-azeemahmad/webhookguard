@@ -1,9 +1,50 @@
-# Rendered by the nginx image's envsubst step. Only ${MAX_REQUEST_SIZE} and ${WG_SERVER_NAMES}
-# are substituted (NGINX_ENVSUBST_FILTER); nginx's own $variables are left untouched.
+# Rendered by the nginx image's envsubst step. Only ${MAX_REQUEST_SIZE},
+# ${WG_SERVER_NAMES} and ${WG_DASHBOARD_DOMAIN} are substituted (NGINX_ENVSUBST_FILTER); nginx's own $variables are left untouched.
 # Production: HTTPS (ADR-046). The certificate comes from the certbot service.
 include /etc/nginx/wg_upstreams.conf;
 map "" $wg_hsts {
     default "max-age=31536000";
+}
+
+# The dashboard is on another host and calls the API from the browser (ADR-059). Only its exact
+# origin, and only under /api/.
+map $http_origin $wg_dashboard_origin {
+    default "";
+    "https://${WG_DASHBOARD_DOMAIN}" "https://${WG_DASHBOARD_DOMAIN}";
+}
+map $uri $wg_cors_origin {
+    default "";
+    ~^/api/ $wg_dashboard_origin;
+}
+map $wg_cors_origin $wg_cors_credentials {
+    default "true";
+    ""      "";
+}
+map $wg_cors_origin $wg_cors_expose {
+    default "Retry-After, X-Request-ID";
+    ""      "";
+}
+map $uri $wg_cors_vary {
+    default "";
+    ~^/api/ "Origin";
+}
+# The browser's question before a request that changes something. Never allows Authorization: API
+# keys are not for browsers (ADR-016).
+map "$request_method $wg_cors_origin" $wg_preflight {
+    default "";
+    "OPTIONS https://${WG_DASHBOARD_DOMAIN}" 1;
+}
+map $wg_preflight $wg_preflight_methods {
+    default "";
+    1       "GET, POST, PUT, PATCH, DELETE";
+}
+map $wg_preflight $wg_preflight_headers {
+    default "";
+    1       "Content-Type";
+}
+map $wg_preflight $wg_preflight_age {
+    default "";
+    1       "7200";
 }
 
 ssl_certificate     /certs/fullchain.pem;
@@ -58,7 +99,14 @@ server {
     listen 8443 ssl;
     http2 on;
     server_name ${WG_SERVER_NAMES};
-    add_header Strict-Transport-Security $wg_hsts always;
+    include /etc/nginx/wg_response_headers.conf;
+    add_header Access-Control-Allow-Methods $wg_preflight_methods always;
+    add_header Access-Control-Allow-Headers $wg_preflight_headers always;
+    add_header Access-Control-Max-Age $wg_preflight_age always;
+    # Answered here, before the limits: a question must not use up an attempt to sign in.
+    if ($wg_preflight) {
+        return 204;
+    }
 
     # Same limit as the application's MAX_REQUEST_SIZE; buffers sized so bodies are kept
     # in memory and never written to disk.
@@ -66,4 +114,13 @@ server {
     client_body_buffer_size ${MAX_REQUEST_SIZE};
 
     include /etc/nginx/wg_locations.conf;
+
+    # There are no pages here: the dashboard is on another host.
+    location / {
+        limit_req zone=wg_general burst=100 nodelay;
+        # Error lines would hold the raw path and query string.
+        error_log /dev/stderr crit;
+        default_type application/json;
+        return 404 '{"success":false,"error":{"code":"NOT_FOUND","message":"There is nothing at this address."}}';
+    }
 }

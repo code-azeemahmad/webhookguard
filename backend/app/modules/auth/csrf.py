@@ -45,5 +45,9 @@ def is_same_origin_request(method: str, headers: Mapping[str, str], allowed_orig
 
 def verify_same_origin(request: Request, settings: AppSettings) -> None:
     """FastAPI dependency: reject cross-site state-changing requests."""
-    if not is_same_origin_request(request.method, request.headers, settings.public_origin):
+    headers: Mapping[str, str] = request.headers
+    if settings.browser_origin != settings.public_origin and "origin" not in headers:
+        # "same-origin" would mean a page of the API's own host, not the dashboard (ADR-059).
+        headers = {}
+    if not is_same_origin_request(request.method, headers, settings.browser_origin):
         raise AppError("CSRF_CHECK_FAILED", "Cross-site request rejected.", HTTPStatus.FORBIDDEN)

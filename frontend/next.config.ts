@@ -7,6 +7,11 @@ const securityHeaders = [
   { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=()" },
 ];
 
+// Without it the dashboard would look for the API on its own host, where there is none (ADR-059).
+if (process.env.VERCEL_ENV === "production" && !process.env.NEXT_PUBLIC_API_ORIGIN) {
+  throw new Error("Set NEXT_PUBLIC_API_ORIGIN in the Vercel project");
+}
+
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,

@@ -2,9 +2,17 @@
 # are substituted (NGINX_ENVSUBST_FILTER); nginx's own $variables are left untouched.
 # Development: plain HTTP. Production: ../tls/webhookguard.conf.template.
 include /etc/nginx/wg_upstreams.conf;
-map "" $wg_hsts {
-    default "";  # no header
+upstream wg_frontend {
+    zone wg_frontend 64k;
+    server frontend:3000 resolve;
+    keepalive 16;
 }
+# No headers: plain HTTP, and the dashboard is on the same host.
+map "" $wg_hsts            { default ""; }
+map "" $wg_cors_origin      { default ""; }
+map "" $wg_cors_credentials { default ""; }
+map "" $wg_cors_expose      { default ""; }
+map "" $wg_cors_vary        { default ""; }
 
 # Unknown Host headers: drop the connection (prevents host-header poisoning, ADR-013).
 server {
@@ -22,4 +30,20 @@ server {
     client_body_buffer_size ${MAX_REQUEST_SIZE};
 
     include /etc/nginx/wg_locations.conf;
+
+    # The dashboard's pages. Its server never needs to know who is asking, so it is not told.
+    location / {
+        limit_req zone=wg_general burst=100 nodelay;
+        limit_conn wg_pages_conn 50;
+        # Pages are only read. A form sent before its script has loaded stops here, password and all.
+        limit_except GET {
+            deny all;
+        }
+        # Error lines would hold the raw path and query string.
+        error_log /dev/stderr crit;
+        proxy_pass http://wg_frontend;
+        include /etc/nginx/wg_proxy_headers.conf;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+    }
 }

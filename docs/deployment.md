@@ -39,18 +39,18 @@
 - **Upgrading to T060:** on an existing volume, create the monitor's role by hand first, even without the profile: `migrate` fails without it. As described for the dispatcher above, with `WG_MONITOR_DB_USER`/`WG_MONITOR_DB_PASSWORD`. Compose also needs `WG_GRAFANA_ADMIN_PASSWORD` in `.env`. Migration `0016` stops writes, and so captures and deliveries, while its two indexes are built.
 
 ## Production server
-One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.yml` plus `docker-compose.production.yml`. Only ports 80 and 443 are public. The certificate comes from Let's Encrypt and renews itself.
+One Linux server runs everything but the dashboard with Docker Compose (ADR-046): `docker-compose.yml` plus `docker-compose.production.yml`. Only ports 80 and 443 are public. The certificate comes from Let's Encrypt and renews itself. The dashboard runs on Vercel (ADR-059): see "Dashboard on Vercel".
 
 **If this server fails, WebhookGuard is down until it is back, and webhooks sent meanwhile are lost unless the sender repeats them.** Before real customers use it: alerts that reach somebody, and the open points below.
 
 ### Setting up
 1. A server with 4 processors, 8 GB of memory and a current Linux, at a provider with a firewall and snapshots, in a region near the customers. Automatic security updates and clock synchronisation on; SSH with keys only.
 2. Provider's firewall, incoming: TCP 80 and 443 from everywhere, SSH from your own address only, nothing else. Use the provider's firewall: Docker's published ports bypass `ufw`.
-3. DNS: an `A` record for the name, for example `app.example.com`. No `AAAA` record: the server answers over IPv4 only.
+3. DNS: an `A` record for the server's name, for example `api.example.com`. No `AAAA` record: the server answers over IPv4 only.
 4. Docker with Compose 2.24.4 or newer, `git`, `python3`, `openssl`, and `gh` 2.68 or newer, signed in (`gh auth login`). Give it an account or token that can only read.
 5. Clone the repository. `cp .env.example .env && chmod 600 .env`, then:
    - replace every `change-me` with a value of its own (`openssl rand -hex 24`), and create `ENCRYPTION_KEYS` as described below;
-   - set `APP_ENV=production` (or `staging`), `WG_DOMAIN`, `WG_ACME_EMAIL` and `COMPOSE_FILE` (see the end of the file);
+   - set `APP_ENV=production` (or `staging`), `WG_DOMAIN`, `WG_DASHBOARD_DOMAIN`, `WG_ACME_EMAIL` and `COMPOSE_FILE` (see the end of the file);
    - for metrics, set `COMPOSE_PROFILES=monitoring`.
 6. Keep a copy of `.env` in a password manager. **Without `WG_BACKUP_PASSWORD` no backup can be read, and without `ENCRYPTION_KEYS` a backup cannot give the signing secrets back.** Update the copy after every change.
 7. Backups: create a bucket in S3-compatible storage **at another provider**, with a key that is valid for this bucket only. Turn on versioning or object lock, so that somebody who takes over the server cannot destroy the backups too. Fill in the `WG_BACKUP_…` lines at the end of `.env`.
@@ -59,12 +59,18 @@ One Linux server runs everything with Docker Compose (ADR-046): `docker-compose.
 
 ### Deploying a version
 1. `git fetch && git checkout <commit on main>`
-2. Copy both images with their digests from the summary of that commit's CI run into `.env` (`WG_BACKEND_IMAGE`, `WG_FRONTEND_IMAGE`).
+2. Copy the backend image with its digest from the summary of that commit's CI run into `.env` (`WG_BACKEND_IMAGE`).
 3. `scripts/deploy.sh`
 
-The script stops before changing anything if a setting is missing, the firewall for outgoing connections is off, the checkout has local changes, or an image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, then the API and Nginx, and the dashboard last. Captures are interrupted only while the API and Nginx are replaced, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
+The script stops before changing anything if a setting is missing, the firewall for outgoing connections is off, the checkout has local changes, or the image was not built by CI on `main` from exactly this commit. Then it runs the migrations while the previous version keeps working. If they fail, the previous version stays. Next it replaces the worker and the other processes in the background, which can take over two minutes, then the API and Nginx. Captures are interrupted only while the API and Nginx are replaced, usually for seconds, and while a migration locks a table. Run the script after every change to `.env` too.
 
-**Going back:** check out the earlier commit, put its digests into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
+**Going back:** check out the earlier commit, put its digest into `.env`, and run `scripts/deploy.sh --rollback`. The database stays as it is; the previous version works on it (see "Changing the database schema"). That is only checked for one version back.
+
+### Dashboard on Vercel
+The Vercel project uses the directory `frontend/` and the domain `WG_DASHBOARD_DOMAIN`. Its only setting is `NEXT_PUBLIC_API_ORIGIN=https://<WG_DOMAIN>`, for production.
+- Deploy from a clean checkout of the commit that runs on the server, after the server: `cd frontend && vercel deploy --prod`.
+- Changing `NEXT_PUBLIC_API_ORIGIN` has an effect only after a new deployment.
+- Going back: `vercel rollback`. Protect the Vercel account with a second factor: whoever controls it controls the dashboard.
 
 ### Afterwards
 - With `COMPOSE_FILE` in `.env`, `docker compose ps` and `docker compose logs` work as usual. Start containers with the script only.
@@ -102,7 +108,7 @@ Provide `.env.example` with names, never real secrets:
 
 Migrations (`alembic upgrade head`) need only `MIGRATION_DATABASE_URL` (falls back to `DATABASE_URL`) and optional `MIGRATION_LOCK_TIMEOUT`, `MIGRATION_APP_ROLE` (restricts the app role) `MIGRATION_DISPATCHER_ROLE` (grants the dispatcher its columns, ADR-024 and ADR-029) and `MIGRATION_WORKER_ROLE` (grants the worker its claim columns, ADR-025) `MIGRATION_SWEEPER_ROLE` (grants the sweeper its columns, ADR-027) and `MIGRATION_MONITOR_ROLE` (grants the monitor its columns, ADR-042). With `APP_ENV` set to `staging` or `production`, all five roles are required and the job stops without them (ADR-045): always pass it `APP_ENV`. Recommended: a schema-owner role for migrations and a DML-only role for the application. Concurrent migration runs serialize on an advisory lock.
 
-`PUBLIC_BASE_URL` (browser-facing origin; `https://` in staging/production) and `SESSION_IDLE_TIMEOUT_SECONDS` / `SESSION_ABSOLUTE_TIMEOUT_SECONDS` configure dashboard sessions (ADR-015). Do not put HTTP Basic or SSO auth in front of the API unless the edge strips `Authorization` (ADR-016).
+`PUBLIC_BASE_URL` (origin of the API and the capture addresses), `DASHBOARD_ORIGIN` (only if the dashboard has another one, ADR-059; both `https://` in staging/production) and `SESSION_IDLE_TIMEOUT_SECONDS` / `SESSION_ABSOLUTE_TIMEOUT_SECONDS` configure dashboard sessions (ADR-015). Do not put HTTP Basic or SSO auth in front of the API unless the edge strips `Authorization` (ADR-016).
 
 On one server, secrets are in `.env`, which only its owner can read (ADR-048). Rotate credentials and encryption keys deliberately.
 

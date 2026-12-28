@@ -1,9 +1,11 @@
 /**
  * The only way this app talks to the backend (docs/api.md).
  *
- * Requests go to the same origin. The session is an HttpOnly cookie, so no code here can read it
+ * Requests go to one origin (api-origin.ts). The session is an HttpOnly cookie, so no code here can read it
  * or needs to store a credential.
  */
+
+import { API_ORIGIN } from "./api-origin";
 
 export type ErrorDetail = { loc?: (string | number)[]; msg?: string };
 
@@ -38,9 +40,9 @@ const UNEXPECTED = "WebhookGuard gave an unexpected answer. Try again in a momen
 async function send(method: Method, path: string, body?: unknown): Promise<Envelope> {
   let response: Response;
   try {
-    response = await fetch(`/api/v1${path}`, {
+    response = await fetch(`${API_ORIGIN}/api/v1${path}`, {
       method,
-      credentials: "same-origin",
+      credentials: "include",
       cache: "no-store",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

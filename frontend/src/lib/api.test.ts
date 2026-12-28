@@ -9,7 +9,24 @@ function answer(status: number, body: unknown, headers: Record<string, string> =
   return fetchMock;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.resetModules();
+});
+
+test("calls the API on its own origin, with the session cookie", async () => {
+  vi.stubEnv("NEXT_PUBLIC_API_ORIGIN", "https://api.example.com");
+  vi.resetModules();
+  const fetchMock = answer(200, { success: true, data: null });
+
+  await (await import("./api")).request("GET", "/auth/me");
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "https://api.example.com/api/v1/auth/me",
+    expect.objectContaining({ credentials: "include" }),
+  );
+});
 
 test("sends JSON to the same origin and returns the data", async () => {
   const fetchMock = answer(201, { success: true, data: { id: "1" } });
@@ -17,7 +34,7 @@ test("sends JSON to the same origin and returns the data", async () => {
   expect(await request("POST", "/endpoints", { name: "a" })).toEqual({ id: "1" });
   expect(fetchMock).toHaveBeenCalledWith(
     "/api/v1/endpoints",
-    expect.objectContaining({ method: "POST", credentials: "same-origin", body: '{"name":"a"}' }),
+    expect.objectContaining({ method: "POST", credentials: "include", body: '{"name":"a"}' }),
   );
 });
 

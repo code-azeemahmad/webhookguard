@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Deploys the images named in .env on this server (ADR-046). Run it on the server, in a checkout
-# of the commit the images were built from. Setting up: docs/deployment.md, "Production server".
+# Deploys the backend image named in .env on this server (ADR-046). Run it on the server, in a checkout
+# of the commit the image was built from. Setting up: docs/deployment.md, "Production server".
 # Usage: scripts/deploy.sh              (Docker with Compose 2.24.4+, gh 2.68+ signed in, git,
 #        scripts/deploy.sh --rollback    python3, openssl). --rollback goes back to an earlier
 #                                        version and leaves the database as it is.
@@ -37,16 +37,24 @@ one = lambda values: values.pop() if len(values) == 1 else "different-values"
 print(one({s["environment"]["APP_ENV"] for s in backend}))
 print(services["certbot"]["environment"]["WG_DOMAIN"])
 print(one({s["image"] for s in backend}))
-print(services["frontend"]["image"])
+print(one({s["environment"]["DASHBOARD_ORIGIN"] for s in backend}))
 print(services["backup"]["environment"]["RESTIC_REPOSITORY"])
 ')" || fail "the settings cannot be read"
-{ read -r app_env; read -r DOMAIN; read -r backend_image; read -r frontend_image; read -r backups; } <<<"$used"
+{ read -r app_env; read -r DOMAIN; read -r backend_image; read -r dashboard; read -r backups; } <<<"$used"
 case "$app_env" in staging | production) ;; *) fail "APP_ENV must be staging or production" ;; esac
 [[ "$DOMAIN" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || fail "WG_DOMAIN must be one name in lower case"
 
 [[ "$backups" == s3:https://* ]] || fail "WG_BACKUP_REPOSITORY must be s3:https://..., outside this server"
 
-check_image() { # backend|frontend, image
+dashboard="${dashboard#https://}"
+[[ "$dashboard" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ && "$dashboard" != "$DOMAIN" ]] \
+  || fail "WG_DASHBOARD_DOMAIN must be another name than WG_DOMAIN, in lower case"
+# The session cookie is only sent between names of one site (SameSite=Lax).
+last_two() { grep -oE '[^.]+\.[^.]+$' <<<"$1"; }
+[ "$(last_two "$dashboard")" = "$(last_two "$DOMAIN")" ] \
+  || fail "WG_DASHBOARD_DOMAIN and WG_DOMAIN must be names under the same domain"
+
+check_image() { # backend, image
   local repository
   [[ "$2" =~ ^ghcr\.io/([a-z0-9._-]+/[a-z0-9._-]+)/$1@sha256:[0-9a-f]{64}$ ]] \
     || fail "the $1 image must be ghcr.io/OWNER/REPOSITORY/$1@sha256:..."
@@ -59,7 +67,6 @@ check_image() { # backend|frontend, image
   echo "PASS  the $1 image comes from commit ${COMMIT:0:12}"
 }
 check_image backend "$backend_image"
-check_image frontend "$frontend_image"
 
 WG_SETTINGS_VERSION="$(git rev-parse HEAD:infrastructure)"
 export WG_SETTINGS_VERSION

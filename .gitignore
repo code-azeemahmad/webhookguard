@@ -21,6 +21,7 @@ build/
 # Node / frontend
 node_modules/
 .next/
+.vercel/
 
 # Editors / OS
 .idea/

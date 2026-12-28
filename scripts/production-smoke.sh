@@ -9,7 +9,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAG="${SMOKE_IMAGE_TAG:?the tag of the images to test}"
 PROJECT="wg-prod-smoke-$$"
-DOMAIN=app.example.com
+DOMAIN=api.example.com
+DASHBOARD=webhookguard-dashboard.a-rather-long-name.example.com  # long names need room in Nginx
 HTTP="${SMOKE_HTTP_PORT:-18081}"
 HTTPS="${SMOKE_HTTPS_PORT:-18443}"
 BRIDGES="w$(( RANDOM % 1000 ))"
@@ -29,9 +30,9 @@ while IFS= read -r line; do
 done < "$ROOT/.env.example" > "$WORK/.env"
 cat >> "$WORK/.env" <<SETTINGS
 WG_DOMAIN=$DOMAIN
+WG_DASHBOARD_DOMAIN=$DASHBOARD
 WG_ACME_EMAIL=ops@example.com
 WG_BACKEND_IMAGE=webhookguard-backend:$TAG
-WG_FRONTEND_IMAGE=webhookguard-frontend:$TAG
 WG_HTTP_PORT=$HTTP
 WG_HTTPS_PORT=$HTTPS
 WG_CERTIFICATE_CHECK_SECONDS=2
@@ -78,28 +79,57 @@ roll_out migrate >/dev/null 2>&1 || fail "the stack does not start"
 pass "the stack starts with APP_ENV=production"
 
 [ "$(https "https://$DOMAIN:$HTTPS/health")" = '{"success":true,"data":{"status":"ok"}}' ] || fail "GET /health over HTTPS"
-# The dashboard starts last, and Nginx looks its address up every 5 seconds.
-for _ in $(seq 1 15); do
-  https -D "$WORK/headers" -o /dev/null "https://$DOMAIN:$HTTPS/login"
-  ! grep -q '^HTTP/2 502' "$WORK/headers" || { sleep 1; continue; }
-  break
-done
+[ -z "$(dc ps --all --quiet frontend)" ] || fail "the dashboard must not run here"
+https -D "$WORK/headers" -o /dev/null "https://$DOMAIN:$HTTPS/login"
 grep -qi '^strict-transport-security: max-age=31536000' "$WORK/headers" || fail "no HSTS header"
-grep -q '^HTTP/2 200' "$WORK/headers" || fail "the dashboard over HTTP/2: $(head -1 "$WORK/headers")"
+grep -q '^HTTP/2 404' "$WORK/headers" || fail "there must be no pages here: $(head -1 "$WORK/headers")"
 for path in /docs /openapi.json; do
   [ "$(https -o /dev/null -w '%{http_code}' "https://$DOMAIN:$HTTPS$path")" = "404" ] || fail "$path must not exist"
 done
 [ "$(https -o /dev/null -w '%{http_code}' "https://$DOMAIN:$HTTPS/health/ready")" = "403" ] || fail "/health/ready must be 403"
 https --tls-max 1.1 -o /dev/null "https://$DOMAIN:$HTTPS/health" 2>/dev/null && fail "TLS 1.1 must be refused"
-pass "HTTPS: dashboard and API, HSTS, no docs, no old TLS"
+pass "HTTPS: the API and no pages, HSTS, no docs, no old TLS"
+
+# The dashboard on its own host (ADR-059).
+api="https://$DOMAIN:$HTTPS/api/v1"
+ask() { # origin, path
+  https -D "$WORK/headers" -o /dev/null -X OPTIONS "https://$DOMAIN:$HTTPS$2" -H "Origin: $1" \
+    -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type'
+}
+# More often than signing in is allowed: questions must not count.
+for _ in $(seq 1 15); do ask "https://$DASHBOARD" /api/v1/auth/login; done
+grep -q '^HTTP/2 204' "$WORK/headers" || fail "the browser's question before a request: $(head -1 "$WORK/headers")"
+for header in "allow-origin: https://$DASHBOARD" 'allow-credentials: true' 'allow-headers: Content-Type' \
+  'allow-methods: GET, POST, PUT, PATCH, DELETE'; do
+  grep -qi "^access-control-$header"$'\r' "$WORK/headers" || fail "no access-control-$header"
+done
+for origin in "https://$DOMAIN" https://evil.example "http://$DASHBOARD" "https://$DASHBOARD.evil.example" null; do
+  ask "$origin" /api/v1/auth/login
+  grep -qi '^access-control-' "$WORK/headers" && fail "$origin must not be allowed"
+done
+ask "https://$DASHBOARD" /webhooks/in/x
+grep -qi '^access-control-' "$WORK/headers" && fail "only the API is for the dashboard"
+https -D "$WORK/headers" -o /dev/null -H "Origin: https://$DASHBOARD" "$api/auth/me"
+{ grep -q '^HTTP/2 401' "$WORK/headers" && grep -qi "^access-control-allow-origin: https://$DASHBOARD" "$WORK/headers" \
+  && grep -qi '^vary: origin' "$WORK/headers"; } || fail "the dashboard must be able to read errors"
+[ "$(https -o /dev/null -w '%{http_code}' -X POST "$api/auth/login" -H "Origin: https://$DOMAIN" \
+  -H 'Content-Type: application/json' -d '{}')" = "403" ] || fail "only the dashboard may sign in"
+pass "the dashboard's origin, and no other, may use the API from a browser"
 
 credentials='{"email":"smoke@example.com","password":"smoke-test-password-123"}'
 for action in register login; do
   https -D "$WORK/headers" -o /dev/null -X POST "https://$DOMAIN:$HTTPS/api/v1/auth/$action" \
-    -H "Origin: https://$DOMAIN" -H 'Content-Type: application/json' -d "$credentials"
+    -H "Origin: https://$DASHBOARD" -H 'Content-Type: application/json' -d "$credentials"
 done
 grep -qiE '^set-cookie: __Host-wg_session=.*secure' "$WORK/headers" || fail "sign-in must set a secure cookie"
 pass "signing in sets a cookie that is only sent over HTTPS"
+for _ in $(seq 1 15); do
+  https -D "$WORK/headers" -o /dev/null -X POST "$api/auth/login" -H "Origin: https://$DASHBOARD" \
+    -H 'Content-Type: application/json' -d '{}'
+done
+{ grep -q '^HTTP/2 429' "$WORK/headers" && grep -qi "^access-control-allow-origin: https://$DASHBOARD" "$WORK/headers" \
+  && grep -qi '^strict-transport-security' "$WORK/headers"; } || fail "the dashboard must be able to read refusals of Nginx"
+pass "the dashboard can read that there were too many requests"
 
 host="Host: $DOMAIN"
 [ "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "$host" "http://127.0.0.1:$HTTP/login?a=1")" \
@@ -226,7 +256,7 @@ docker volume rm "${PROJECT}_postgres-data" >/dev/null
 restore_backup "$older" >/dev/null 2>&1 || fail "restoring into a new database"
 roll_out migrate >/dev/null 2>&1 || fail "the restored database does not start"
 [ "$(https -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN:$HTTPS/api/v1/auth/login" \
-  -H "Origin: https://$DOMAIN" -H 'Content-Type: application/json' -d "$credentials")" = "200" ] \
+  -H "Origin: https://$DASHBOARD" -H 'Content-Type: application/json' -d "$credentials")" = "200" ] \
   || fail "the account from before the loss must work"
 pass "a lost database comes back from the backup"
 echo "Production smoke test passed."
