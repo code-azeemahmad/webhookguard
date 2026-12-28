@@ -2,6 +2,11 @@
 
 All notable project changes should be recorded here. Use date and concise Added/Changed/Fixed/Security/Operations sections.
 
+## 2026-12-28 — Live (T064)
+
+### Operations
+- WebhookGuard runs in production: https://webhookguard.azeemahmad.me, API on https://api.webhookguard.azeemahmad.me. Nobody is told about alerts yet.
+
 ## 2026-12-28 — Dashboard on Cloudflare (T064)
 
 ### Changed
